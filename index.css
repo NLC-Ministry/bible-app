@@ -7405,6 +7405,8 @@ body.dark-theme .pastoral-race-progress {
   padding: 0 0.35rem;
   color: var(--text-primary);
   font-weight: 500;
+  /* 題幹可以分段（#728），保留換行 */
+  white-space: pre-line;
 }
 
 .daily-quiz-options {
@@ -13093,6 +13095,7 @@ body.dark-theme .plan-calendar .plan-day-cell.active .day-number, body.dark-them
   margin: 0.25rem 0 0;
   font-size: 1rem;
   line-height: 1.6;
+  white-space: pre-line;
 }
 .admin-lq-detail__options {
   margin: 0;
@@ -18449,7 +18452,7 @@ textarea::placeholder {
 .exam-ok { color: var(--color-success-foreground); }
 .exam-bad { color: var(--color-danger-foreground); }
 .exam-result__pending { color: var(--text-muted); }
-.exam-result__stem { margin: 0.35rem 0; color: var(--text-primary); }
+.exam-result__stem { margin: 0.35rem 0; color: var(--text-primary); white-space: pre-line; }
 .exam-result__choices { margin: 0.35rem 0 0.5rem; padding-left: 1.5rem; color: var(--text-secondary); }
 .exam-result__choices li { margin: 0.15rem 0; }
 /* 單選/複選成績檢討：綠底＝你選的、紅底＝正解 */
