@@ -20,6 +20,19 @@ D. 示劍
     });
   });
 
+  // #728：選項之前的行全部是題幹（以前只留第一行，其他行悄悄丟掉）
+  it("keeps every line before the first option as the stem", () => {
+    const { questions, errors } = parseQuizImportText(`[單選] 小明在路上撿到一隻羊。\n請問他該怎麼做？\nA. 留下\nB. 歸還\n答案：B`);
+    expect(errors).toEqual([]);
+    expect(questions[0].payload).toEqual({ stem: "小明在路上撿到一隻羊。\n請問他該怎麼做？", options: ["留下", "歸還"] });
+  });
+
+  it("does not read 👈 or untagged blocks unless allowArrowMarks is on (daily quiz)", () => {
+    const { questions, errors } = parseQuizImportText(`題目\nA. 甲👈\nB. 乙`);
+    expect(questions).toEqual([]);
+    expect(errors[0].message).toMatch(/找不到題型標籤/);
+  });
+
   it("parses a true/false block accepting 對/錯", () => {
     const { questions, errors } = parseQuizImportText(`[是非] 挪亞方舟載了七種潔淨的動物各七隻。\n答案：對`);
     expect(errors).toEqual([]);

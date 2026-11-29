@@ -102,6 +102,90 @@ describe("parseLightningImportText", () => {
     expect(answerKey[payload.left[0].id]).toBe(answerKey[payload.left[1].id]);
   });
 
+  // #728：出題同工的寫法——▶️ 日期開一題、題幹可分段、👈 標正解、沒有題型標籤、選項字母後可以沒標點
+  describe("▶️／👈 format (#728)", () => {
+    const arrowText = [
+      "▶️12/7",
+      "小明在路上撿到一隻走失的羊。",
+      "",
+      "請問依照律法他該怎麼做？（請參考申命記22章）",
+      "",
+      "A. 留下來自己養",
+      "B. 牽回去還給主人👈",
+      "C. 賣掉換錢",
+      "",
+      "",
+      "▶ 2026-12-09",
+      "下列哪些人是利未支派的？",
+      "A亞倫 👈🏻 ",
+      "B約書亞",
+      "C摩西👈"
+    ].join("\n");
+
+    it("splits questions on ▶️ lines, keeps stem paragraphs, and reads 👈 as the answer", () => {
+      const { items, errors } = parseLightningImportText(arrowText, { today: "2026-11-29" });
+      expect(errors).toEqual([]);
+      expect(items).toHaveLength(2);
+      expect(items[0]).toMatchObject({
+        number: 1,
+        date: "2026-12-07",
+        timeStart: null,
+        question: {
+          type: "single",
+          payload: {
+            stem: "小明在路上撿到一隻走失的羊。\n請問依照律法他該怎麼做？（請參考申命記22章）",
+            options: ["留下來自己養", "牽回去還給主人", "賣掉換錢"]
+          },
+          answerKey: 1
+        }
+      });
+      expect(items[1]).toMatchObject({
+        number: 2,
+        date: "2026-12-09",
+        question: { type: "multiple", payload: { stem: "下列哪些人是利未支派的？", options: ["亞倫", "約書亞", "摩西"] }, answerKey: [0, 2] }
+      });
+    });
+
+    it("lets several questions share a day and takes a 時段 line under the ▶️ line", () => {
+      const { items, errors } = parseLightningImportText([
+        "▶️12/7", "時段：19:00-20:00", "第一題", "A. 甲👈", "B. 乙",
+        "▶️12/7", "第二題", "A. 甲", "B. 乙👈"
+      ].join("\n"), { today: "2026-11-29" });
+      expect(errors).toEqual([]);
+      expect(items.map(i => [i.number, i.date, i.timeStart, i.question.answerKey])).toEqual([
+        [1, "2026-12-07", "19:00", 0],
+        [2, "2026-12-07", null, 1]
+      ]);
+    });
+
+    it("still honours a [題型] tag inside a ▶️ question", () => {
+      const { items, errors } = parseLightningImportText([
+        "▶️12/7", "[是非] 摩西在米甸住了四十年。", "答案：對",
+        "▶️12/9", "[多選] 只有一個正解的多選題", "A. 甲👈", "B. 乙"
+      ].join("\n"), { today: "2026-11-29" });
+      expect(errors).toEqual([]);
+      expect(items.map(i => [i.question.type, i.question.answerKey])).toEqual([["truefalse", true], ["multiple", [0]]]);
+    });
+
+    it("reports which ▶️ question is broken without dropping the others", () => {
+      const { items, errors } = parseLightningImportText([
+        "這行在第一個 ▶️ 之前",
+        "▶️12/7", "沒有標正解", "A. 甲", "B. 乙",
+        "▶️明天", "日期看不懂", "A. 甲👈", "B. 乙",
+        "▶️12/9", "[單選] 單選卻有兩個正解", "A. 甲👈", "B. 乙👈",
+        "▶️12/11", "選項跳號", "A. 甲👈", "C. 乙",
+        "▶️12/14", "正常的題目", "A. 甲👈", "B. 乙"
+      ].join("\n"), { today: "2026-11-29" });
+      expect(items.map(i => i.date)).toEqual(["2026-12-14"]);
+      expect(errors.map(e => e.number)).toEqual([1, 2, 3, 4, 5]);
+      expect(errors[0].message).toContain("▶️");
+      expect(errors[1].message).toContain("👈");
+      expect(errors[2].message).toContain("看不懂日期");
+      expect(errors[3].message).toContain("只能有一個");
+      expect(errors[4].message).toContain("C. 乙");
+    });
+  });
+
   it("accepts the lightning-only menu question (#612)", () => {
     const { items, errors } = parseLightningImportText(
       "[選單] 每種潔淨的動物帶幾隻？\n牛｜7\n豬｜0",
