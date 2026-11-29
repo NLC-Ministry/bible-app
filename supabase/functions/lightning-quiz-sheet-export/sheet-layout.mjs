@@ -1,4 +1,5 @@
-// #729：把 lightning_quiz_week_sheet_export 的回傳排成試算表的一個分頁（二維陣列）。
+// #729：把 lightning_quiz_week_sheet_export 的回傳排成試算表的工作表（每張是二維陣列）：
+// 一天一張（同一天多題由上往下排）＋週彙總一張，新的放最前面（維護者 2026-11-29 定案）。
 // 純函式、不碰網路，vitest 直接測。
 //
 // 名次規則和後台一樣（js/modules/lightning-quiz-analytics.mjs）：
@@ -51,9 +52,16 @@ export function formatQuizDay(dateStr) {
   return `${Number(match[2])}/${Number(match[3])}（${WEEKDAYS[weekday]}）`;
 }
 
-/** 分頁名稱：2026-11-23～11-29（同一週重跑會寫回同一個分頁） */
-export function weekSheetName(weekStart, weekEnd) {
-  return `${weekStart}～${String(weekEnd || "").slice(5)}`;
+/** 每天一張：2026-11-23（一）；同一天重跑寫回同一張 */
+export function daySheetName(dateStr) {
+  const label = formatQuizDay(dateStr);
+  const weekday = /（.）$/.exec(label)?.[0] ?? "";
+  return `${dateStr}${weekday}`;
+}
+
+/** 週彙總：週彙總 2026-11-23～11-29 */
+export function summarySheetName(weekStart, weekEnd) {
+  return `週彙總 ${weekStart}～${String(weekEnd || "").slice(5)}`;
 }
 
 export function rankAttempts(attempts) {
@@ -110,30 +118,25 @@ function orgCells(person) {
   ];
 }
 
-/**
- * @returns {{ sheetName: string, rows: (string|number)[][], boldRows: number[] }}
- *   rows 長短不一（Apps Script 會補齊）；boldRows 是要粗體的列（0 起算）。
- */
-export function buildWeekSheet(data, exportedAt = new Date()) {
-  const weekStart = String(data?.weekStart || "");
-  const weekEnd = String(data?.weekEnd || "");
-  const questions = Array.isArray(data?.questions) ? data.questions : [];
+function sheetBuilder(sheetName) {
   const rows = [];
   const boldRows = [];
   const push = (row, bold = false) => {
     if (bold) boldRows.push(rows.length);
     rows.push(row);
   };
+  return { push, sheet: { sheetName, rows, boldRows } };
+}
 
-  push([`雲柱測驗 ${weekStart}～${weekEnd}`], true);
-  push([`匯出時間：${formatTaiwanDateTime(exportedAt)}（名次是系統依秒數排的原始名次，沒有扣掉人工排除的人）`]);
+const EXPORT_NOTE = "（名次是系統依秒數排的原始名次，沒有扣掉人工排除的人）";
+
+function buildDaySheet(riseDate, questions, exportedAt) {
+  const { push, sheet } = sheetBuilder(daySheetName(riseDate));
+  push([`雲柱測驗 ${sheet.sheetName}`], true);
+  push([`匯出時間：${formatTaiwanDateTime(exportedAt)}${EXPORT_NOTE}`]);
   push([]);
-
-  if (questions.length === 0) {
-    push(["這週沒有已排程的題目"]);
-    push([]);
-  }
-  questions.forEach(question => {
+  questions.forEach((question, index) => {
+    if (index > 0) push([]);
     push([questionTitle(question)], true);
     push(ATTEMPT_HEADERS, true);
     const attempts = rankAttempts(question.attempts);
@@ -145,20 +148,47 @@ export function buildWeekSheet(data, exportedAt = new Date()) {
       attempt.status === "in_progress" ? "" : seconds(attempt.elapsedMs),
       formatTaiwanDateTime(attempt.completedAt)
     ]));
-    push([]);
   });
+  return sheet;
+}
 
-  push([`週彙總（共 ${questions.length} 題）`], true);
+function buildSummarySheet(weekStart, weekEnd, questionCount, members, exportedAt) {
+  const { push, sheet } = sheetBuilder(summarySheetName(weekStart, weekEnd));
+  push([`雲柱測驗週彙總 ${weekStart}～${weekEnd}（共 ${questionCount} 題）`], true);
+  push([`匯出時間：${formatTaiwanDateTime(exportedAt)}${EXPORT_NOTE}`]);
+  push([]);
+  if (questionCount === 0) push(["這週沒有已排程的題目"]);
   push(["名次", "姓名", "大區", "牧區", "小組", "送出題數", "答對題數", "答對總用時（秒）"], true);
-  const members = rankWeekMembers(data?.members);
-  if (members.length === 0) push(["（這週沒有人送出作答）"]);
-  members.forEach(member => push([
+  const ranked = rankWeekMembers(members);
+  if (ranked.length === 0) push(["（這週沒有人送出作答）"]);
+  ranked.forEach(member => push([
     member.rank ?? "",
     ...orgCells(member),
     Number(member.answered) || 0,
     Number(member.correct) || 0,
     (Number(member.correct) || 0) > 0 ? seconds(member.correctElapsedMs) : ""
   ]));
+  return sheet;
+}
 
-  return { sheetName: weekSheetName(weekStart, weekEnd), rows, boldRows };
+/**
+ * @returns {{ sheetName: string, rows: (string|number)[][], boldRows: number[] }[]}
+ *   依試算表由左到右的順序：週彙總、最後一天、…、第一天（新的在最前面）。
+ *   rows 長短不一（Apps Script 會補齊）；boldRows 是要粗體的列（0 起算）。
+ */
+export function buildWeekSheets(data, exportedAt = new Date()) {
+  const weekStart = String(data?.weekStart || "");
+  const weekEnd = String(data?.weekEnd || "");
+  const questions = Array.isArray(data?.questions) ? data.questions : [];
+  const byDay = new Map();
+  questions.forEach(question => {
+    const day = String(question.riseDate || "");
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(question);
+  });
+  const days = [...byDay.keys()].sort().reverse();
+  return [
+    buildSummarySheet(weekStart, weekEnd, questions.length, data?.members, exportedAt),
+    ...days.map(day => buildDaySheet(day, byDay.get(day), exportedAt))
+  ];
 }
