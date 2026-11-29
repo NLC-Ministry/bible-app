@@ -5322,3 +5322,80 @@ describe("人區名單不綁計畫（admin_api_directory_list，#694）", () => 
     ))).rejects.toThrow(/permission denied/);
   });
 });
+
+describe("雲柱每週匯出到試算表（lightning_quiz_week_sheet_export，#729）", () => {
+  const question = (tx, riseDate, start, { status = "published", end = "13:00" } = {}) => tx.query(
+    `INSERT INTO public.lightning_quiz_questions (rise_date, rise_time_start, rise_time_end, question_type, payload, answer_key, status)
+     VALUES ($1, $2, $3, 'single', $4::jsonb, '0'::jsonb, $5) RETURNING id`,
+    [riseDate, start, end, JSON.stringify({ prompt: "題目", options: ["甲", "乙"] }), status]
+  ).then(result => result.rows[0].id);
+  const attempt = (tx, questionId, userId, { ms = null, correct = null, done = true } = {}) => tx.query(
+    `INSERT INTO public.lightning_quiz_attempts (question_id, user_id, completed_at, elapsed_ms, response, is_correct)
+     VALUES ($1, $2, CASE WHEN $5 THEN now() END, $3, '0'::jsonb, $4)`,
+    [questionId, userId, ms, correct, done]
+  );
+  const exportWeek = async (tx, weekStart) =>
+    (await tx.query(`SELECT public.lightning_quiz_week_sheet_export($1::date) AS result`, [weekStart])).rows[0].result;
+
+  it("當週每一題的名單（答對→答錯→未完成）、同一天第幾題，以及週彙總", async () => {
+    const result = await asService(async tx => {
+      const mon = await question(tx, "2026-11-23", "07:00");
+      const wedLate = await question(tx, "2026-11-25", "12:00");
+      const wedEarly = await question(tx, "2026-11-25", "11:00");
+      await question(tx, "2026-11-27", "07:00", { status: "draft" });
+      const nextWeek = await question(tx, "2026-11-30", "07:00");
+      await attempt(tx, mon, ids.member, { ms: 4000, correct: true });
+      await attempt(tx, mon, ids.other, { ms: 2000, correct: false });
+      await attempt(tx, mon, ids.admin, { done: false });
+      await attempt(tx, wedEarly, ids.other, { ms: 3000, correct: true });
+      await attempt(tx, wedLate, ids.member, { ms: 1500, correct: true });
+      await attempt(tx, nextWeek, ids.admin, { ms: 1000, correct: true });
+      // 週中任何一天都對到同一週
+      return exportWeek(tx, "2026-11-26");
+    });
+
+    expect(result.weekStart).toBe("2026-11-23");
+    expect(result.weekEnd).toBe("2026-11-29");
+    expect(result.questions.map(q => [q.riseDate, q.riseTimeStart, q.questionNumber, q.questionCount, q.ended])).toEqual([
+      ["2026-11-23", "07:00", 1, 1, true],
+      ["2026-11-25", "11:00", 1, 2, true],
+      ["2026-11-25", "12:00", 2, 2, true]
+    ]);
+    expect(result.questions[0].attempts.map(a => [a.userId, a.status, a.elapsedMs])).toEqual([
+      [ids.member, "correct", 4000],
+      [ids.other, "wrong", 2000],
+      [ids.admin, "in_progress", null]
+    ]);
+    expect(result.questions[0].attempts[0]).toMatchObject({
+      name: "測試會友 0001", greatRegion: "大區 A", pastoralZone: "牧區 A-1", smallGroup: "小組 A-1-1"
+    });
+    // 週彙總只算已送出、這週已排程的題目
+    expect(result.members.map(m => [m.userId, m.answered, m.correct, m.correctElapsedMs])).toEqual([
+      [ids.member, 2, 2, 5500],
+      [ids.other, 2, 1, 3000]
+    ]);
+  });
+
+  it("沒有題目的週回空陣列；沒給日期就取台北時間這週", async () => {
+    const { empty, current } = await asService(async tx => ({
+      empty: await exportWeek(tx, "2020-01-01"),
+      current: (await tx.query(`SELECT public.lightning_quiz_week_sheet_export() AS r,
+        date_trunc('week', (now() AT TIME ZONE 'Asia/Taipei')::date)::date::text AS monday`)).rows[0]
+    }));
+    expect(empty).toEqual({ weekStart: "2019-12-30", weekEnd: "2020-01-05", questions: [], members: [] });
+    expect(current.r.weekStart).toBe(current.monday);
+  });
+
+  it("只有 service_role 能讀名單", async () => {
+    await expect(as("authenticated", { sub: ids.adminAuth }, tx => exportWeek(tx, "2026-11-23"))).rejects.toThrow(/permission denied/);
+    await expect(as("anon", {}, tx => exportWeek(tx, "2026-11-23"))).rejects.toThrow(/permission denied/);
+    await expect(as("authenticated", { sub: ids.adminAuth }, tx =>
+      tx.query(`SELECT public.invoke_lightning_quiz_sheet_export()`)
+    )).rejects.toThrow(/permission denied/);
+  });
+
+  it("排在每週五台北時間 21:00", async () => {
+    const { rows: [job] } = await db.query(`SELECT schedule, command FROM cron.job WHERE jobname = 'lightning-quiz-sheet-export-weekly'`);
+    expect(job).toEqual({ schedule: "0 13 * * 5", command: "SELECT public.invoke_lightning_quiz_sheet_export();" });
+  });
+});
