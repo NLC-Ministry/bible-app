@@ -108,7 +108,9 @@ const SCOPED_TO_CHURCH_PLAN = [
   // #564 起主體在 plan_progress_people，get_pastoral_overview 只是轉呼叫、不直接碰資料表
   "plan_progress_people",
   // 後台把人加進隊伍（#571）：「有沒有報名」只認這個教會計畫的 global_plan_id／preset_key，另外明寫 NOT is_personal
-  "admin_api_team_add_member"
+  "admin_api_team_add_member",
+  // 雲柱匯出試算表的「參與計畫人數」（#729）：只認那天進行中的全教會計畫（global_plans join global_plan_id）
+  "_lightning_quiz_plan_members_on"
 ];
 // 只看呼叫者自己的資料，或只讀呼叫端給的計畫 id（來自已排除個人計畫的名單）。
 const OWN_OR_GIVEN_PLANS = [

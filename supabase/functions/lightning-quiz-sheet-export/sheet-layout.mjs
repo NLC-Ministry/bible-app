@@ -1,5 +1,8 @@
 // #729：把 lightning_quiz_week_sheet_export 的回傳排成試算表的工作表（每張是二維陣列）：
 // 一天一張（同一天多題由上往下排）＋週彙總一張，新的放最前面（維護者 2026-11-29 定案）。
+// 每張右上角（E～J 欄）照維護者原本的表放「參與計畫人數／參與率／答對率」：只算有報名
+// 全教會計畫的人（數字由 lightning_quiz_week_sheet_export 算好）；同一天多題時，參與率與答對率
+// 改放在各題標題列的 G～J 欄。
 // 純函式、不碰網路，vitest 直接測。
 //
 // 名次規則和後台一樣（js/modules/lightning-quiz-analytics.mjs）：
@@ -118,6 +121,30 @@ function orgCells(person) {
   ];
 }
 
+// 「35 / 617 = 6%」；分母是 0 就只寫「—」
+export function formatRatio(numerator, denominator) {
+  const num = Number(numerator) || 0;
+  const den = Number(denominator) || 0;
+  if (den <= 0) return "—";
+  return `${num} / ${den} = ${Math.round((num / den) * 100)}%`;
+}
+
+const STATS_COLUMN = 4; // E 欄
+
+// 把 cells 放在某一列的 E 欄（或 offset 之後）起；前面不足的補空字串
+function placeAt(row, cells, column = STATS_COLUMN) {
+  const out = [...row];
+  while (out.length < column) out.push("");
+  out.splice(column, cells.length, ...cells);
+  return out;
+}
+
+const planCountCells = count => ["參與計畫人數", Number(count) || 0];
+const questionRateCells = question => [
+  "參與率", formatRatio(question.planSubmitted, question.planCount),
+  "答對率", formatRatio(question.planCorrect, question.planSubmitted)
+];
+
 function sheetBuilder(sheetName) {
   const rows = [];
   const boldRows = [];
@@ -132,12 +159,16 @@ const EXPORT_NOTE = "（名次是系統依秒數排的原始名次，沒有扣�
 
 function buildDaySheet(riseDate, questions, exportedAt) {
   const { push, sheet } = sheetBuilder(daySheetName(riseDate));
-  push([`雲柱測驗 ${sheet.sheetName}`], true);
+  const single = questions.length === 1;
+  push(placeAt([`雲柱測驗 ${sheet.sheetName}`], [
+    ...planCountCells(questions[0]?.planCount),
+    ...(single ? questionRateCells(questions[0]) : [])
+  ]), true);
   push([`匯出時間：${formatTaiwanDateTime(exportedAt)}${EXPORT_NOTE}`]);
-  push([]);
+  push(placeAt([], ["（統計只算有報名全教會計畫、有送出的人；名單列出所有作答的人）"]));
   questions.forEach((question, index) => {
     if (index > 0) push([]);
-    push([questionTitle(question)], true);
+    push(single ? [questionTitle(question)] : placeAt([questionTitle(question)], questionRateCells(question), STATS_COLUMN + 2), true);
     push(ATTEMPT_HEADERS, true);
     const attempts = rankAttempts(question.attempts);
     if (attempts.length === 0) push(["（沒有人作答）"]);
@@ -152,11 +183,15 @@ function buildDaySheet(riseDate, questions, exportedAt) {
   return sheet;
 }
 
-function buildSummarySheet(weekStart, weekEnd, questionCount, members, exportedAt) {
+function buildSummarySheet(weekStart, weekEnd, questionCount, members, plan, exportedAt) {
   const { push, sheet } = sheetBuilder(summarySheetName(weekStart, weekEnd));
-  push([`雲柱測驗週彙總 ${weekStart}～${weekEnd}（共 ${questionCount} 題）`], true);
+  push(placeAt([`雲柱測驗週彙總 ${weekStart}～${weekEnd}（共 ${questionCount} 題）`], [
+    ...planCountCells(plan?.count),
+    "參與率", formatRatio(plan?.participants, plan?.count),
+    "答對率", formatRatio(plan?.correct, plan?.answered)
+  ]), true);
   push([`匯出時間：${formatTaiwanDateTime(exportedAt)}${EXPORT_NOTE}`]);
-  push([]);
+  push(placeAt([], ["（只算有報名全教會計畫的人；答對率＝答對題數 ÷ 送出題數）"]));
   if (questionCount === 0) push(["這週沒有已排程的題目"]);
   push(["名次", "姓名", "大區", "牧區", "小組", "送出題數", "答對題數", "答對總用時（秒）"], true);
   const ranked = rankWeekMembers(members);
@@ -188,7 +223,7 @@ export function buildWeekSheets(data, exportedAt = new Date()) {
   });
   const days = [...byDay.keys()].sort().reverse();
   return [
-    buildSummarySheet(weekStart, weekEnd, questions.length, data?.members, exportedAt),
+    buildSummarySheet(weekStart, weekEnd, questions.length, data?.members, data?.plan, exportedAt),
     ...days.map(day => buildDaySheet(day, byDay.get(day), exportedAt))
   ];
 }
