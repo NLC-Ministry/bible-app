@@ -4,7 +4,8 @@
 //   POST { }                          → 匯出台北時間今天所在的那一週
 //   POST { "weekStart": "YYYY-MM-DD" } → 匯出指定的那一週（補跑用）
 //
-// 寫入由綁在試算表裡的 Apps Script 做（apps-script.gs.txt）；同一週重跑會覆蓋那一週的分頁。
+// 一天一張工作表＋週彙總一張（sheet-layout.mjs），一次交給綁在試算表裡的 Apps Script（apps-script.gs.txt）；
+// 重跑會整張覆蓋，不會重複。
 //
 // 需要的 secrets：
 //   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY（平台內建）
@@ -12,7 +13,7 @@
 //   LIGHTNING_QUIZ_SHEET_WEBHOOK_URL、LIGHTNING_QUIZ_SHEET_WEBHOOK_SECRET（Apps Script Web App；沒設就不匯出）
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { buildWeekSheet } from "./sheet-layout.mjs";
+import { buildWeekSheets } from "./sheet-layout.mjs";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -55,12 +56,12 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "read_failed" }, 500);
   }
 
-  const sheet = buildWeekSheet(data, new Date());
+  const sheets = buildWeekSheets(data, new Date());
   try {
     const response = await fetch(hookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ secret: hookSecret, ...sheet })
+      body: JSON.stringify({ secret: hookSecret, sheets })
     });
     // Apps Script 出錯也回 200，要看內容
     const result = await response.json().catch(() => null);
@@ -74,7 +75,7 @@ Deno.serve(async (req: Request) => {
   return jsonResponse({
     ok: true,
     export: "written",
-    sheetName: sheet.sheetName,
+    sheetNames: sheets.map(sheet => sheet.sheetName),
     questions: Array.isArray(data?.questions) ? data.questions.length : 0
   });
 });
