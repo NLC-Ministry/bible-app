@@ -6,6 +6,7 @@ import {
   buildWeekSheets,
   daySheetName,
   formatQuizDay,
+  formatRatio,
   rankAttempts,
   rankWeekMembers,
   sheetText,
@@ -31,6 +32,7 @@ const WEEK = {
     {
       questionId: "q-mon", riseDate: "2026-11-23", riseTimeStart: "11:00", riseTimeEnd: "14:00",
       questionNumber: 1, questionCount: 1, ended: true,
+      planCount: 617, planSubmitted: 3, planCorrect: 2,
       attempts: [
         { ...person("u1", "王小明"), status: "correct", elapsedMs: 3000, completedAt: "2026-11-23T03:00:05Z" },
         { ...person("u2", "=HYPERLINK(\"x\")"), status: "correct", elapsedMs: 3000, completedAt: "2026-11-23T03:01:00Z" },
@@ -41,11 +43,11 @@ const WEEK = {
     },
     {
       questionId: "q-wed-1", riseDate: "2026-11-25", riseTimeStart: "11:00", riseTimeEnd: "14:00",
-      questionNumber: 1, questionCount: 2, ended: true, attempts: []
+      questionNumber: 1, questionCount: 2, ended: true, planCount: 617, planSubmitted: 0, planCorrect: 0, attempts: []
     },
     {
       questionId: "q-wed-2", riseDate: "2026-11-25", riseTimeStart: "12:00", riseTimeEnd: "14:00",
-      questionNumber: 2, questionCount: 2, ended: false,
+      questionNumber: 2, questionCount: 2, ended: false, planCount: 617, planSubmitted: 1, planCorrect: 1,
       attempts: [{ ...person("u1", "王小明"), status: "correct", elapsedMs: 2000, completedAt: "2026-11-25T04:00:00Z" }]
     }
   ],
@@ -54,7 +56,8 @@ const WEEK = {
     { ...person("u2", "=HYPERLINK(\"x\")"), answered: 1, correct: 1, correctElapsedMs: 3000 },
     { ...person("u3", "李大華"), answered: 1, correct: 1, correctElapsedMs: 3000 },
     { ...person("u4", "陳一"), answered: 1, correct: 0, correctElapsedMs: 0 }
-  ]
+  ],
+  plan: { count: 620, participants: 3, answered: 4, correct: 3 }
 };
 
 const EXPORTED_AT = new Date("2026-11-27T13:00:00Z");
@@ -74,8 +77,13 @@ describe("排版：一天一張＋週彙總一張", () => {
 
   it("每天一張：開頭是標題與台北時間的匯出時間，題目由上往下", () => {
     const mon = byName["2026-11-23（一）"];
-    expect(mon.rows[0]).toEqual(["雲柱測驗 2026-11-23（一）"]);
+    // 右上角照維護者原本的表：參與計畫人數、參與率、答對率（只算有報名全教會計畫的人）
+    expect(mon.rows[0]).toEqual([
+      "雲柱測驗 2026-11-23（一）", "", "", "",
+      "參與計畫人數", 617, "參與率", "3 / 617 = 0%", "答對率", "2 / 3 = 67%"
+    ]);
     expect(mon.rows[1][0]).toContain("匯出時間：2026-11-27 21:00:00");
+    expect(mon.rows[2][4]).toContain("只算有報名全教會計畫");
     const title = titleRow(mon, "11/23（一）");
     expect(mon.rows[title][0]).toBe("11/23（一） 11:00–14:00　作答 4 人、答對 3 人");
     expect(mon.rows[title + 1]).toEqual(ATTEMPT_HEADERS);
@@ -92,6 +100,8 @@ describe("排版：一天一張＋週彙總一張", () => {
 
   it("同一天多題放同一張、標第幾題、中間空一列；沒人作答寫明；時段還沒結束要註記", () => {
     const wed = byName["2026-11-25（三）"];
+    // 多題：最上面只放參與計畫人數，各題的參與率／答對率放在題目標題列的 G～J
+    expect(wed.rows[0].slice(4)).toEqual(["參與計畫人數", 617]);
     const first = titleRow(wed, "11/25（三） 11:00");
     const second = titleRow(wed, "11/25（三） 12:00");
     expect(wed.rows[first][0]).toContain("第 1／2 題");
@@ -100,11 +110,16 @@ describe("排版：一天一張＋週彙總一張", () => {
     expect(second).toBe(first + 4);
     expect(wed.rows[second][0]).toContain("第 2／2 題");
     expect(wed.rows[second][0]).toContain("時段還沒結束");
+    expect(wed.rows[first].slice(6)).toEqual(["參與率", "0 / 617 = 0%", "答對率", "—"]);
+    expect(wed.rows[second].slice(6)).toEqual(["參與率", "1 / 617 = 0%", "答對率", "1 / 1 = 100%"]);
   });
 
   it("週彙總：答對多的在前、同分比總用時、完全一樣並列，沒答對沒有名次", () => {
     const summary = byName["週彙總 2026-11-23～11-29"];
-    expect(summary.rows[0]).toEqual(["雲柱測驗週彙總 2026-11-23～2026-11-29（共 3 題）"]);
+    expect(summary.rows[0]).toEqual([
+      "雲柱測驗週彙總 2026-11-23～2026-11-29（共 3 題）", "", "", "",
+      "參與計畫人數", 620, "參與率", "3 / 620 = 0%", "答對率", "3 / 4 = 75%"
+    ]);
     const header = titleRow(summary, "名次");
     expect(summary.rows[header]).toEqual(["名次", "姓名", "大區", "牧區", "小組", "送出題數", "答對題數", "答對總用時（秒）"]);
     expect(summary.rows.slice(header + 1).map(row => [row[0], row[1], row[5], row[6], row[7]])).toEqual([
@@ -129,6 +144,9 @@ describe("排版：一天一張＋週彙總一張", () => {
     expect(sheetText("+886")).toBe("'+886");
     expect(sheetText("王")).toBe("王");
     expect(sheetText(null)).toBe("");
+    expect(formatRatio(35, 617)).toBe("35 / 617 = 6%");
+    expect(formatRatio(20, 35)).toBe("20 / 35 = 57%");
+    expect(formatRatio(0, 0)).toBe("—");
   });
 });
 
@@ -220,7 +238,7 @@ describe("Edge Function handler", () => {
     const sent = JSON.parse(init.body);
     expect(sent.secret).toBe(HOOK_SECRET);
     expect(sent.sheets.map(sheet => sheet.sheetName)).toEqual(["週彙總 2026-11-23～11-29", "2026-11-25（三）", "2026-11-23（一）"]);
-    expect(sent.sheets[2].rows[0]).toEqual(["雲柱測驗 2026-11-23（一）"]);
+    expect(sent.sheets[2].rows[0][0]).toBe("雲柱測驗 2026-11-23（一）");
     expect(sent.sheets.every(sheet => Array.isArray(sheet.boldRows))).toBe(true);
   });
 
