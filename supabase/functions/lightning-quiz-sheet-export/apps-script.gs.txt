@@ -1,0 +1,63 @@
+// 雲柱測驗每週匯出（#729）的寫入程式。在要寫入的那份 Google 試算表裡，
+// 「擴充功能 → Apps Script」貼上這份，再部署成 Web App（步驟見 supabase/functions/README.md
+// 的「雲柱測驗每週匯出到試算表」）。這個 repo 不會部署它；這裡只是版本控管的副本。
+//
+// 程式綁在試算表裡，所以不需要試算表 ID。repo 是公開的：密鑰只填在 Apps Script 裡，不要寫回這個檔案。
+//
+// 收到 { secret, sheetName, rows, boldRows }：
+//   * 沒有這個分頁就在最前面新增；有就整頁清掉重寫（同一週重跑會覆蓋，不會重複）
+//   * rows 長短不一，這裡補齊成長方形再一次寫入；boldRows 那幾列設粗體
+
+// 和 Supabase 的 LIGHTNING_QUIZ_SHEET_WEBHOOK_SECRET 相同的隨機字串，自己產生一組。
+var SHARED_SECRET = "REPLACE_WITH_YOUR_OWN_RANDOM_SECRET";
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  try {
+    var payload = JSON.parse(e.postData.contents);
+    if (payload.secret !== SHARED_SECRET) {
+      return jsonOutput({ error: "unauthorized" });
+    }
+    var name = String(payload.sheetName || "").slice(0, 90);
+    var rows = payload.rows;
+    if (!name || !Array.isArray(rows) || rows.length === 0) {
+      return jsonOutput({ error: "bad_payload" });
+    }
+
+    lock.waitLock(30000);
+    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = spreadsheet.getSheetByName(name);
+    if (!sheet) {
+      sheet = spreadsheet.insertSheet(name, 0);
+    } else {
+      sheet.clear();
+    }
+
+    var width = 1;
+    rows.forEach(function (row) { width = Math.max(width, Array.isArray(row) ? row.length : 0); });
+    var values = rows.map(function (row) {
+      var out = Array.isArray(row) ? row.slice(0, width) : [];
+      while (out.length < width) out.push("");
+      return out;
+    });
+    sheet.getRange(1, 1, values.length, width).setValues(values);
+
+    (payload.boldRows || []).forEach(function (index) {
+      var rowNumber = Number(index) + 1;
+      if (rowNumber >= 1 && rowNumber <= values.length) {
+        sheet.getRange(rowNumber, 1, 1, width).setFontWeight("bold");
+      }
+    });
+
+    return jsonOutput({ ok: true, rows: values.length });
+  } catch (err) {
+    return jsonOutput({ error: String(err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function jsonOutput(body) {
+  return ContentService.createTextOutput(JSON.stringify(body))
+    .setMimeType(ContentService.MimeType.JSON);
+}

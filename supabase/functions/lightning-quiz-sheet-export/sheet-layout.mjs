@@ -1,0 +1,164 @@
+// #729：把 lightning_quiz_week_sheet_export 的回傳排成試算表的一個分頁（二維陣列）。
+// 純函式、不碰網路，vitest 直接測。
+//
+// 名次規則和後台一樣（js/modules/lightning-quiz-analytics.mjs）：
+//   * 單題：只有答對的有名次，依用時快到慢，同秒並列（1、1、3）＝ rankAttempts
+//   * 週彙總：答對題數多的在前、同分比答對總用時，都一樣就並列；沒答對的沒有名次＝ buildWeekLeaderboard
+// Edge Function 不能 import 前端模組，所以規則在這裡另寫一份；
+// scripts/lightning-quiz-sheet-export.test.mjs 拿同一份資料比對兩邊的名次，改一邊另一邊會被抓到。
+
+const UNASSIGNED_ZONE_LABEL = "未分配牧區";
+const UNASSIGNED_REGION_LABEL = "未分配大區";
+const STATUS_LABELS = { correct: "答對", wrong: "答錯", in_progress: "未完成" };
+const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
+
+export const ATTEMPT_HEADERS = ["名次", "姓名", "大區", "牧區", "小組", "結果", "作答時間（秒）", "送出時間"];
+
+// 會友把名字設成 =HYPERLINK(...) 之類時，寫進試算表不能變成公式（同 csv-cell.mjs 的規則）。
+const FORMULA_PREFIX_RE = /^[=+\-@\t\r\n]/;
+export function sheetText(value) {
+  const text = value == null ? "" : String(value);
+  return FORMULA_PREFIX_RE.test(text) ? `'${text}` : text;
+}
+
+function seconds(ms) {
+  const value = Number(ms);
+  if (ms == null || !Number.isFinite(value)) return "";
+  return Math.round(Math.max(0, value) / 100) / 10;
+}
+
+function taiwanParts(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  }).formatToParts(date).map(part => [part.type, part.value]));
+  return parts;
+}
+
+export function formatTaiwanDateTime(value) {
+  const p = value ? taiwanParts(value) : null;
+  return p ? `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}` : "";
+}
+
+/** 2026-11-24 → 「11/24（二）」 */
+export function formatQuizDay(dateStr) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ""));
+  if (!match) return String(dateStr || "");
+  const weekday = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay();
+  return `${Number(match[2])}/${Number(match[3])}（${WEEKDAYS[weekday]}）`;
+}
+
+/** 分頁名稱：2026-11-23～11-29（同一週重跑會寫回同一個分頁） */
+export function weekSheetName(weekStart, weekEnd) {
+  return `${weekStart}～${String(weekEnd || "").slice(5)}`;
+}
+
+export function rankAttempts(attempts) {
+  const list = Array.isArray(attempts) ? attempts : [];
+  const ranks = new Map();
+  const correct = list
+    .filter(attempt => attempt.status === "correct")
+    .sort((a, b) => (Number(a.elapsedMs) || 0) - (Number(b.elapsedMs) || 0));
+  correct.forEach((attempt, index) => {
+    const prev = correct[index - 1];
+    const tied = prev && (Number(prev.elapsedMs) || 0) === (Number(attempt.elapsedMs) || 0);
+    ranks.set(attempt, tied ? ranks.get(prev) : index + 1);
+  });
+  return list.map(attempt => ({ ...attempt, rank: ranks.get(attempt) ?? null }));
+}
+
+function compareWeekMembers(a, b) {
+  return (Number(b.correct) || 0) - (Number(a.correct) || 0)
+    || (Number(a.correctElapsedMs) || 0) - (Number(b.correctElapsedMs) || 0)
+    || String(a.name || "").localeCompare(String(b.name || ""), "zh-Hant");
+}
+
+export function rankWeekMembers(members) {
+  const sorted = [...(Array.isArray(members) ? members : [])].sort(compareWeekMembers);
+  let rank = null;
+  return sorted.map((member, index) => {
+    if ((Number(member.correct) || 0) <= 0) return { ...member, rank: null };
+    const prev = sorted[index - 1];
+    const tied = prev && rank !== null && Number(prev.correct) === Number(member.correct)
+      && Number(prev.correctElapsedMs) === Number(member.correctElapsedMs);
+    if (!tied) rank = index + 1;
+    return { ...member, rank };
+  });
+}
+
+function questionTitle(question) {
+  const parts = [formatQuizDay(question.riseDate)];
+  if (question.riseTimeStart || question.riseTimeEnd) parts.push(`${question.riseTimeStart || ""}–${question.riseTimeEnd || ""}`);
+  if ((Number(question.questionCount) || 0) > 1) parts.push(`第 ${question.questionNumber}／${question.questionCount} 題`);
+  const attempts = Array.isArray(question.attempts) ? question.attempts : [];
+  const submitted = attempts.filter(a => a.status !== "in_progress").length;
+  const correct = attempts.filter(a => a.status === "correct").length;
+  let title = `${parts.join(" ")}　作答 ${submitted} 人、答對 ${correct} 人`;
+  if (question.ended === false) title += "（時段還沒結束，名單不是最後結果）";
+  return title;
+}
+
+function orgCells(person) {
+  return [
+    sheetText(person.name || "（未命名）"),
+    sheetText(person.greatRegion || UNASSIGNED_REGION_LABEL),
+    sheetText(person.pastoralZone || UNASSIGNED_ZONE_LABEL),
+    sheetText(person.smallGroup || "")
+  ];
+}
+
+/**
+ * @returns {{ sheetName: string, rows: (string|number)[][], boldRows: number[] }}
+ *   rows 長短不一（Apps Script 會補齊）；boldRows 是要粗體的列（0 起算）。
+ */
+export function buildWeekSheet(data, exportedAt = new Date()) {
+  const weekStart = String(data?.weekStart || "");
+  const weekEnd = String(data?.weekEnd || "");
+  const questions = Array.isArray(data?.questions) ? data.questions : [];
+  const rows = [];
+  const boldRows = [];
+  const push = (row, bold = false) => {
+    if (bold) boldRows.push(rows.length);
+    rows.push(row);
+  };
+
+  push([`雲柱測驗 ${weekStart}～${weekEnd}`], true);
+  push([`匯出時間：${formatTaiwanDateTime(exportedAt)}（名次是系統依秒數排的原始名次，沒有扣掉人工排除的人）`]);
+  push([]);
+
+  if (questions.length === 0) {
+    push(["這週沒有已排程的題目"]);
+    push([]);
+  }
+  questions.forEach(question => {
+    push([questionTitle(question)], true);
+    push(ATTEMPT_HEADERS, true);
+    const attempts = rankAttempts(question.attempts);
+    if (attempts.length === 0) push(["（沒有人作答）"]);
+    attempts.forEach(attempt => push([
+      attempt.rank ?? "",
+      ...orgCells(attempt),
+      STATUS_LABELS[attempt.status] || "",
+      attempt.status === "in_progress" ? "" : seconds(attempt.elapsedMs),
+      formatTaiwanDateTime(attempt.completedAt)
+    ]));
+    push([]);
+  });
+
+  push([`週彙總（共 ${questions.length} 題）`], true);
+  push(["名次", "姓名", "大區", "牧區", "小組", "送出題數", "答對題數", "答對總用時（秒）"], true);
+  const members = rankWeekMembers(data?.members);
+  if (members.length === 0) push(["（這週沒有人送出作答）"]);
+  members.forEach(member => push([
+    member.rank ?? "",
+    ...orgCells(member),
+    Number(member.answered) || 0,
+    Number(member.correct) || 0,
+    (Number(member.correct) || 0) > 0 ? seconds(member.correctElapsedMs) : ""
+  ]));
+
+  return { sheetName: weekSheetName(weekStart, weekEnd), rows, boldRows };
+}
