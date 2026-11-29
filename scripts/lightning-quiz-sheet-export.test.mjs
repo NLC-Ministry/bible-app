@@ -1,14 +1,15 @@
-// #729：雲柱每週匯出到 Google 試算表。測排版（sheet-layout.mjs）、名次規則和後台一致，
+// #729：雲柱每週匯出到 Google 試算表。測排版（sheet-layout.mjs：一天一張＋週彙總一張）、名次規則和後台一致，
 // 以及 Edge Function handler（假的資料庫與 Apps Script）：密鑰守門、沒接試算表就不讀資料、寫入失敗回 502。
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ATTEMPT_HEADERS,
-  buildWeekSheet,
+  buildWeekSheets,
+  daySheetName,
   formatQuizDay,
   rankAttempts,
   rankWeekMembers,
   sheetText,
-  weekSheetName
+  summarySheetName
 } from "../supabase/functions/lightning-quiz-sheet-export/sheet-layout.mjs";
 import {
   buildWeekLeaderboard,
@@ -58,61 +59,68 @@ const WEEK = {
 
 const EXPORTED_AT = new Date("2026-11-27T13:00:00Z");
 
-describe("排版", () => {
-  const sheet = buildWeekSheet(WEEK, EXPORTED_AT);
-  const titleRow = text => sheet.rows.findIndex(row => String(row[0] ?? "").startsWith(text));
+describe("排版：一天一張＋週彙總一張", () => {
+  const sheets = buildWeekSheets(WEEK, EXPORTED_AT);
+  const byName = Object.fromEntries(sheets.map(sheet => [sheet.sheetName, sheet]));
+  const titleRow = (sheet, text) => sheet.rows.findIndex(row => String(row[0] ?? "").startsWith(text));
 
-  it("分頁名稱固定是那一週，同一週重跑寫回同一頁", () => {
-    expect(sheet.sheetName).toBe("2026-11-23～11-29");
-    expect(weekSheetName("2026-12-28", "2027-01-03")).toBe("2026-12-28～01-03");
+  it("由左到右：週彙總、最後一天…第一天（新的在最前面）；名稱固定，重跑寫回同一張", () => {
+    expect(sheets.map(sheet => sheet.sheetName)).toEqual([
+      "週彙總 2026-11-23～11-29", "2026-11-25（三）", "2026-11-23（一）"
+    ]);
+    expect(summarySheetName("2026-12-28", "2027-01-03")).toBe("週彙總 2026-12-28～01-03");
+    expect(daySheetName("2026-11-27")).toBe("2026-11-27（五）");
   });
 
-  it("開頭是週標題與台北時間的匯出時間", () => {
-    expect(sheet.rows[0]).toEqual(["雲柱測驗 2026-11-23～2026-11-29"]);
-    expect(sheet.rows[1][0]).toContain("匯出時間：2026-11-27 21:00:00");
-  });
-
-  it("每題一段：標題（日期星期、時段、第幾題、人數）＋欄位列＋名單", () => {
-    const mon = titleRow("11/23（一）");
-    expect(sheet.rows[mon][0]).toBe("11/23（一） 11:00–14:00　作答 4 人、答對 3 人");
-    expect(sheet.rows[mon + 1]).toEqual(ATTEMPT_HEADERS);
-    expect(sheet.rows[mon + 2]).toEqual([1, "王小明", "大區 A", "牧區 A-1", "小組 1", "答對", 3, "2026-11-23 11:00:05"]);
+  it("每天一張：開頭是標題與台北時間的匯出時間，題目由上往下", () => {
+    const mon = byName["2026-11-23（一）"];
+    expect(mon.rows[0]).toEqual(["雲柱測驗 2026-11-23（一）"]);
+    expect(mon.rows[1][0]).toContain("匯出時間：2026-11-27 21:00:00");
+    const title = titleRow(mon, "11/23（一）");
+    expect(mon.rows[title][0]).toBe("11/23（一） 11:00–14:00　作答 4 人、答對 3 人");
+    expect(mon.rows[title + 1]).toEqual(ATTEMPT_HEADERS);
+    expect(mon.rows[title + 2]).toEqual([1, "王小明", "大區 A", "牧區 A-1", "小組 1", "答對", 3, "2026-11-23 11:00:05"]);
     // 同秒並列、公式字首被中和、沒牧區顯示未分配
-    expect(sheet.rows[mon + 3].slice(0, 2)).toEqual([1, "'=HYPERLINK(\"x\")"]);
-    expect(sheet.rows[mon + 4].slice(0, 4)).toEqual([3, "李大華", "大區 A", "未分配牧區"]);
-    expect(sheet.rows[mon + 4][6]).toBe(4.6);
-    expect(sheet.rows[mon + 5]).toEqual(["", "陳一", "大區 A", "牧區 A-1", "小組 1", "答錯", 1, "2026-11-23 11:03:00"]);
-    expect(sheet.rows[mon + 6]).toEqual(["", "林二", "大區 A", "牧區 A-1", "小組 1", "未完成", "", ""]);
-    expect(sheet.rows[mon + 7]).toEqual([]);
-    expect(sheet.boldRows).toEqual(expect.arrayContaining([0, mon, mon + 1]));
+    expect(mon.rows[title + 3].slice(0, 2)).toEqual([1, "'=HYPERLINK(\"x\")"]);
+    expect(mon.rows[title + 4].slice(0, 4)).toEqual([3, "李大華", "大區 A", "未分配牧區"]);
+    expect(mon.rows[title + 4][6]).toBe(4.6);
+    expect(mon.rows[title + 5]).toEqual(["", "陳一", "大區 A", "牧區 A-1", "小組 1", "答錯", 1, "2026-11-23 11:03:00"]);
+    expect(mon.rows[title + 6]).toEqual(["", "林二", "大區 A", "牧區 A-1", "小組 1", "未完成", "", ""]);
+    expect(mon.rows).toHaveLength(title + 7);
+    expect(mon.boldRows).toEqual([0, title, title + 1]);
   });
 
-  it("同一天多題標第幾題；沒人作答寫明；時段還沒結束要註記", () => {
-    const wed1 = titleRow("11/25（三） 11:00");
-    expect(sheet.rows[wed1][0]).toContain("第 1／2 題");
-    expect(sheet.rows[wed1 + 2]).toEqual(["（沒有人作答）"]);
-    const wed2 = titleRow("11/25（三） 12:00");
-    expect(sheet.rows[wed2][0]).toContain("第 2／2 題");
-    expect(sheet.rows[wed2][0]).toContain("時段還沒結束");
+  it("同一天多題放同一張、標第幾題、中間空一列；沒人作答寫明；時段還沒結束要註記", () => {
+    const wed = byName["2026-11-25（三）"];
+    const first = titleRow(wed, "11/25（三） 11:00");
+    const second = titleRow(wed, "11/25（三） 12:00");
+    expect(wed.rows[first][0]).toContain("第 1／2 題");
+    expect(wed.rows[first + 2]).toEqual(["（沒有人作答）"]);
+    expect(wed.rows[first + 3]).toEqual([]);
+    expect(second).toBe(first + 4);
+    expect(wed.rows[second][0]).toContain("第 2／2 題");
+    expect(wed.rows[second][0]).toContain("時段還沒結束");
   });
 
-  it("最後是週彙總：答對多的在前、同分比總用時、完全一樣並列，沒答對沒有名次", () => {
-    const summary = titleRow("週彙總");
-    expect(sheet.rows[summary]).toEqual(["週彙總（共 3 題）"]);
-    expect(sheet.rows[summary + 1]).toEqual(["名次", "姓名", "大區", "牧區", "小組", "送出題數", "答對題數", "答對總用時（秒）"]);
-    expect(sheet.rows.slice(summary + 2).map(row => [row[0], row[1], row[5], row[6], row[7]])).toEqual([
+  it("週彙總：答對多的在前、同分比總用時、完全一樣並列，沒答對沒有名次", () => {
+    const summary = byName["週彙總 2026-11-23～11-29"];
+    expect(summary.rows[0]).toEqual(["雲柱測驗週彙總 2026-11-23～2026-11-29（共 3 題）"]);
+    const header = titleRow(summary, "名次");
+    expect(summary.rows[header]).toEqual(["名次", "姓名", "大區", "牧區", "小組", "送出題數", "答對題數", "答對總用時（秒）"]);
+    expect(summary.rows.slice(header + 1).map(row => [row[0], row[1], row[5], row[6], row[7]])).toEqual([
       [1, "王小明", 2, 2, 5],
       [2, "'=HYPERLINK(\"x\")", 1, 1, 3],
       [2, "李大華", 1, 1, 3],
       ["", "陳一", 1, 0, ""]
     ]);
-    expect(sheet.boldRows).toEqual(expect.arrayContaining([summary, summary + 1]));
+    expect(summary.boldRows).toEqual([0, header]);
   });
 
-  it("沒有題目的週也寫得出來", () => {
-    const empty = buildWeekSheet({ weekStart: "2026-12-28", weekEnd: "2027-01-03", questions: [], members: [] }, EXPORTED_AT);
-    expect(empty.rows.map(row => row[0])).toEqual(expect.arrayContaining([
-      "這週沒有已排程的題目", "週彙總（共 0 題）", "（這週沒有人送出作答）"
+  it("沒有題目的週只有週彙總一張", () => {
+    const empty = buildWeekSheets({ weekStart: "2026-12-28", weekEnd: "2027-01-03", questions: [], members: [] }, EXPORTED_AT);
+    expect(empty.map(sheet => sheet.sheetName)).toEqual(["週彙總 2026-12-28～01-03"]);
+    expect(empty[0].rows.map(row => row[0])).toEqual(expect.arrayContaining([
+      "這週沒有已排程的題目", "（這週沒有人送出作答）"
     ]));
   });
 
@@ -202,15 +210,18 @@ describe("Edge Function handler", () => {
 
   it("讀這週的資料、排好版連同密鑰交給 Apps Script", async () => {
     const res = await call();
-    expect(await res.json()).toEqual({ ok: true, export: "written", sheetName: "2026-11-23～11-29", questions: 3 });
+    expect(await res.json()).toEqual({
+      ok: true, export: "written", questions: 3,
+      sheetNames: ["週彙總 2026-11-23～11-29", "2026-11-25（三）", "2026-11-23（一）"]
+    });
     expect(rpcCalls).toEqual([["lightning_quiz_week_sheet_export", { p_week_start: null }]]);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(HOOK);
     const sent = JSON.parse(init.body);
     expect(sent.secret).toBe(HOOK_SECRET);
-    expect(sent.sheetName).toBe("2026-11-23～11-29");
-    expect(sent.rows[0]).toEqual(["雲柱測驗 2026-11-23～2026-11-29"]);
-    expect(Array.isArray(sent.boldRows)).toBe(true);
+    expect(sent.sheets.map(sheet => sheet.sheetName)).toEqual(["週彙總 2026-11-23～11-29", "2026-11-25（三）", "2026-11-23（一）"]);
+    expect(sent.sheets[2].rows[0]).toEqual(["雲柱測驗 2026-11-23（一）"]);
+    expect(sent.sheets.every(sheet => Array.isArray(sheet.boldRows))).toBe(true);
   });
 
   it("可以指定補跑某一週；日期格式不對就擋下", async () => {

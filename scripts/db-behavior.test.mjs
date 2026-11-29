@@ -5394,6 +5394,24 @@ describe("雲柱每週匯出到試算表（lightning_quiz_week_sheet_export，#7
     )).rejects.toThrow(/permission denied/);
   });
 
+  it("排程呼叫帶密鑰與指定週，等 60 秒（預設 5 秒等不到 Apps Script 寫完）", async () => {
+    const outcome = await asService(async tx => {
+      await tx.exec(`SET LOCAL ROLE postgres`);
+      await tx.query(`SELECT vault.create_secret('https://localtest123.supabase.co', 'project_url')`);
+      await tx.query(`SELECT vault.create_secret('cron-secret', 'lightning_quiz_sheet_export_cron_secret')`);
+      await tx.query(`SELECT public.invoke_lightning_quiz_sheet_export('2026-11-23')`);
+      const { rows: [request] } = await tx.query(`SELECT url, headers, body FROM net.http_request_queue ORDER BY id DESC LIMIT 1`);
+      const { rows: [{ def }] } = await tx.query(
+        `SELECT pg_get_functiondef('public.invoke_lightning_quiz_sheet_export(date)'::regprocedure) AS def`
+      );
+      return { request, def };
+    });
+    expect(outcome.request.url).toBe("https://localtest123.supabase.co/functions/v1/lightning-quiz-sheet-export");
+    expect(outcome.request.headers["x-cron-secret"]).toBe("cron-secret");
+    expect(outcome.request.body).toEqual({ weekStart: "2026-11-23" });
+    expect(outcome.def).toContain("timeout_milliseconds := 60000");
+  });
+
   it("排在每週五台北時間 21:00", async () => {
     const { rows: [job] } = await db.query(`SELECT schedule, command FROM cron.job WHERE jobname = 'lightning-quiz-sheet-export-weekly'`);
     expect(job).toEqual({ schedule: "0 13 * * 5", command: "SELECT public.invoke_lightning_quiz_sheet_export();" });
