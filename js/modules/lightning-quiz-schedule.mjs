@@ -122,10 +122,80 @@ export function resolveImportDate(text, today) {
   return validDate(year + 1, Number(match[1]), Number(match[2]));
 }
 
+const ARROW_LINE = /^▶️?\s*(.*)$/;
+// ▶️ 後面的日期可以帶星期，例如「▶️11/30（一）」
+const ARROW_DATE = /^(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[/.-]\d{1,2})\s*(?:[(（]\s*(?:週|星期)?[一二三四五六日天]\s*[)）])?$/;
+const IMPORT_OPTIONS = { mergeMatchingRight: true, allowMenu: true };
+
+function parseTimeLine(line) {
+  const match = TIME_LINE.exec(line);
+  if (!match) return null;
+  const timeStart = `${pad2(match[1])}:${match[2]}`;
+  const timeEnd = `${pad2(match[3])}:${match[4]}`;
+  if (timeStart >= timeEnd || Number(match[1]) > 23 || Number(match[3]) > 23) {
+    return { error: `時段「${line.replace(/^時段\s*[:：]\s*/, "")}」不正確，結束時間要晚於開始時間` };
+  }
+  return { timeStart, timeEnd };
+}
+
+// 出題同工的寫法（#728）：每個「▶️日期」開一題，到下一個 ▶️ 之前都屬於這一題（中間的空行是題幹分段，
+// 不是分題）；▶️ 下面可以加一行「時段：」。題目沒寫題型標籤就看 👈 有幾個決定單選或多選。
+function parseArrowImportText(lines, { today }) {
+  const segments = [];
+  lines.forEach(line => {
+    const arrow = ARROW_LINE.exec(line);
+    if (arrow) segments.push({ dateText: arrow[1].trim(), lines: [] });
+    else if (segments.length) segments[segments.length - 1].lines.push(line);
+    else if (line) segments.push({ dateText: null, lines: [line] }); // 第一個 ▶️ 之前的文字
+  });
+  const items = [];
+  const errors = [];
+  segments.forEach((segment, index) => {
+    const number = index + 1;
+    if (segment.dateText === null) {
+      errors.push({ number, message: "第一個 ▶️ 之前的文字不屬於任何一題，請刪掉或在上面加一行 ▶️日期" });
+      return;
+    }
+    const dateMatch = ARROW_DATE.exec(segment.dateText);
+    const date = dateMatch ? resolveImportDate(dateMatch[1], today) : "";
+    if (!date) {
+      errors.push({ number, message: `看不懂日期「${segment.dateText}」，請寫成 ▶️10/9 或 ▶️2026-10-09` });
+      return;
+    }
+    const body = segment.lines.filter(Boolean);
+    let timeStart = null;
+    let timeEnd = null;
+    while (body.length && TIME_LINE.test(body[0])) {
+      const time = parseTimeLine(body.shift());
+      if (time.error) {
+        errors.push({ number, message: time.error });
+        return;
+      }
+      ({ timeStart, timeEnd } = time);
+    }
+    if (!body.length) {
+      errors.push({ number, message: "缺少題目內容" });
+      return;
+    }
+    // 題幹分段之間的空行已經拿掉，整題交給同一個 parser（題型標籤、👈、「答案：」都在那裡處理）
+    const parsed = parseQuizImportText(body.join("\n"), { ...IMPORT_OPTIONS, allowArrowMarks: true });
+    if (parsed.errors.length) {
+      errors.push({ number, message: parsed.errors[0].message });
+      return;
+    }
+    const { type, payload, answerKey } = parsed.questions[0];
+    items.push({ number, date, timeStart, timeEnd, question: { type, payload, answerKey } });
+  });
+  return { items, errors };
+}
+
 // 解析貼上的文字：每題之間空一行；題目前面可以加「日期：10/9」「時段：12:00-13:00」。
 // 只有日期／時段、沒有題目的段落是標題（#718）：套用到下面每一題，直到下一個標題；
 // 題目自己寫的日期／時段優先。題目本身的格式跟小測驗的文字匯入一樣（quiz-import.mjs）。
+// 文字裡只要有一行 ▶️ 開頭，就改用出題同工的寫法解析（#728）。
 export function parseLightningImportText(text, { today }) {
+  const allLines = String(text || "").replace(/\r\n/g, "\n").split("\n").map(line => line.trim());
+  if (allLines.some(line => ARROW_LINE.test(line))) return parseArrowImportText(allLines, { today });
   const blocks = String(text || "").replace(/\r\n/g, "\n").split(/\n\s*\n+/).map(block => block.trim()).filter(Boolean);
   const items = [];
   const errors = [];
@@ -147,13 +217,12 @@ export function parseLightningImportText(text, { today }) {
         }
         continue;
       }
-      const timeMatch = TIME_LINE.exec(line);
-      timeStart = `${pad2(timeMatch[1])}:${timeMatch[2]}`;
-      timeEnd = `${pad2(timeMatch[3])}:${timeMatch[4]}`;
-      if (timeStart >= timeEnd || Number(timeMatch[1]) > 23 || Number(timeMatch[3]) > 23) {
-        errors.push({ number, message: `時段「${line.replace(/^時段\s*[:：]\s*/, "")}」不正確，結束時間要晚於開始時間` });
+      const time = parseTimeLine(line);
+      if (time.error) {
+        errors.push({ number, message: time.error });
         return;
       }
+      ({ timeStart, timeEnd } = time);
     }
     if (!lines.length) {
       // 標題段落：新的日期會換掉上一個標題的時段，除非這個標題自己也寫了時段
@@ -165,7 +234,7 @@ export function parseLightningImportText(text, { today }) {
     if (!date) date = heading.date;
     if (!timeStart) { timeStart = heading.timeStart; timeEnd = heading.timeEnd; }
     // 雲柱配對題可以多對一（#588）：右邊文字相同的列共用同一個點；選單題（#612）只有雲柱才有
-    const parsed = parseQuizImportText(lines.join("\n"), { mergeMatchingRight: true, allowMenu: true });
+    const parsed = parseQuizImportText(lines.join("\n"), IMPORT_OPTIONS);
     if (parsed.errors.length) {
       errors.push({ number, message: parsed.errors[0].message });
       return;

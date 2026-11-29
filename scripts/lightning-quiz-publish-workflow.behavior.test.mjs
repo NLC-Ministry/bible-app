@@ -443,6 +443,31 @@ describe("雲柱測驗後台：分頁＋彈出面板（#309、#310、#313）", (
     expect(isOpen("admin-lightning-quiz-import")).toBe(false);
   });
 
+  // #728：貼出題同工的 ▶️／👈 寫法，預覽多一欄「正解」讓管理員核對；題幹分段以換行存下
+  it("imports the ▶️／👈 format and shows each question's answer in the preview", async () => {
+    await render();
+    document.getElementById("admin-lightning-quiz-import-open").click();
+    const sheet = document.getElementById("admin-lightning-quiz-import");
+    const date = shift(14);
+    const [, month, day] = date.split("-").map(Number);
+    sheet.querySelector("[data-lq-import-text]").value = [
+      `▶️${month}/${day}`, "情境一段。", "", "請問哪些對？", "", "A甲👈", "B乙", "C丙👈"
+    ].join("\n");
+    sheet.querySelector("[data-lq-import-parse]").click();
+    const preview = sheet.querySelector("[data-lq-import-preview]");
+    expect(preview.querySelector("[data-lq-import-answer]").textContent).toBe("甲、丙");
+
+    preview.querySelector('[data-lq-import-save="draft"]').click();
+    await flush();
+    const [[item]] = db.adminImportLightningQuizQuestions.mock.calls[0];
+    expect(item).toMatchObject({
+      riseDate: date,
+      questionType: "multiple",
+      payload: { stem: "情境一段。\n請問哪些對？", options: ["甲", "乙", "丙"] },
+      answerKey: [0, 2]
+    });
+  });
+
   it("import errors are listed by question number with no import button", async () => {
     await render();
     document.getElementById("admin-lightning-quiz-import-open").click();

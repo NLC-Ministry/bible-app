@@ -26,6 +26,13 @@
 //   [選單] 題目文字            -- 雲柱才有（#612）：每行「項目｜正確數量」，干擾項寫 0
 //   牛｜7
 //   豬｜0
+//
+// 單選／多選的題幹可以寫好幾行（第一個選項之前都是題幹）。雲柱另外接受出題同工的寫法
+// （allowArrowMarks，#728）：選項後面加 👈 標正解、可以不寫題型標籤、選項字母後可以沒標點：
+//   下列哪些人是利未支派的？
+//   A亞倫👈
+//   B約書亞
+//   C摩西👈
 
 import { MENU_MAX_QUANTITY } from "./quiz-question-types.mjs";
 
@@ -58,46 +65,94 @@ function parseOptionLine(line) {
   return match ? { letter: match[1].toUpperCase(), text: match[2].trim() } : null;
 }
 
+// 出題同工的寫法（#728）：字母後面可以是全形標點、空白，或直接接文字（「A亞倫」）。
+// 沒標點時只認大寫、而且下一個字不是英文字母，免得把英文單字的開頭當成選項。
+function parseLooseOptionLine(line) {
+  const match = line.match(/^([A-Za-z])\s*[.、．)）:：]\s*(.+)$/) || line.match(/^([A-Z])(?![A-Za-z])\s*(.+)$/);
+  return match ? { letter: match[1].toUpperCase(), text: match[2].trim() } : null;
+}
+
+// 選項後面的 👈（可帶膚色）＝正解
+const ANSWER_MARK = /\s*👈[\u{1F3FB}-\u{1F3FF}]?\s*$/u;
+
 function parseAnswerLine(line) {
   const match = line.match(/^答案[:：]\s*(.+)$/);
   return match ? match[1].trim() : null;
 }
 
-function parseSingleOrMultiple(lines, type) {
-  const stem = lines[0];
+function nextLetter(letter) {
+  return String.fromCharCode(letter.charCodeAt(0) + 1);
+}
+
+// 第一行一定是題幹；選項從第一個選項行開始。寬鬆寫法優先找「A 後面接著 B」，
+// 題幹裡剛好有一行以 A 開頭時不會被切走；找不到才退回第一個 A（之後的跳號會被報出來）。
+function findOptionsStart(lines, parseOption, loose) {
+  let firstA = -1;
+  for (let index = 1; index < lines.length; index += 1) {
+    const option = parseOption(lines[index]);
+    if (!option) continue;
+    if (!loose) return index;
+    if (option.letter !== "A") continue;
+    if (parseOption(lines[index + 1] || "")?.letter === "B") return index;
+    if (firstA === -1) firstA = index;
+  }
+  return firstA;
+}
+
+// type 是 null（沒寫題型標籤，只有 allowArrowMarks 時才會發生）：看正解有幾個決定單選或多選
+function parseSingleOrMultiple(lines, type, { arrowMarks = false } = {}) {
+  const parseOption = arrowMarks ? parseLooseOptionLine : parseOptionLine;
+  const start = findOptionsStart(lines, parseOption, arrowMarks);
+  if (start === -1) throw new Error("找不到選項（格式須為「A. 選項文字」）");
+  // #728：選項之前的行全部是題幹，分行保留
+  const stem = lines.slice(0, start).join("\n");
   const options = [];
+  const marked = [];
   let answerRaw = null;
-  for (const line of lines.slice(1)) {
-    const option = parseOptionLine(line);
-    if (option) { options.push(option); continue; }
+  for (const line of lines.slice(start)) {
+    const option = parseOption(line);
+    if (option && (!arrowMarks || option.letter === nextLetter(options[options.length - 1]?.letter || "@"))) {
+      if (arrowMarks && ANSWER_MARK.test(option.text)) {
+        option.text = option.text.replace(ANSWER_MARK, "");
+        marked.push(options.length);
+      }
+      options.push(option);
+      continue;
+    }
     const answer = parseAnswerLine(line);
     if (answer) { answerRaw = answer; continue; }
+    // 寬鬆寫法不悄悄丟掉看不懂的行（選項跳號、選項換行……）
+    if (arrowMarks) throw new Error(`選項之後有看不懂的一行：${line}`);
   }
   if (!options.length) throw new Error("找不到選項（格式須為「A. 選項文字」）");
-  if (!answerRaw) throw new Error("找不到答案（格式須為「答案：B」）");
+  if (marked.length && answerRaw) throw new Error("同一題不要同時用 👈 和「答案：」標正解");
+  if (marked.some(index => !options[index].text)) throw new Error("👈 前面少了選項文字");
+
+  const payload = { stem, options: options.map(option => option.text) };
+  if (marked.length) {
+    const resolvedType = type || (marked.length > 1 ? "multiple" : "single");
+    if (resolvedType === "single" && marked.length > 1) throw new Error("單選題只能有一個 👈");
+    return { type: resolvedType, payload, answerKey: resolvedType === "single" ? marked[0] : marked };
+  }
+  if (!answerRaw) {
+    throw new Error(arrowMarks ? "找不到正解：在正確的選項後面加 👈，或寫一行「答案：B」" : "找不到答案（格式須為「答案：B」）");
+  }
 
   const letters = options.map(option => option.letter);
-  if (type === "single") {
+  const answerLetters = answerRaw.split(/[,、，\s]+/).filter(Boolean).map(value => value.toUpperCase());
+  const resolvedType = type || (answerLetters.length > 1 ? "multiple" : "single");
+  if (resolvedType === "single") {
     const index = letters.indexOf(answerRaw.toUpperCase());
     if (index === -1) throw new Error(`答案「${answerRaw}」不在選項字母中`);
-    return {
-      type: "single",
-      payload: { stem, options: options.map(option => option.text) },
-      answerKey: index
-    };
+    return { type: "single", payload, answerKey: index };
   }
-  const answerLetters = answerRaw.split(/[,、，\s]+/).filter(Boolean).map(value => value.toUpperCase());
   const indices = answerLetters.map(letter => {
     const index = letters.indexOf(letter);
     if (index === -1) throw new Error(`答案「${letter}」不在選項字母中`);
     return index;
   });
   if (!indices.length) throw new Error("多選題答案不可為空");
-  return {
-    type: "multiple",
-    payload: { stem, options: options.map(option => option.text) },
-    answerKey: indices
-  };
+  return { type: "multiple", payload, answerKey: indices };
 }
 
 function parseTrueFalse(lines) {
@@ -166,23 +221,25 @@ function parseOrdering(lines, questionIndex) {
 
 /**
  * @param {string} text 貼上的純文字或讀檔出來的字串
- * @param {{mergeMatchingRight?: boolean, allowMenu?: boolean}} [options] mergeMatchingRight：配對題右邊文字相同就合併成同一個點（雲柱用）；
- *   allowMenu：接受 [選單] 題（雲柱才有，小測驗的存題驗證不認得這個題型，#612）
+ * @param {{mergeMatchingRight?: boolean, allowMenu?: boolean, allowArrowMarks?: boolean}} [options] mergeMatchingRight：配對題右邊文字相同就合併成同一個點（雲柱用）；
+ *   allowMenu：接受 [選單] 題（雲柱才有，小測驗的存題驗證不認得這個題型，#612）；
+ *   allowArrowMarks：出題同工的寫法（雲柱用，#728）——單選／多選用 👈 標正解、選項字母後可以沒標點，
+ *   沒寫題型標籤就當選擇題，看正解有幾個決定單選或多選
  * @returns {{questions: Array, errors: Array<{index:number, block:string, message:string}>}}
  */
-export function parseQuizImportText(text, { mergeMatchingRight = false, allowMenu = false } = {}) {
+export function parseQuizImportText(text, { mergeMatchingRight = false, allowMenu = false, allowArrowMarks = false } = {}) {
   const blocks = splitBlocks(text);
   const questions = [];
   const errors = [];
 
   blocks.forEach((block, blockIndex) => {
     const tagMatch = block.match(/^\[(.+?)\]\s*/);
-    if (!tagMatch) {
+    if (!tagMatch && !allowArrowMarks) {
       errors.push({ index: blockIndex, block, message: "找不到題型標籤，例如「[單選]」" });
       return;
     }
-    const type = TYPE_TAG_TO_TYPE[tagMatch[1].trim()];
-    if (!type) {
+    const type = tagMatch ? TYPE_TAG_TO_TYPE[tagMatch[1].trim()] : null;
+    if (tagMatch && !type) {
       errors.push({ index: blockIndex, block, message: `不認得的題型標籤「${tagMatch[1]}」` });
       return;
     }
@@ -190,7 +247,7 @@ export function parseQuizImportText(text, { mergeMatchingRight = false, allowMen
       errors.push({ index: blockIndex, block, message: "「選單」題型只有雲柱測驗能用" });
       return;
     }
-    const lines = splitLines(block.slice(tagMatch[0].length));
+    const lines = splitLines(tagMatch ? block.slice(tagMatch[0].length) : block);
     if (!lines.length) {
       errors.push({ index: blockIndex, block, message: "缺少題目內容" });
       return;
@@ -198,7 +255,7 @@ export function parseQuizImportText(text, { mergeMatchingRight = false, allowMen
     try {
       let parsed;
       const questionIndex = questions.length + 1;
-      if (type === "single" || type === "multiple") parsed = parseSingleOrMultiple(lines, type);
+      if (!type || type === "single" || type === "multiple") parsed = parseSingleOrMultiple(lines, type, { arrowMarks: allowArrowMarks });
       else if (type === "truefalse") parsed = parseTrueFalse(lines);
       else if (type === "matching") parsed = parseMatching(lines, questionIndex, { mergeRight: mergeMatchingRight });
       else if (type === "menu") parsed = parseMenu(lines, questionIndex);

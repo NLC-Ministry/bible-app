@@ -367,6 +367,36 @@ select vault.create_secret(
 
 沒事不寄信，所以「沒收到信」不一定是壞了。寄信失敗時函式回 502（`digest_send_failed`），查 `net._http_response` 或 Edge Function 紀錄。手動試一次：`SELECT public.invoke_issue_report_digest();`。
 
+## 雲柱測驗每週匯出到試算表（`lightning-quiz-sheet-export`，#729）
+
+每週五台北時間 21:00，排程 `lightning-quiz-sheet-export-weekly` 呼叫 `lightning-quiz-sheet-export`。它讀當週（週一～週日）每一題已排程題目的作答名單和週彙總，排成一個分頁（分頁名例如 `2026-11-23～11-29`），交給綁在教會試算表裡的 Apps Script 寫入。同一週重跑會整頁覆蓋，不會重複。名次是系統依秒數排的原始名次，沒有扣掉人工排除的人。
+
+試算表裡有會友姓名和成績：分享權限要設成「限制」，只開給同工。
+
+沒設下面的 secrets 就什麼都不做（回 `export: "not_configured"`），排程照跑。staging 要測就接一份**試算表複本**，不要寫到正式那份。
+
+### 設定（每個環境各一次，要維護者在自己的 Google 帳號操作）
+
+1. 自己產生兩組隨機字串：排程密鑰、Apps Script 共用密鑰。
+2. 打開要寫入的試算表 →「擴充功能 → Apps Script」，貼上 `lightning-quiz-sheet-export/apps-script.gs.txt`，填入 `SHARED_SECRET`（Apps Script 共用密鑰）。程式綁在試算表裡，不用填試算表 ID。
+3. 部署 → 新增部署作業 → 網頁應用程式：執行身分選「我」，存取權選「任何人」。第一次要授權存取試算表。複製網址。
+4. Vault 排程密鑰（SQL Editor，要維護者同意）：
+   ```sql
+   select vault.create_secret('<排程密鑰>', 'lightning_quiz_sheet_export_cron_secret',
+     'x-cron-secret sent to lightning-quiz-sheet-export');
+   ```
+5. Edge Function secrets 與部署（寫入託管專案，要維護者同意）：
+   ```bash
+   node scripts/supabase-env.mjs production secrets set LIGHTNING_QUIZ_SHEET_EXPORT_SECRET=<排程密鑰> LIGHTNING_QUIZ_SHEET_WEBHOOK_URL=<網址> LIGHTNING_QUIZ_SHEET_WEBHOOK_SECRET=<共用密鑰>
+   node scripts/supabase-env.mjs production functions deploy lightning-quiz-sheet-export
+   ```
+
+### 確認有在寫／補跑
+
+- 手動跑這週：`SELECT public.invoke_lightning_quiz_sheet_export();`；補跑某一週：`SELECT public.invoke_lightning_quiz_sheet_export('2026-11-23');`（週中任何一天都可以）。
+- 結果查 `select status_code, content from net._http_response order by created desc limit 5;`：成功是 `{"ok":true,"export":"written",…}`；`sheet_write_failed`（502）是 Apps Script 回錯誤（密鑰不對、沒授權），回應不帶網址和密鑰。
+- 週末才補出的題目不會進到週五那次，要的話週末後補跑一次。
+
 ## issue-report-sheet-sync
 
 Mirrors every new `public.issue_reports` row to an engineering-team Google
