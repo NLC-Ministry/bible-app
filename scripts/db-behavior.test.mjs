@@ -5382,8 +5382,43 @@ describe("雲柱每週匯出到試算表（lightning_quiz_week_sheet_export，#7
       current: (await tx.query(`SELECT public.lightning_quiz_week_sheet_export() AS r,
         date_trunc('week', (now() AT TIME ZONE 'Asia/Taipei')::date)::date::text AS monday`)).rows[0]
     }));
-    expect(empty).toEqual({ weekStart: "2019-12-30", weekEnd: "2020-01-05", questions: [], members: [] });
+    expect(empty).toEqual({
+      weekStart: "2019-12-30", weekEnd: "2020-01-05", questions: [], members: [],
+      plan: { count: 0, participants: 0, answered: 0, correct: 0 }
+    });
     expect(current.r.weekStart).toBe(current.monday);
+  });
+
+  it("右上角統計只算全教會計畫的報名者：梯次會友、未完成都不算（#729 2026-11-29 定案）", async () => {
+    const result = await asService(async tx => {
+      const register = (planId, userIds) => tx.query(
+        `INSERT INTO public.reading_plans (user_id, global_plan_id, name, start_date, end_date, target_books)
+         SELECT person, gp.id, gp.name, gp.start_date, gp.end_date, gp.target_books
+         FROM public.global_plans AS gp, unnest($2::uuid[]) AS person WHERE gp.id = $1`,
+        [planId, userIds]
+      );
+      // ids.plan（9/1～12/31）是全教會計畫；另開一個大區梯次（source_plan_id）給 admin
+      const { rows: [{ id: cohort }] } = await tx.query(
+        `INSERT INTO public.global_plans (name, start_date, end_date, target_books, source_plan_id)
+         VALUES ('梯次', '2026-11-01', '2026-11-30', ARRAY['LEV'], $1) RETURNING id`, [ids.plan]
+      );
+      await register(ids.plan, [ids.member, ids.other]);
+      await register(cohort, [ids.admin]);
+      const mon = await question(tx, "2026-11-23", "07:00");
+      await attempt(tx, mon, ids.member, { ms: 4000, correct: true });
+      await attempt(tx, mon, ids.other, { done: false });
+      await attempt(tx, mon, ids.admin, { ms: 1000, correct: true });
+      const wed = await question(tx, "2026-11-25", "07:00");
+      await attempt(tx, wed, ids.other, { ms: 2000, correct: false });
+      return exportWeek(tx, "2026-11-23");
+    });
+    expect(result.questions.map(q => [q.riseDate, q.planCount, q.planSubmitted, q.planCorrect])).toEqual([
+      ["2026-11-23", 2, 1, 1],
+      ["2026-11-25", 2, 1, 0]
+    ]);
+    // 名單照樣列出梯次會友與未完成
+    expect(result.questions[0].attempts).toHaveLength(3);
+    expect(result.plan).toEqual({ count: 2, participants: 2, answered: 2, correct: 1 });
   });
 
   it("只有 service_role 能讀名單", async () => {
