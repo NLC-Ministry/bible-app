@@ -66,7 +66,8 @@ export function capabilitiesForRole(roleCode: unknown): Capability[] {
 // 個人頁點開才調閱的區塊（#567 多了 plans、teams、notifications）
 export const USER_SECTIONS = ["plans", "reading_logs", "teams", "team_events", "tests", "vouchers", "reports", "notifications"] as const;
 
-// 可以直接改的狀態；已結案（resolved、ignored）只能走 report_close，一定要有原因和給會友的訊息（#683）
+// 可以直接改的狀態；已結案（resolved、ignored）只能走 report_close，一定要有原因（#683），
+// 給會友的訊息只有會友重開過的回報可以省略（#733）
 export const REPORT_STATUSES = ["pending", "waiting_member", "processing"] as const;
 // 收件匣篩選多 open（三種未結案）、closed（兩種已結案）和個別的已結案狀態
 export const REPORT_FILTERS = ["open", "closed", ...REPORT_STATUSES, "resolved", "ignored"] as const;
@@ -405,7 +406,7 @@ export const ADMIN_ACTIONS: Readonly<Record<string, ActionSpec>> = Object.freeze
       }
       if (params.body !== undefined && typeof params.body !== "string") return { ok: false, error: "invalid_body" };
       const body = typeof params.body === "string" ? params.body : "";
-      if (!body.trim()) return { ok: false, error: "empty_message" };
+      // 空訊息能不能結案要看回報有沒有被會友重開過（#733），由 _issue_close_report 判斷
       if (body.trim().length > MAX_REPLY_CHARS) return { ok: false, error: "body_too_long" };
       return { ok: true, args: {
         ...actorArgs(ctx), p_report_id: params.report_id, p_close_reason: params.close_reason, p_body: body, p_request_id: ctx.requestId

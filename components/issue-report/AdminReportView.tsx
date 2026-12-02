@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Loader2, ChevronLeft, ImagePlus, Send, Trash2, Shield } from "lucide-react";
 import { AdminReportTable } from "./AdminReportTable.tsx";
 import { ThreadPipeline, compressScreenshot, fetchReportDiagnostics, type ThreadImage } from "./IssueReportBlocks.ts";
-import { groupMessages, dayKey, dayLabel, clockTime, formatWhen, statusBadgeClass, CATEGORY_BADGE_CLASS } from "./ReportDrawer.tsx";
+import { thanksGroups, thanksAfterAll, ThanksPill, dayKey, dayLabel, clockTime, formatWhen, statusBadgeClass, CATEGORY_BADGE_CLASS } from "./ReportDrawer.tsx";
 import { csvCell } from "../../js/modules/csv-cell.mjs";
 import { fetchNlcTracked } from "../../js/diagnostics/report-diagnostics.mjs";
 import { diagnosticsSummaryRows, taipeiTime } from "../../lib/issue-report/report-diagnostics-summary.ts";
@@ -13,6 +13,8 @@ import {
   REPORT_CLOSE_REASON_LABEL,
   REPORT_OPEN_STATUSES,
   REPORT_STATUS_LABEL,
+  MEMBER_THANKS_TEXT,
+  closeFormHint,
   closeMessageForReason,
   isClosedStatus
 } from "../../lib/issue-report/report-status.ts";
@@ -339,6 +341,8 @@ export const AdminThreadPane: React.FC<{
 
   const report = thread?.report;
   const messages: any[] = Array.isArray(thread?.messages) ? thread.messages : [];
+  // 會友回覆重開過的回報，結案可以不留言（#733）
+  const closeMessageOptional = Boolean(report?.reopenedAt);
 
   const send = async () => {
     const body = text.trim();
@@ -368,7 +372,7 @@ export const AdminThreadPane: React.FC<{
   };
 
   const closeReport = async () => {
-    if (busy || !closeReason || !closeBody.trim()) return;
+    if (busy || !closeReason || (!closeMessageOptional && !closeBody.trim())) return;
     setBusy(true); setErr(null);
     const r = await ThreadPipeline.close(reportId, closeReason, closeBody);
     setBusy(false);
@@ -419,11 +423,11 @@ export const AdminThreadPane: React.FC<{
 
         {closing && report && !isClosedStatus(report.status) && (
           <div className="shrink-0 flex flex-col gap-2 border-b border-border p-3 text-sm">
-            <p className="text-xs text-muted-foreground">這段訊息會傳給會友。會友之後回覆，回報會自動重新打開。</p>
+            <p className="text-xs text-muted-foreground">{closeFormHint(closeMessageOptional)}</p>
             <select
               value={closeReason}
               onChange={(e) => {
-                setCloseBody(closeMessageForReason(closeBody, closeReason, e.target.value));
+                if (!closeMessageOptional) setCloseBody(closeMessageForReason(closeBody, closeReason, e.target.value));
                 setCloseReason(e.target.value);
               }}
               className="text-sm rounded-md border border-border bg-card text-foreground px-2 py-1"
@@ -437,10 +441,11 @@ export const AdminThreadPane: React.FC<{
               value={closeBody}
               onChange={(e) => setCloseBody(e.target.value.slice(0, 500))}
               aria-label="給會友的訊息"
+              placeholder={closeMessageOptional ? "給會友的訊息（選填）" : undefined}
               className="resize-none rounded-md border border-border bg-card px-2 py-1 text-base text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             />
             <div className="flex gap-2">
-              <button type="button" className="primary-btn text-sm" disabled={busy || !closeReason || !closeBody.trim()} onClick={closeReport}>確定結案</button>
+              <button type="button" className="primary-btn text-sm" disabled={busy || !closeReason || (!closeMessageOptional && !closeBody.trim())} onClick={closeReport}>確定結案</button>
               <button type="button" className="secondary-btn text-sm" disabled={busy} onClick={() => setClosing(false)}>取消</button>
             </div>
           </div>
@@ -467,13 +472,14 @@ export const AdminThreadPane: React.FC<{
                   尚無往來訊息
                 </div>
               )}
-              {groupMessages(messages).map((grp, gi, all) => {
+              {thanksGroups(messages, report?.thankedAt).map(({ grp, thanksBefore }, gi, all) => {
                 const m0 = grp[0];
                 const fromAdmin = m0.authorRole === "admin";
-                const prev = all[gi - 1];
+                const prev = all[gi - 1]?.grp;
                 const showDay = !prev || dayKey(prev[0].createdAt) !== dayKey(m0.createdAt);
                 return (
                   <React.Fragment key={m0.id}>
+                    {thanksBefore && <ThanksPill at={report.thankedAt} label={MEMBER_THANKS_TEXT} />}
                     {showDay && (
                       <div className="mx-auto my-1 rounded-full bg-muted px-3 py-0.5 text-[11px] text-muted-foreground">
                         {dayLabel(m0.createdAt)}
@@ -518,6 +524,7 @@ export const AdminThreadPane: React.FC<{
                   </React.Fragment>
                 );
               })}
+              {thanksAfterAll(messages, report?.thankedAt) && <ThanksPill at={report.thankedAt} label={MEMBER_THANKS_TEXT} />}
             </>
           )}
         </div>
