@@ -487,6 +487,31 @@ describe("/read commentary client (#470)", () => {
     expect(body).toMatchObject({ table: "commentary_chapter_index", action: "select", select: "book, chapter", range: { from: 0, to: 999 } });
     expect(body.orders.map(order => order.column)).toEqual(["book", "chapter"]);
   });
+
+  it("#738：用新登入的裝置（沒有 Logto token）改用短效票；沒有新登入標記就不問票", async () => {
+    const storage = memoryStorage();
+    const fetchImpl = vi.fn(async () => ({ ok: true, json: async () => ({ data: [{ book: "出埃及記", chapter: 26 }] }) }));
+    const ticketClient = { getTicket: vi.fn(async () => ({ ok: true, ticket: "ticket-1" })) };
+    const client = createReadCommentaryDb({ storage, config: { url: "https://x.supabase.co", anonKey: "anon" }, fetchImpl, now: () => 0, ticketClient });
+    expect((await client.fetchIndex()).size).toBe(0);
+    expect(ticketClient.getTicket).not.toHaveBeenCalled();
+
+    storage.setItem("nlc_app_session", JSON.stringify({ profileId: "p1" }));
+    expect((await client.fetchIndex()).has("出埃及記|26")).toBe(true);
+    expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe("Bearer ticket-1");
+  });
+
+  it("#738：拿不到票就當作沒有注釋，不叫登入", async () => {
+    const storage = memoryStorage();
+    storage.setItem("nlc_app_session", "{}");
+    const fetchImpl = vi.fn();
+    const ticketClient = { getTicket: vi.fn(async () => ({ ok: false, reason: "signed_out" })) };
+    const client = createReadCommentaryDb({ storage, config: { url: "https://x.supabase.co", anonKey: "anon" }, fetchImpl, now: () => 0, ticketClient });
+    const index = await client.fetchIndex().catch(() => new Set());
+    expect(index.size).toBe(0);
+    expect(ticketClient.getTicket).toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });
 
 describe("admin commentary helpers (#447, #470)", () => {

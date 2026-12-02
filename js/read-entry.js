@@ -17,6 +17,7 @@ import { readAppTheme } from "./data/reader-preferences.mjs";
 import { mountReadApp } from "./read/read-app.mjs";
 import { keepLoginFresh } from "./read/read-login-keepalive.mjs";
 import { createReadCommentaryDb } from "./read/read-commentary-client.mjs";
+import { createAppTicketClient } from "./auth/app-ticket.mjs";
 
 // iOS 偶爾會讓 IndexedDB 開不起來：本機查不到就等最多 1.5 秒，然後改上網抓，不讓畫面卡住。
 const OFFLINE_LOOKUP_TIMEOUT_MS = 1500;
@@ -62,7 +63,12 @@ mountReadApp({
   getVerseCounts: () => window.BIBLE_VERSE_COUNTS || null,
   hydrateIcons: typeof window.hydrateIcons === "function" ? window.hydrateIcons : null,
   // 經文注釋（#470）：經文顯示完才查，只用還沒過期的登入 token，不觸發登入。
-  commentaryDb: createReadCommentaryDb({ storage: localStorage, config: window.SUPABASE_CONFIG }),
+  // #738：用新登入的裝置改拿短效票（只在有新登入標記時才問 /api/auth/token）。
+  commentaryDb: createReadCommentaryDb({
+    storage: localStorage,
+    config: window.SUPABASE_CONFIG,
+    ticketClient: createAppTicketClient()
+  }),
   copy: (window.APP_COPY && window.APP_COPY.reader) || {},
   isOnline: () => navigator.onLine !== false,
   onChapterShown: () => {

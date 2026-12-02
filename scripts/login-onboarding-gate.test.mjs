@@ -193,7 +193,10 @@ describe("login gate wiring", () => {
     expect(authJs).toContain("_signalSessionExpired()");
     expect(authJs).toMatch(/dispatchEvent\(new CustomEvent\("auth:session-expired"\)\)/);
     // fired on both getValidAccessToken give-up paths
-    const gvat = authJs.slice(authJs.indexOf("async getValidAccessToken("), authJs.indexOf("getLogtoSubject()"));
+    const gvat = authJs.slice(authJs.indexOf("async getValidAccessToken("), authJs.indexOf("\n  getLogtoSubject() {"));
     expect((gvat.match(/this\._signalSessionExpired\(\);/g) || []).length).toBe(2);
+    // #738：新登入的票被伺服器說登出時也一樣
+    const ticketPath = authJs.slice(authJs.indexOf("async _getAppTicketBearer("), authJs.indexOf("async getValidAccessToken("));
+    expect((ticketPath.match(/this\._signalSessionExpired\(\);/g) || []).length).toBe(1);
   });
 });
