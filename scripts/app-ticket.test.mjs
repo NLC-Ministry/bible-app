@@ -124,6 +124,15 @@ describe("Edge Function 驗短效票", () => {
     expect(await defaultVerifier().verify(await make())).toEqual({ ok: false, reason });
   });
 
+  it("iat／exp 一起往未來推（效期差看起來正常）也不收；iat 早於 15 分鐘前也不收", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const yearAhead = now + 365 * 24 * 3600;
+    expect(await defaultVerifier().verify(await sign({}, { iat: yearAhead, exp: yearAhead + 600 }))).toEqual({ ok: false, reason: "claim_iat" });
+    expect(await defaultVerifier().verify(await sign({}, { iat: now + 120, exp: now + 720 }))).toEqual({ ok: false, reason: "claim_iat" });
+    // exp 還沒到（時鐘誤差內）但 iat 太舊
+    expect((await defaultVerifier().verify(await sign({}, { iat: now - 1000, exp: now + 10 }))).ok).toBe(false);
+  });
+
   it("容許 30 秒內的時鐘誤差", async () => {
     const now = Math.floor(Date.now() / 1000);
     expect((await defaultVerifier().verify(await sign({}, { iat: now - 620, exp: now - 20 }))).ok).toBe(true);
@@ -299,6 +308,30 @@ describe("POST /api/auth/token", () => {
     expect(readAuthConfig(baseEnv).ok).toBe(true);
   });
 
+  it("金鑰設錯時，沒登入的人照樣是 401 signed_out（先查 session 再載金鑰）", async () => {
+    const s = store(async () => null);
+    const response = await handleToken(post({ cookie: "" }), deps(s, { AUTH_TICKET_SIGNING_KEY: "" }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ state: "signed_out" });
+    const revoked = await handleToken(post(), deps(s, { AUTH_TICKET_SIGNING_KEY: "" }));
+    expect(revoked.status).toBe(401);
+  });
+
+  it("簽章失敗：JSON 500 ticket_sign_failed，不給快取", async () => {
+    const d = deps(store(async () => session));
+    d.ticketSigner = { sign: async () => { throw new Error("boom"); } };
+    const response = await handleToken(post(), d);
+    expect(response.status).toBe(500);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ error: "ticket_sign_failed" });
+  });
+
+  it("AUTH_TICKET_AUDIENCE 空白或沒設都用預設 aud（和 Edge Function 一致）", () => {
+    expect(readAuthConfig({ ...baseEnv, AUTH_TICKET_AUDIENCE: "  " }).ticketAudience).toBe(APP_TICKET_DEFAULT_AUDIENCE);
+    expect(readAuthConfig(baseEnv).ticketAudience).toBe(APP_TICKET_DEFAULT_AUDIENCE);
+    expect(readAuthConfig({ ...baseEnv, AUTH_TICKET_AUDIENCE: " edge-staging " }).ticketAudience).toBe("edge-staging");
+  });
+
   it("api/auth/token.mjs 只接 POST", () => {
     const entry = readFileSync(new URL("../api/auth/token.mjs", import.meta.url), "utf8");
     expect(entry).toContain("export function POST(request)");
@@ -364,6 +397,10 @@ describe("Edge Function 接線（過渡期兩種 token 都收）", () => {
     expect(ticketPart).toContain('.eq("id", ticket.profileId)');
     expect(ticketPart).toContain("edge_session: true");
     expect(ticketPart).not.toContain("upsert");
+    // 資料庫暫時查不到 → 503 auth_verification_unavailable（不是 500）；停用帳號 → 401
+    expect(ticketPart).toContain('return jsonResponse({ error: "auth_verification_unavailable" }, 503);');
+    expect(ticketPart).not.toMatch(/throw ticketProfileError/);
+    expect(ticketPart).toContain("ticketProfile.is_active === false");
     expect(ticketPart).not.toContain("memberHubUrl");
   });
 
@@ -394,7 +431,12 @@ describe("實際執行 Edge Function 裡的票路徑（抽出函式、注入假�
   const cacheMod = import("../supabase/functions/_shared/edge-cache.mjs");
   const sharedMod = import("../supabase/functions/_shared/app-ticket.mjs");
 
-  function fakeAdmin({ sessionRow = { id: SESSION_ID, logto_sub: "logto-sub-1" }, failSession = false } = {}) {
+  function fakeAdmin({
+    sessionRow = { id: SESSION_ID, logto_sub: "logto-sub-1" },
+    failSession = false,
+    identityRow = { profile_id: PROFILE_ID, profile: { is_active: true } },
+    failIdentity = false
+  } = {}) {
     const lookups = [];
     return {
       lookups,
@@ -402,7 +444,10 @@ describe("實際執行 Edge Function 裡的票路徑（抽出函式、注入假�
         lookups.push(table);
         const builder = {
           select: () => builder, eq: () => builder, is: () => builder, gt: () => builder,
-          maybeSingle: async () => (failSession ? { data: null, error: { code: "XX" } } : { data: sessionRow, error: null })
+          maybeSingle: async () => {
+            if (table === "user_identities") return failIdentity ? { data: null, error: { code: "XX" } } : { data: identityRow, error: null };
+            return failSession ? { data: null, error: { code: "XX" } } : { data: sessionRow, error: null };
+          }
         };
         return builder;
       }
@@ -450,6 +495,13 @@ describe("實際執行 Edge Function 裡的票路徑（抽出函式、注入假�
     await expect(resolveTicketProfile(fakeAdmin(), await sign({ aud: "x" }))).rejects.toThrow("invalid_app_ticket");
   });
 
+  it("nlc-data：帳號已停用（觸發器被繞過、session 還在）→ invalid_app_ticket，也不進快取", async () => {
+    const { resolveTicketProfile, fetchProfileData, PROFILE_CACHE } = await loadNlcData();
+    fetchProfileData.mockImplementation(async () => ({ id: PROFILE_ID, is_active: false }));
+    await expect(resolveTicketProfile(fakeAdmin(), await sign())).rejects.toThrow("invalid_app_ticket");
+    expect(PROFILE_CACHE.get(`ticket:${SESSION_ID}:${PROFILE_ID}`)).toBeUndefined();
+  });
+
   it("nlc-data：查回來的 profile 不是票上那個人 → 不放行", async () => {
     const { resolveTicketProfile, fetchProfileData } = await loadNlcData();
     fetchProfileData.mockImplementation(async () => ({ id: "99999999-2222-4333-8444-555555555555" }));
@@ -471,5 +523,11 @@ describe("實際執行 Edge Function 裡的票路徑（抽出函式、注入假�
     expect(await verifySourceTicket(await sign(), fakeAdmin({ sessionRow: null }))).toEqual({ ok: false, error: "invalid_token", status: 401 });
     expect(await verifySourceTicket(await sign({ aud: "x" }), fakeAdmin())).toEqual({ ok: false, error: "invalid_token", status: 401 });
     expect(await verifySourceTicket(await sign(), fakeAdmin({ failSession: true }))).toEqual({ ok: false, error: "auth_verification_unavailable", status: 503 });
+    // session 記的 Logto sub 已改指向別的帳號（合併或改綁）、找不到、帳號停用 → 401；查詢失敗 → 503
+    const other = "99999999-2222-4333-8444-555555555555";
+    expect(await verifySourceTicket(await sign(), fakeAdmin({ identityRow: { profile_id: other, profile: { is_active: true } } }))).toEqual({ ok: false, error: "invalid_token", status: 401 });
+    expect(await verifySourceTicket(await sign(), fakeAdmin({ identityRow: null }))).toEqual({ ok: false, error: "invalid_token", status: 401 });
+    expect(await verifySourceTicket(await sign(), fakeAdmin({ identityRow: { profile_id: PROFILE_ID, profile: { is_active: false } } }))).toEqual({ ok: false, error: "invalid_token", status: 401 });
+    expect(await verifySourceTicket(await sign(), fakeAdmin({ failIdentity: true }))).toEqual({ ok: false, error: "auth_verification_unavailable", status: 503 });
   });
 });

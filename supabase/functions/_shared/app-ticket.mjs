@@ -107,6 +107,8 @@ export function createAppTicketVerifier({ jose, getEnv }) {
         algorithms: [APP_TICKET_ALG],
         typ: APP_TICKET_TYP,
         clockTolerance: APP_TICKET_CLOCK_TOLERANCE_SEC,
+        // iat 不可在未來、也不可早於 15 分鐘前：只看 exp - iat 的話，iat／exp 一起往後推一年的票會有效一年
+        maxTokenAge: APP_TICKET_MAX_LIFETIME_SEC,
         requiredClaims: ["sub", "sid", "iat", "exp"]
       }));
     } catch (err) {

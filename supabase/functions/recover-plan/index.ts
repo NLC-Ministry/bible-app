@@ -245,6 +245,25 @@ async function verifySourceTicket(token: string, supabaseAdmin: any): Promise<Ve
     APP_TICKET.record("recover-plan:source", { ok: false, reason: "session_revoked" });
     return { ok: false, error: "invalid_token", status: 401 };
   }
+  // 合併不可逆：這個 Logto sub 現在還必須指向票上那個帳號、而且帳號沒停用
+  // （登入後帳號被合併或身分被改綁，session 裡記的 sub 就不能再代表這個人）。
+  let identity: any;
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("user_identities")
+      .select("profile_id, profile:profiles!profile_id(is_active)")
+      .eq("provider", "logto")
+      .eq("provider_user_id", session.logto_sub)
+      .maybeSingle();
+    if (error) throw error;
+    identity = data;
+  } catch (_) {
+    return { ok: false, error: "auth_verification_unavailable", status: 503 };
+  }
+  if (!identity || String(identity.profile_id || "").toLowerCase() !== ticket.profileId || identity.profile?.is_active === false) {
+    APP_TICKET.record("recover-plan:source", { ok: false, reason: "identity_mismatch" });
+    return { ok: false, error: "invalid_token", status: 401 };
+  }
   return { ok: true, sub: session.logto_sub };
 }
 

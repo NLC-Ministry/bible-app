@@ -740,6 +740,11 @@ async function resolveTicketProfile(supabaseAdmin: any, token: string) {
   }
   // fetchProfileData 用 id 或 auth_user_id 比對：一定要是票上那個人
   if (!profile || profile.id !== ticket.profileId) throw new Error("profile_identity_not_found");
+  // 停用帳號：觸發器會撤銷 session，但停用觸發器的修資料 migration 會繞過它，這裡再擋一次
+  if (profile.is_active === false) {
+    APP_TICKET.record("nlc-data", { ok: false, reason: "profile_inactive" });
+    throw new Error("invalid_app_ticket");
+  }
   PROFILE_CACHE.set(cacheKey, profile);
   return profile;
 }
