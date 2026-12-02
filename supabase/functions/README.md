@@ -47,6 +47,22 @@ NLC_PLATFORM_API_URL=https://platform.newlife.org.tw/platform/v1
 APP_ORIGIN=https://bible.newlife.org.tw
 ```
 
+### 速讀自己的短效票（`NLC_APP_TICKET_JWKS`，#737）
+
+`nlc-data`、`nlc-session`、`recover-plan`（只有 `source_token`）除了 Logto token，也收 Vercel `POST /api/auth/token` 簽的
+10 分鐘短效票（ES256）。規則在 `_shared/app-ticket.mjs`：標頭 `typ: nlc-ticket+jwt` 的一律驗簽章、`iss`、`aud`、到期，
+驗不過直接 401 `invalid_app_ticket`，不退回 Logto 路徑，也不看 `NLC_JWT_VERIFY_MODE`。驗過還要查 `app_sessions`
+（沒撤銷、沒過期），登出／停用帳號在 `nlc-data` 最多 30 秒生效。
+
+| Secret | 說明 |
+|---|---|
+| `NLC_APP_TICKET_JWKS` | 公鑰 JWKS（JSON）。沒設＝不收票（503 `app_ticket_not_configured`），Logto token 照常。不可放私鑰（有 `d` 會當成設定錯誤）。 |
+| `NLC_APP_TICKET_AUDIENCE` | 選填，預設 `nlc-bible-edge`；要和 Vercel 的 `AUTH_TICKET_AUDIENCE` 相同。 |
+
+金鑰用 `node scripts/generate-app-ticket-key.mjs` 在自己的終端機產生（私鑰放 Vercel `AUTH_TICKET_SIGNING_KEY`），
+staging 與正式站各一組。換鑰步驟寫在該腳本檔頭：先把新公鑰加進 JWKS（新舊並存），再換 Vercel 私鑰，15 分鐘後拿掉舊公鑰。
+改這些 secret 不用重新部署函式。
+
 ### CORS 白名單（#553）
 
 `nlc-data`、`nlc-session`、`exam-write`、`recover-plan` 內嵌同一段 `cors-allowlist` 區塊（`scripts/cors-allowlist.test.mjs`

@@ -27,6 +27,10 @@ import { PLAN_REPORT_ACTIONS, PLAN_REPORT_PLAN_COLUMNS, runPlanReport } from "./
 import * as jose from "https://esm.sh/jose@5.9.6";
 import { buildInternalErrorBody } from "../_shared/internal-error-body.mjs";
 import { createFeatureFlagCache, createRequestCache, createTtlCache } from "../_shared/edge-cache.mjs";
+import { appTicketHttpError, createAppTicketVerifier, isAppTicket, loadAppTicketSession } from "../_shared/app-ticket.mjs";
+
+// #737 速讀自己簽的 10 分鐘短效票（規則見 _shared/app-ticket.mjs）。過渡期和 Logto token 並存，#739 拿掉 Logto 那條。
+const APP_TICKET = createAppTicketVerifier({ jose, getEnv: (name) => Deno.env.get(name) });
 
 // >>> logto-jwt-verify（nlc-data、nlc-session、admin-api 三支 index.ts 內此區塊逐字相同；scripts/logto-jwt-verify.test.mjs 會比對）
 // 以 Logto 的公開金鑰（JWKS）驗證 JWT 的簽章、發行者（iss）、到期（exp）。在這之前兩支函式都只
@@ -707,7 +711,43 @@ async function fetchProfileByLogtoSub(supabaseAdmin: any, sub: string) {
   return await fetchProfileData(supabaseAdmin, identity.profile_id);
 }
 
+// #737 短效票：簽章、aud、到期驗過後，身分直接是 sub（profile_id），不查 user_identities。
+// session 撤銷（登出、帳號停用）靠查 app_sessions，跟 profile 一起放 PROFILE_CACHE，所以最久 30 秒收斂；
+// 每個請求都先驗簽章，過期的票不會因為快取過關。
+async function resolveTicketProfile(supabaseAdmin: any, token: string) {
+  const ticket = await APP_TICKET.verify(token);
+  APP_TICKET.record("nlc-data", ticket);
+  if (!ticket.ok) throw new Error(appTicketHttpError(ticket.reason).error);
+
+  const cacheKey = `ticket:${ticket.sessionId}:${ticket.profileId}`;
+  const cached = PROFILE_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  let session: any;
+  let profile: any;
+  try {
+    [session, profile] = await Promise.all([
+      loadAppTicketSession(supabaseAdmin, ticket, "id"),
+      fetchProfileData(supabaseAdmin, ticket.profileId)
+    ]);
+  } catch (err) {
+    console.error("Ticket session/profile lookup failed:", err);
+    throw new Error("auth_verification_unavailable");
+  }
+  if (!session) {
+    APP_TICKET.record("nlc-data", { ok: false, reason: "session_revoked" });
+    throw new Error("invalid_app_ticket");
+  }
+  // fetchProfileData 用 id 或 auth_user_id 比對：一定要是票上那個人
+  if (!profile || profile.id !== ticket.profileId) throw new Error("profile_identity_not_found");
+  PROFILE_CACHE.set(cacheKey, profile);
+  return profile;
+}
+
 async function resolveProfile(supabaseAdmin: any, accessToken: string) {
+  // 短效票先分流；驗不過直接拒絕，不退回下面的 Logto／Supabase 路徑。
+  if (isAppTicket(accessToken)) return await resolveTicketProfile(supabaseAdmin, accessToken);
+
   // payload 還沒驗過，這裡只用來決定走哪條路，不能當快取鍵。
   const payload = parseJwt(accessToken);
   const expectedLogtoIssuer = trimSlash(Deno.env.get("NLC_LOGTO_ISSUER") || "https://sso.newlife.org.tw/oidc");
@@ -1843,6 +1883,13 @@ Deno.serve(async (req: Request) => {
     const errorDetails = err instanceof Error ? err.message : (typeof err === "object" && err !== null ? ((err as any).message || JSON.stringify(err)) : String(err));
     if (errorDetails === "invalid_logto_token") {
       return jsonResponse({ error: "invalid_logto_token", message: "Logto token is invalid or expired" }, 401);
+    }
+    if (errorDetails === "invalid_app_ticket") {
+      // 前端（#738）遇到這個就向 /api/auth/token 換一張新的；換不到才是登出
+      return jsonResponse({ error: "invalid_app_ticket", message: "App ticket is invalid, expired or revoked" }, 401);
+    }
+    if (errorDetails === "app_ticket_not_configured") {
+      return jsonResponse({ error: "app_ticket_not_configured", message: "App ticket verification is not configured" }, 503);
     }
     if (errorDetails === "auth_verification_unavailable") {
       // 拿不到 Logto 公開金鑰（Logto 暫時連不上）：不是 token 壞掉，回 503 讓前端稍後重試、不要登出
