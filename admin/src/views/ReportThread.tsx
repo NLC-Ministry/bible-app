@@ -5,8 +5,8 @@
 // · 診斷資訊展開才抓（report_diagnostics，有快取）。
 // · 會改資料的按鈕要 support.write；稽核由伺服器在同一個交易內寫。
 // · 會友寫的字一律當文字顯示；不用 style 屬性（CSP），輸入框高度用 CSS field-sizing。
-import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
-import { ChevronLeft, ImagePlus, Send, Shield, Trash2, UserRound, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
+import { ChevronLeft, ImagePlus, Send, Shield, ThumbsUp, Trash2, UserRound, X } from "lucide-react";
 import { compressScreenshot } from "../../../lib/issue-report/compress-screenshot.ts";
 import { diagnosticsSummaryRows } from "../../../lib/issue-report/report-diagnostics-summary.ts";
 import {
@@ -14,9 +14,12 @@ import {
   REPORT_CLOSE_REASON_LABEL,
   REPORT_OPEN_STATUSES,
   REPORT_STATUS_LABEL,
+  MEMBER_THANKS_TEXT,
+  closeFormHint,
   closeMessageForReason,
   isClosedStatus,
-  reportStatusText
+  reportStatusText,
+  thanksInsertIndex
 } from "../../../lib/issue-report/report-status.ts";
 import { describeAdminError, type AdminApi } from "../api.ts";
 import { REPORT_CATEGORY_LABEL, formatDate, formatDateTime, label, text } from "../format.ts";
@@ -149,6 +152,7 @@ export function ReportThreadView({ api, reportId, capabilities, onChanged, onOpe
   const reporter = report.reporter;
   const lastSeenByMember = lastAdminMessageSeen(messages, report.member_last_read_at);
   const closed = isClosedStatus(report.status);
+  const thanksAt = thanksInsertIndex(messages.map((message) => message.created_at), report.thanked_at);
 
   return (
     <div className="adm-detail adm-thread">
@@ -197,7 +201,12 @@ export function ReportThreadView({ api, reportId, capabilities, onChanged, onOpe
           </div>
         )}
         {closing && !closed && (
-          <CloseReportForm busy={busy} onCancel={() => setClosing(false)} onConfirm={(reason, body) => { void closeReport(reason, body); }} />
+          <CloseReportForm
+            busy={busy}
+            messageOptional={Boolean(report.reopened_at)}
+            onCancel={() => setClosing(false)}
+            onConfirm={(reason, body) => { void closeReport(reason, body); }}
+          />
         )}
         {confirmDelete && (
           <DeleteReportConfirm busy={busy} onCancel={() => setConfirmDelete(false)} onConfirm={(reason) => { void deleteReport(reason); }} />
@@ -223,21 +232,23 @@ export function ReportThreadView({ api, reportId, capabilities, onChanged, onOpe
           const day = formatDate(message.created_at);
           const showDay = index === 0 || formatDate(messages[index - 1].created_at) !== day;
           return (
-            <MessageItem
-              key={message.id}
-              message={message}
-              dayLabel={showDay ? day : null}
-              seenByMember={message.id === lastSeenByMember}
-              canWrite={canWrite}
-              confirming={confirmAttachment === message.id}
-              busy={busy}
-              onOpenImage={setLightbox}
-              onAskDelete={() => setConfirmAttachment(message.id)}
-              onCancelDelete={() => setConfirmAttachment(null)}
-              onDelete={() => { void deleteAttachment(message.id); }}
-            />
+            <MessageEntry key={message.id} thanks={index === thanksAt ? report.thanked_at : null}>
+              <MessageItem
+                message={message}
+                dayLabel={showDay ? day : null}
+                seenByMember={message.id === lastSeenByMember}
+                canWrite={canWrite}
+                confirming={confirmAttachment === message.id}
+                busy={busy}
+                onOpenImage={setLightbox}
+                onAskDelete={() => setConfirmAttachment(message.id)}
+                onCancelDelete={() => setConfirmAttachment(null)}
+                onDelete={() => { void deleteAttachment(message.id); }}
+              />
+            </MessageEntry>
           );
         })}
+        {thanksAt === messages.length && <ThanksEvent at={report.thanked_at as string} />}
       </ol>
 
       {canWrite && (
@@ -338,27 +349,47 @@ function MessageItem({ message, dayLabel, seenByMember, canWrite, confirming, bu
   );
 }
 
-function CloseReportForm({ busy, onCancel, onConfirm }: { busy: boolean; onCancel: () => void; onConfirm: (reason: string, body: string) => void }) {
+/** 會友按「解決了」插在這則訊息前面（#734）。 */
+function MessageEntry({ thanks, children }: { thanks: string | null | undefined; children: ReactNode }) {
+  return <>{thanks && <ThanksEvent at={thanks} />}{children}</>;
+}
+
+function ThanksEvent({ at }: { at: string }) {
+  return (
+    <li className="adm-messages__event adm-small">
+      <ThumbsUp className="adm-icon adm-icon--small" aria-hidden="true" />
+      {MEMBER_THANKS_TEXT}・{formatDateTime(at)}
+    </li>
+  );
+}
+
+function CloseReportForm({ busy, messageOptional, onCancel, onConfirm }: {
+  busy: boolean;
+  /** 會友回覆重開過的回報，訊息可以不填，也不帶預設文字（#733） */
+  messageOptional: boolean;
+  onCancel: () => void;
+  onConfirm: (reason: string, body: string) => void;
+}) {
   const [reason, setReason] = useState("");
   const [body, setBody] = useState("");
   return (
     <div className="adm-notice" role="group" aria-label="結案">
       <div className="adm-notice__body">
-        <p>這段訊息會傳給會友。會友之後回覆，回報會自動重新打開。</p>
+        <p>{closeFormHint(messageOptional)}</p>
         <label className="adm-label" htmlFor="adm-close-reason">結案原因</label>
         <select
           id="adm-close-reason"
           className="adm-select"
           value={reason}
           onChange={(event) => {
-            setBody(closeMessageForReason(body, reason, event.target.value));
+            if (!messageOptional) setBody(closeMessageForReason(body, reason, event.target.value));
             setReason(event.target.value);
           }}
         >
           <option value="" disabled>請選擇</option>
           {REPORT_CLOSE_REASONS.map((value) => <option key={value} value={value}>{REPORT_CLOSE_REASON_LABEL[value]}</option>)}
         </select>
-        <label className="adm-label" htmlFor="adm-close-body">給會友的訊息</label>
+        <label className="adm-label" htmlFor="adm-close-body">{messageOptional ? "給會友的訊息（選填）" : "給會友的訊息"}</label>
         <textarea
           id="adm-close-body"
           className="adm-input"
@@ -368,7 +399,7 @@ function CloseReportForm({ busy, onCancel, onConfirm }: { busy: boolean; onCance
           onChange={(event) => setBody(event.target.value)}
         />
         <div className="adm-row">
-          <button type="button" className="adm-button adm-button--primary" onClick={() => onConfirm(reason, body)} disabled={busy || !reason || !body.trim()}>確定結案</button>
+          <button type="button" className="adm-button adm-button--primary" onClick={() => onConfirm(reason, body)} disabled={busy || !reason || (!messageOptional && !body.trim())}>確定結案</button>
           <button type="button" className="adm-button" onClick={onCancel} disabled={busy}>取消</button>
         </div>
       </div>

@@ -466,6 +466,7 @@ const PROFILE_SELECT_LEGACY = "id, name, email, avatar_url, great_region, pastor
 // 走下面的 issue_thread_get / issue_thread_post / issue_thread_attachment_delete action。
 const ISSUE_RPC_FUNCTIONS = new Set([
   "issue_thread_mark_read",
+  "issue_thread_thank",
   "issue_thread_unread_summary",
   "issue_my_reports",
   "issue_admin_thread_list",

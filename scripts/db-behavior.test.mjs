@@ -5214,6 +5214,156 @@ describe("回報狀態與結案流程（#683）", () => {
     });
   });
 
+  describe("會友重開後免留言再結案（#733）", () => {
+    const reopenedAt = async (tx, id) => (await tx.query(
+      `SELECT reopened_at FROM public.issue_reports WHERE id = $1`, [id]
+    )).rows[0].reopened_at;
+
+    it("會友回覆已結案的回報才記重開時間；等會友回覆不算", async () => {
+      await seeded(async tx => {
+        const closed = await addReport(tx, { status: "resolved", closedAt: daysAgo(1), closeReason: "fixed" });
+        const waiting = await addReport(tx, { status: "waiting_member" });
+        await addMessage(tx, closed, { body: "謝謝" });
+        await addMessage(tx, waiting);
+        expect(await reopenedAt(tx, closed)).toBeTruthy();
+        expect(await reopenedAt(tx, waiting)).toBeNull();
+      });
+    });
+
+    it("重開過的回報可以不留言結案：不新增訊息，稽核記 0 字", async () => {
+      await seeded(async (tx, beService) => {
+        const id = await addReport(tx, { status: "resolved", closedAt: daysAgo(1), closeReason: "answered" });
+        await addMessage(tx, id, { body: "感謝😊" });
+        const before = await messages(tx, id);
+        await beService();
+        const result = await close(tx, id, "answered", "   ");
+        expect(result).toMatchObject({ id, status: "resolved", close_reason: "answered" });
+        expect(await messages(tx, id)).toEqual(before);
+
+        await tx.exec("RESET ROLE");
+        const { rows: [audit] } = await tx.query(
+          `SELECT detail FROM audit.admin_events WHERE action = 'report.close' AND target_id = $1`, [id]
+        );
+        expect(audit.detail).toMatchObject({ message_id: null, body_chars: 0 });
+      });
+    });
+
+    it("沒結案過的回報仍一定要留言；App 泡泡的結案規則相同", async () => {
+      await seeded(async (tx, beService) => {
+        const fresh = await addReport(tx, { status: "waiting_member" });
+        await addMessage(tx, fresh);
+        const reopened = await addReport(tx, { status: "ignored", closedAt: daysAgo(1), closeReason: "other" });
+        await addMessage(tx, reopened, { body: "好，謝謝你🙏" });
+        await beService();
+        await tx.exec("SAVEPOINT attempt");
+        await expect(close(tx, fresh, "fixed", "")).rejects.toThrow("empty_message");
+        await tx.exec("ROLLBACK TO SAVEPOINT attempt");
+        const { rows: [{ result }] } = await tx.query(
+          `SELECT public.issue_admin_close($1, 'answered', NULL, $2) AS result`, [reopened, ids.admin]
+        );
+        expect(result).toMatchObject({ status: "resolved", close_reason: "answered" });
+        expect((await messages(tx, reopened)).map(m => m.body)).toEqual(["好，謝謝你🙏"]);
+      });
+    });
+
+    it("回報串會帶重開時間給兩邊的畫面", async () => {
+      await seeded(async (tx, beService) => {
+        const id = await addReport(tx, { status: "resolved", closedAt: daysAgo(1), closeReason: "fixed" });
+        await addMessage(tx, id, { body: "謝謝" });
+        await beService();
+        const { rows: [{ result: app }] } = await tx.query(
+          `SELECT public.issue_thread_get($1, $2, FALSE) AS result`, [id, ids.admin]
+        );
+        expect(app.report.reopenedAt).toBeTruthy();
+        const { rows: [{ result: console }] } = await tx.query(
+          `SELECT public.admin_api_report_thread($1, 'admin', $2, FALSE) AS result`, [ids.admin, id]
+        );
+        expect(console.report.reopened_at).toBeTruthy();
+      });
+    });
+  });
+
+  describe("結案後會友按「解決了」（#734）", () => {
+    const thank = (tx, id, actor = ids.member) => tx.query(
+      `SELECT public.issue_thread_thank($1, $2) AS result`, [id, actor]
+    ).then(({ rows: [row] }) => row.result);
+    const thankedAt = async (tx, id) => (await tx.query(
+      `SELECT member_thanked_at FROM public.issue_reports WHERE id = $1`, [id]
+    )).rows[0].member_thanked_at;
+
+    it("已結案的回報按了不重開、不新增訊息、不算管理者未讀；重按沿用第一次", async () => {
+      await seeded(async (tx, beService) => {
+        const closedAt = daysAgo(1);
+        const id = await addReport(tx, { status: "resolved", closedAt, closeReason: "fixed" });
+        await addMessage(tx, id, { role: "admin", body: "已修好", createdAt: closedAt });
+        await tx.query(`UPDATE public.issue_reports SET admin_last_read_at = now() WHERE id = $1`, [id]);
+        await beService();
+        const first = await thank(tx, id);
+        expect(first.thankedAt).toBeTruthy();
+        expect(await report(tx, id)).toMatchObject({ status: "resolved", close_reason: "fixed" });
+        expect((await messages(tx, id)).map(m => m.body)).toEqual(["已修好"]);
+        expect((await thank(tx, id)).thankedAt).toBe(first.thankedAt);
+
+        const { rows: [{ result: unread }] } = await tx.query(
+          `SELECT public.issue_thread_unread_summary($1) AS result`, [ids.admin]
+        );
+        expect(unread.total).toBe(0);
+
+        const { rows: [{ result: thread }] } = await tx.query(
+          `SELECT public.issue_thread_get($1, $2, FALSE) AS result`, [id, ids.member]
+        );
+        expect(thread.report.thankedAt).toBe(first.thankedAt);
+        const { rows: [{ result: console }] } = await tx.query(
+          `SELECT public.admin_api_report_thread($1, 'admin', $2, FALSE) AS result`, [ids.admin, id]
+        );
+        expect(console.report.thanked_at).toBeTruthy();
+      });
+    });
+
+    it("重開後再結案，可以再按一次", async () => {
+      await seeded(async (tx, beService) => {
+        // 同一個交易裡 now() 不會變，所以第一次道謝直接種在結案之後的過去時間
+        const id = await addReport(tx, { status: "resolved", closedAt: daysAgo(3), closeReason: "fixed" });
+        const first = daysAgo(2);
+        await tx.query(`UPDATE public.issue_reports SET member_thanked_at = $2::timestamptz WHERE id = $1`, [id, first]);
+        await addMessage(tx, id, { body: "又壞了" });
+        await beService();
+        await close(tx, id, "fixed", "再修一次");
+        const second = (await thank(tx, id)).thankedAt;
+        expect(new Date(second).getTime()).toBeGreaterThan(new Date(first).getTime());
+      });
+    });
+
+    it("沒結案、別人的回報、找不到都擋下", async () => {
+      await seeded(async (tx, beService) => {
+        const open = await addReport(tx, { status: "waiting_member" });
+        const closed = await addReport(tx, { status: "resolved", closedAt: daysAgo(1), closeReason: "fixed" });
+        await beService();
+        for (const [target, actor, code] of [
+          [open, ids.member, "not_closed"],
+          [closed, ids.other, "forbidden"],
+          [closed, ids.admin, "forbidden"],
+          ["99999999-9999-4999-8999-999999999999", ids.member, "report_not_found"]
+        ]) {
+          await tx.exec("SAVEPOINT attempt");
+          await expect(thank(tx, target, actor), code).rejects.toThrow(code);
+          await tx.exec("ROLLBACK TO SAVEPOINT attempt");
+        }
+        expect(await thankedAt(tx, open)).toBeNull();
+        expect(await thankedAt(tx, closed)).toBeNull();
+      });
+    });
+
+    it("anon、authenticated 都不能直接執行", async () => {
+      const { rows: [row] } = await db.query(`
+        SELECT bool_or(has_function_privilege('anon', p.oid, 'EXECUTE')) AS anon,
+               bool_or(has_function_privilege('authenticated', p.oid, 'EXECUTE')) AS authenticated
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.proname = 'issue_thread_thank'`);
+      expect(row).toEqual({ anon: false, authenticated: false });
+    });
+  });
+
   describe("收件匣與數字", () => {
     it("待回覆從等最久的排起，翻頁不漏不重複", async () => {
       await seeded(async (tx, beService) => {

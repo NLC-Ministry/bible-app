@@ -164,3 +164,62 @@ describe("ReportDrawer: form validation as members see it", () => {
     expect(ReportPipeline.execute).toHaveBeenCalledWith("bug", "a".repeat(500));
   });
 });
+
+// #734：結案後輸入框換成「解決了，謝謝／還有問題」；按「解決了」不送訊息、不重開。
+describe("ReportDrawer: 結案後的「解決了／還有問題」", () => {
+  const roots: Array<ReturnType<typeof createRoot>> = [];
+  const REPORT = { id: "r-1", category: "data", status: "resolved", description: "資料不見了", createdAt: "2026-11-28T01:00:00Z", lastMessageAt: "2026-11-29T01:00:00Z" };
+  const ADMIN_CLOSE = { id: "m-1", authorRole: "admin", isInternal: false, body: "處理好了", createdAt: "2026-11-29T01:00:00Z" };
+
+  afterEach(async () => {
+    await act(async () => { roots.splice(0).forEach((r) => r.unmount()); });
+    document.body.innerHTML = "";
+    vi.clearAllMocks();
+  });
+
+  async function openClosedThread(report: Record<string, unknown>) {
+    const { ThreadPipeline } = await import("../IssueReportBlocks.ts");
+    (ThreadPipeline.myReports as any).mockResolvedValue({ success: true, rows: [REPORT] });
+    (ThreadPipeline.get as any).mockResolvedValue({ success: true, data: { report: { ...REPORT, closedAt: "2026-11-29T01:00:00Z", ...report }, messages: [ADMIN_CLOSE] } });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => { root.render(<ReportDrawer isOpen defaultTab="my-reports" onClose={() => {}} />); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const item = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("資料不見了"))!;
+    await act(async () => { item.click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const button = (label: string) => [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
+    return { container, button, ThreadPipeline };
+  }
+
+  it("沒按過：兩個按鈕、沒有輸入框；按「解決了」只呼叫 thank", async () => {
+    const { container, button, ThreadPipeline } = await openClosedThread({});
+    (ThreadPipeline as any).thank = vi.fn(async () => ({ success: true }));
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(button("還有問題")).toBeTruthy();
+    await act(async () => { button("解決了，謝謝")!.click(); });
+    expect((ThreadPipeline as any).thank).toHaveBeenCalledWith("r-1");
+  });
+
+  it("按「還有問題」才出現輸入框", async () => {
+    const { container, button } = await openClosedThread({});
+    await act(async () => { button("還有問題")!.click(); });
+    expect(container.querySelector("textarea")).toBeTruthy();
+  });
+
+  it("這次結案按過了：顯示已告訴管理員、在對話裡記一行、不再出現「解決了」", async () => {
+    const { container, button } = await openClosedThread({ thankedAt: "2026-11-29T02:00:00Z" });
+    expect(container.textContent).toContain("已經告訴管理員問題解決了");
+    expect(container.textContent).toContain("你按了「解決了，謝謝」");
+    expect(button("解決了，謝謝")).toBeUndefined();
+    expect(button("還有問題")).toBeTruthy();
+  });
+
+  it("沒結案的回報照常顯示輸入框", async () => {
+    const { container, button } = await openClosedThread({ status: "pending", closedAt: null });
+    expect(container.querySelector("textarea")).toBeTruthy();
+    expect(button("還有問題")).toBeUndefined();
+  });
+});

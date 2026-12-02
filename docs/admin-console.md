@@ -52,8 +52,9 @@
   - **請求預算**：讀經使用率打開＝1 個 `reading_usage`，切換星期／數值、展開表格都不發請求，換區間 1 個（60 秒快取）；報名註冊打開＝1 個 `registration_stats`（順便帶計畫選單、沒選就用預設計畫），換計畫 1 個，匯出、更新試算表各 1 個。區間與選的計畫放在 `App` 那一層。
   - **Chart.js 只在這一區載入**（`admin/src/chart.ts`，第一次要畫才插入 `<script>`）；網址和 `js/modules/chart-loader.mjs` 同一個，外殼與 `/legacy` 的 CSP 只放行這個完整網址（`scripts/admin-console.test.mjs` 比對四處、並擋其他檔案 import `chart.ts`）。載不到就顯示一句說明，表格仍有同樣數字。顏色讀主題 token，換主題會重畫。測試：`admin/__tests__/stats.test.tsx`。
 - **回報的狀態**（#683，標籤與結案原因在 `lib/issue-report/report-status.ts`）：待回覆（`pending`）輪到管理者、等會友（`waiting_member`）輪到會友、等開發（`processing`）等修復；已結案（`resolved`／`ignored`，`close_reason` 記原因，#683 之前結案的沒有原因）。
-  - 公開回覆讓待回覆自動變等會友（有截圖的要上傳完才算）；會友留言讓等會友、已結案自動回到待回覆；內部備註不影響狀態。都在 `_issue_touch_report_on_message` 觸發器。
-  - **結案只能走 `report_close`**（App 泡泡走 `issue_admin_close`）：一定要選原因，並傳一則訊息給會友。`report_set_status` 只接受三種未結案狀態，傳已結案的狀態回 `close_requires_reason`；已結案的回報改成其他狀態就是重新打開。
+  - 公開回覆讓待回覆自動變等會友（有截圖的要上傳完才算）；會友留言讓等會友、已結案自動回到待回覆，已結案被重開時記 `reopened_at`；內部備註不影響狀態。都在 `_issue_touch_report_on_message` 觸發器。
+  - **結案只能走 `report_close`**（App 泡泡走 `issue_admin_close`）：一定要選原因，並傳一則訊息給會友。例外是會友回覆已結案的回報而重開的（`reopened_at` 有值，#733）：會友已經收過結案訊息，可以不留言，不留言就不新增訊息。能不能空白由 `_issue_close_report` 判斷，admin-api 不擋。`report_set_status` 只接受三種未結案狀態，傳已結案的狀態回 `close_requires_reason`；已結案的回報改成其他狀態就是重新打開。
+  - 會友在已結案的回報看到「解決了，謝謝／還有問題」兩個按鈕（#734）。「解決了」走 `issue_thread_thank`，只記 `member_thanked_at`：不新增訊息、不重開、不算未讀，兩邊的對話裡顯示成一行小字；「還有問題」才打開輸入框，送出後照上面的規則重開。
   - 自動結案只處理等會友超過 14 天（`close_reason = 'no_response'`）；等開發不會自動結案。
   - 收件匣的待回覆、等開發從等最久的排起，其他由新到舊。
 - **會改資料的動作要 `support.write`**（回覆、內部備註、改狀態、結案、刪截圖、刪回報），沒有這個能力的帳號看不到輸入框和按鈕；伺服器端在同一個交易內寫稽核。刪回報要再確認一次，可填原因（記進稽核）。

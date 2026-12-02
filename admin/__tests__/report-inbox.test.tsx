@@ -346,6 +346,29 @@ describe("report thread", () => {
     expect(el.querySelector("#adm-close-reason")).toBeNull();
   });
 
+  it("a report the member reopened can be closed without a message (#733)", async () => {
+    const reopened = thread(R1);
+    (reopened.report as any).reopened_at = "2026-10-11T03:00:00Z";
+    const { requests, el } = await mount(`#/support/report/${R1}`, makeRespond({ report_thread: () => reopened }));
+    await click([...el.querySelectorAll<HTMLButtonElement>(".adm-thread__actions button")].find((b) => b.textContent === "結案")!);
+    expect(el.querySelector(".adm-notice")?.textContent).toContain("這次可以不留言");
+    await setValue(el.querySelector<HTMLSelectElement>("#adm-close-reason")!, "answered", "change");
+    expect(el.querySelector<HTMLTextAreaElement>("#adm-close-body")!.value).toBe(""); // 不帶預設文字
+    expect(button(el, "確定結案").disabled).toBe(false);
+    await click(button(el, "確定結案"));
+    expect(requests.find((r) => r.action === "report_close")).toEqual({ action: "report_close", params: { report_id: R1, close_reason: "answered", body: "" } });
+  });
+
+  it("shows when the member tapped 「解決了」 in the timeline (#734)", async () => {
+    const thanked = thread(R1);
+    (thanked.report as any).status = "resolved";
+    (thanked.report as any).thanked_at = "2026-10-11T02:05:00Z";
+    const { el } = await mount(`#/support/report/${R1}`, makeRespond({ report_thread: () => thanked }));
+    const items = [...el.querySelectorAll(".adm-messages > li")].map((li) => li.className.includes("adm-messages__event") ? "thanks" : li.className);
+    expect(items.indexOf("thanks")).toBe(1); // 在 02:00 那則之後、02:10 那則之前
+    expect(el.querySelector(".adm-messages__event")?.textContent).toContain("會友按了「解決了，謝謝」");
+  });
+
   it("a closed report has no close button, and picking another status reopens it", async () => {
     const closed = thread(R1);
     (closed.report as any).status = "resolved";
