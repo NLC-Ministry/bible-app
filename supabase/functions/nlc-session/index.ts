@@ -778,7 +778,10 @@ Deno.serve(async (req: Request) => {
     if (idToken && typeof idToken === "string") {
       unverifiedIdTokenClaims = parseJwt(idToken);
       if (LOGTO_JWT_MODE !== "off") {
-        idTokenResult = await verifyLogtoJwt(idToken, issuer, Deno.env.get("NLC_LOGTO_CLIENT_ID") || undefined);
+        // 可填多個（逗號分隔）：會友 App 的 SPA 與 /api/auth 用的 Traditional Web 應用（#736）
+        const idTokenAudiences = String(Deno.env.get("NLC_LOGTO_CLIENT_ID") || "")
+          .split(",").map((value) => value.trim()).filter(Boolean);
+        idTokenResult = await verifyLogtoJwt(idToken, issuer, (idTokenAudiences.length ? idTokenAudiences : undefined) as any);
         recordLogtoJwt("nlc-session:id_token", idTokenResult, idToken);
         mark("id_token_verify");
       }

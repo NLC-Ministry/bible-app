@@ -5602,3 +5602,91 @@ describe("雲柱每週匯出到試算表（lightning_quiz_week_sheet_export，#7
     expect(job).toEqual({ schedule: "0 13 * * 5", command: "SELECT public.invoke_lightning_quiz_sheet_export();" });
   });
 });
+
+describe("app_sessions：速讀自己的登入狀態（#736）", () => {
+  const hash = (ch) => ch.repeat(64);
+  const create = (tx, tokenHash, profileId = ids.member) => tx.query(
+    `SELECT * FROM public.app_session_create($1, $2, 'logto-sub-1', 'v1.sealed', '{"profile":{"id":"x"}}'::jsonb, 'UA')`,
+    [tokenHash, profileId]
+  );
+
+  it("建立後可以查到；閒置 90 天、最長 365 天", async () => {
+    const row = await asService(async tx => {
+      await create(tx, hash("a"));
+      const { rows: [touched] } = await tx.query(`SELECT * FROM public.app_session_touch($1)`, [hash("a")]);
+      const { rows: [{ idle_days, abs_days }] } = await tx.query(
+        `SELECT round(extract(epoch FROM idle_expires_at - now()) / 86400) AS idle_days,
+                round(extract(epoch FROM absolute_expires_at - now()) / 86400) AS abs_days
+         FROM public.app_sessions WHERE token_hash = $1`, [hash("a")]
+      );
+      return { touched, idle_days: Number(idle_days), abs_days: Number(abs_days) };
+    });
+    expect(row.touched.profile_id).toBe(ids.member);
+    expect(row.touched.logto_refresh_token_enc).toBe("v1.sealed");
+    expect(row.touched.member_snapshot).toEqual({ profile: { id: "x" } });
+    expect(row.idle_days).toBe(90);
+    expect(row.abs_days).toBe(365);
+  });
+
+  it("過期、撤銷、找不到都查不到；登出回傳保管的 token 並清掉", async () => {
+    const out = await asService(async tx => {
+      await create(tx, hash("b"));
+      await create(tx, hash("c"));
+      await tx.query(`UPDATE public.app_sessions SET idle_expires_at = now() - interval '1 second' WHERE token_hash = $1`, [hash("b")]);
+      const expired = (await tx.query(`SELECT * FROM public.app_session_touch($1)`, [hash("b")])).rows;
+      const { rows: [{ app_session_revoke: sealed }] } = await tx.query(`SELECT public.app_session_revoke($1, 'logout')`, [hash("c")]);
+      const afterRevoke = (await tx.query(`SELECT * FROM public.app_session_touch($1)`, [hash("c")])).rows;
+      const { rows: [{ app_session_revoke: again }] } = await tx.query(`SELECT public.app_session_revoke($1, 'logout')`, [hash("c")]);
+      const { rows: [stored] } = await tx.query(`SELECT logto_refresh_token_enc, revoked_reason FROM public.app_sessions WHERE token_hash = $1`, [hash("c")]);
+      const missing = (await tx.query(`SELECT * FROM public.app_session_touch($1)`, [hash("d")])).rows;
+      return { expired, sealed, afterRevoke, again, stored, missing };
+    });
+    expect(out.expired).toEqual([]);
+    expect(out.sealed).toBe("v1.sealed");
+    expect(out.afterRevoke).toEqual([]);
+    expect(out.again).toBeNull();
+    expect(out.stored).toEqual({ logto_refresh_token_enc: null, revoked_reason: "logout" });
+    expect(out.missing).toEqual([]);
+  });
+
+  it("會員資料重查：寫回快照；沒有新 token 時保留原本的", async () => {
+    const stored = await asService(async tx => {
+      const { rows: [{ id }] } = await create(tx, hash("e"));
+      await tx.query(`UPDATE public.app_sessions SET member_checked_at = now() - interval '2 days' WHERE id = $1`, [id]);
+      await tx.query(`SELECT public.app_session_update_member($1, '{"profile":{"id":"y"}}'::jsonb, NULL)`, [id]);
+      const { rows: [row] } = await tx.query(
+        `SELECT member_snapshot, logto_refresh_token_enc, member_checked_at > now() - interval '1 minute' AS fresh FROM public.app_sessions WHERE id = $1`, [id]
+      );
+      await tx.query(`SELECT public.app_session_drop_logto_token($1)`, [id]);
+      const { rows: [dropped] } = await tx.query(`SELECT logto_refresh_token_enc FROM public.app_sessions WHERE id = $1`, [id]);
+      return { ...row, dropped: dropped.logto_refresh_token_enc };
+    });
+    expect(stored).toEqual({ member_snapshot: { profile: { id: "y" } }, logto_refresh_token_enc: "v1.sealed", fresh: true, dropped: null });
+  });
+
+  it("帳號停用就撤銷所有 session，也不能再建立", async () => {
+    const out = await asService(async tx => {
+      await create(tx, hash("f"));
+      await tx.exec(`SET LOCAL ROLE postgres`);
+      await tx.query(`UPDATE public.profiles SET is_active = false WHERE id = $1`, [ids.member]);
+      const { rows: [row] } = await tx.query(`SELECT revoked_reason, logto_refresh_token_enc FROM public.app_sessions WHERE token_hash = $1`, [hash("f")]);
+      let createError = null;
+      try {
+        await create(tx, hash("g"));
+      } catch (error) {
+        createError = String(error.message);
+      }
+      return { row, createError };
+    });
+    expect(out.row).toEqual({ revoked_reason: "profile_inactive", logto_refresh_token_enc: null });
+    expect(out.createError).toMatch(/app_session_profile_inactive/);
+  });
+
+  it("只有 service_role 碰得到", async () => {
+    await expect(as("authenticated", { sub: ids.memberAuth }, tx =>
+      tx.query(`SELECT * FROM public.app_session_touch($1)`, [hash("a")])
+    )).rejects.toThrow(/permission denied/);
+    await expect(as("anon", {}, tx => tx.query(`SELECT * FROM public.app_sessions`))).rejects.toThrow(/permission denied/);
+    await expect(as("authenticated", { sub: ids.memberAuth }, tx => tx.query(`SELECT * FROM public.app_sessions`))).rejects.toThrow(/permission denied/);
+  });
+});
