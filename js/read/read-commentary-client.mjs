@@ -2,10 +2,13 @@
 // /read 不載 auth.js／db.js（#416）：這裡只用 localStorage 裡「還沒過期」的登入 token
 // 直接打 nlc-data 讀已發布的注釋。沒登入、token 過期或被拒，就當作沒有注釋——
 // 絕不續期、不觸發登入（續期由 read-login-keepalive.mjs 在背景處理，下一次換章就讀得到）。
+// #738：用新登入的裝置沒有 Logto token，改向 /api/auth/token 拿短效票（ticketClient）；
+// 拿不到一樣當作沒有注釋。
 // 查詢只在經文顯示完之後才發（reader-commentary.mjs 排在閒置時間）。
 
 import { createCommentaryRepository } from "../data/commentary-repository.mjs";
 import { fetchNlcTracked } from "../diagnostics/report-diagnostics.mjs";
+import { hasAppSessionFlag } from "../auth/app-ticket.mjs";
 
 export const ACCESS_TOKEN_KEY = "nlc_access_token";
 export const TOKEN_EXPIRES_AT_KEY = "nlc_token_expires_at";
@@ -44,12 +47,32 @@ function createSelectBuilder(table, send) {
   return builder;
 }
 
-export function createReadCommentaryDb({ storage, config, fetchImpl = (...args) => fetch(...args), now = () => Date.now() }) {
+export function createReadCommentaryDb({
+  storage,
+  config,
+  fetchImpl = (...args) => fetch(...args),
+  now = () => Date.now(),
+  ticketClient = null
+}) {
   const baseUrl = String(config?.url || "").replace(/\/+$/, "");
   const anonKey = String(config?.anonKey || "");
 
-  async function send(request) {
+  const mayHaveCredential = () => Boolean(readUsableAccessToken(storage, now())) || (Boolean(ticketClient) && hasAppSessionFlag(storage));
+
+  async function bearer() {
     const token = readUsableAccessToken(storage, now());
+    if (token) return token;
+    if (!ticketClient || !hasAppSessionFlag(storage)) return null;
+    try {
+      const result = await ticketClient.getTicket();
+      return result && result.ok ? result.ticket : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function send(request) {
+    const token = baseUrl ? await bearer() : null;
     if (!baseUrl || !token) return { data: null, error: { message: "not_signed_in" } };
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
@@ -73,7 +96,7 @@ export function createReadCommentaryDb({ storage, config, fetchImpl = (...args) 
   const repository = createCommentaryRepository({ from: table => createSelectBuilder(table, send), storage, now });
   return {
     // 沒登入時不打 API，也不記成「查詢失敗」——登入後下一次換章就會查。
-    fetchIndex: () => (readUsableAccessToken(storage, now()) ? repository.fetchIndex() : Promise.resolve(new Set())),
+    fetchIndex: () => (mayHaveCredential() ? repository.fetchIndex() : Promise.resolve(new Set())),
     fetchChapter: (book, chapter) => repository.fetchChapter(book, chapter),
     fetchTermDetails: ids => repository.fetchTermDetails(ids)
   };
