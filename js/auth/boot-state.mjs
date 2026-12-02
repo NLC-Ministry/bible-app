@@ -2,14 +2,15 @@
 // 依結果決定要做的一件事。
 //
 // 規則：
-// - 裝置離線、伺服器 5xx、網路錯誤、看不懂的回應：手上有舊 Logto token 就走舊路徑（它自己會離線讀），
-//   沒有就離線模式；絕不因為這些顯示登入卡。
-// - 新登入還沒開（/api/auth/token 回 503 ticket_not_configured，或 /api/auth 不存在）：走舊路徑（auth.js），
-//   過渡期到 #739 為止。
+// - 裝置離線、伺服器 5xx、網路錯誤、看不懂的回應：走舊路徑（它自己會離線讀、需要時顯示登入卡）；
+//   只有確定這台裝置用過新登入（身分快照是 profile:…）才用離線模式——那種人叫他登入舊版沒有用。
+// - 新登入還沒開（/api/auth 回 503 ticket_not_configured／auth_not_configured，或 /api/auth 不存在）：
+//   走舊路徑（auth.js），過渡期到 #739 為止。結果標 newLoginOff，呼叫端會記一段時間，不用每次開機都問。
 // - signed_in 進 App；needs_registration／inactive 各一張卡（不是登入卡）。
 // - signed_out 而且還有舊的 Logto token（舊版 SPA 登入）：先用舊路徑續期一次；
 //   續期成功代表 Logto 的登入狀態還在，整頁導去 /api/auth/login，Logto 會自動放行。
-//   同一個分頁只導一次（sessionStorage 標記）；導過了回來還是 signed_out，就讓舊路徑接手（舊 token 可能還能用）。
+//   同一個分頁只導一次（sessionStorage 標記），失敗後隔一段時間才再試（localStorage，見 boot-session.mjs）；
+//   導過了回來還是 signed_out，就讓舊路徑接手（舊 token 可能還能用）。
 // - 舊 token 不在這裡清：等第一次用短效票跟 Edge Function 同步成功（db.js → auth.retireLegacyTokens）。
 
 export const BOOT_ACTIONS = Object.freeze({
@@ -82,11 +83,12 @@ function result(action, extra = {}) {
  * @param {object|null} input.session         fetchAuthSession()：{ ok: true, state, block, profile_id, ... } 或 { ok: false, reason }
  * @param {object} [input.ticket]             app-ticket getTicket()：{ ok: true, ticket, profileId } 或 { ok: false, reason }；還沒問就不給
  * @param {boolean} input.hasLegacyTokens     localStorage 還有舊的 nlc_* Logto token
- * @param {boolean} input.upgradeAttempted    這個分頁已經悄悄導過一次
+ * @param {boolean} input.upgradeAttempted    這個分頁已經悄悄導過一次，或上次失敗還在等待重試
+ * @param {boolean} [input.wasOnAppSession]   這台裝置用過新登入（連不上時用離線模式，而不是舊路徑）
  * @param {"ok"|"rejected"|"unreachable"} [input.legacyRefresh]  舊路徑續期的結果；還沒續就不給
  * @param {string} [input.returnPath]         目前頁面（currentReturnPath）
  * @returns {{ action: string, block: object|null, useAppSession: boolean, profileId: string|null,
- *   loginAvailable?: boolean, reason?: string, url?: string }}
+ *   loginAvailable?: boolean, newLoginOff?: boolean, reason?: string, url?: string }}
  *   useAppSession：資料請求改用短效票（auth.activateAppSession）。
  *   loginAvailable：新登入（/api/auth/login）可以用，登入按鈕走它。
  */
@@ -96,21 +98,25 @@ export function decideBootAction({
   ticket,
   hasLegacyTokens = false,
   upgradeAttempted = false,
+  wasOnAppSession = false,
   legacyRefresh,
   returnPath = "/"
 } = {}) {
-  const fallback = (reason) => (hasLegacyTokens
+  // 問不出答案：有舊 token、或沒有證據用過新登入 → 舊路徑；確定用過新登入又沒有舊 token → 離線
+  const fallback = (reason) => (hasLegacyTokens || !wasOnAppSession
     ? result(BOOT_ACTIONS.LEGACY, { reason })
     : result(BOOT_ACTIONS.OFFLINE, { reason }));
 
   if (!online) return fallback("device_offline");
-  if (session && session.ok === false && session.reason === "missing") {
-    return result(BOOT_ACTIONS.LEGACY, { reason: "auth_api_missing" });
+  if (session && session.ok === false && (session.reason === "missing" || session.reason === "not_configured")) {
+    return result(BOOT_ACTIONS.LEGACY, { reason: "auth_api_not_configured", newLoginOff: true });
   }
   if (!session || session.ok !== true || !KNOWN_STATES.has(session.state)) return fallback("server_unavailable");
   if (!ticket) return result(BOOT_ACTIONS.FETCH_TICKET);
 
-  if (ticket.reason === "not_configured") return result(BOOT_ACTIONS.LEGACY, { reason: "ticket_not_configured" });
+  if (ticket.reason === "not_configured") {
+    return result(BOOT_ACTIONS.LEGACY, { reason: "ticket_not_configured", newLoginOff: true });
+  }
 
   const profileId = session.profile_id || ticket.profileId || null;
   const block = session.block || null;

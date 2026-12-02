@@ -2,11 +2,15 @@
 // 401 才算登出，503 ticket_not_configured／端點不存在＝新登入還沒開（退回舊路徑），其他都是暫時拿不到。
 import { describe, expect, it, vi } from "vitest";
 import {
+  AUTH_LOGOUT_PENDING_KEY,
   AUTH_LOGOUT_URL,
   AUTH_TOKEN_URL,
   RENEW_BEFORE_MS,
+  clearPendingLogout,
   createAppTicketClient,
-  postAuthLogout
+  hasPendingLogout,
+  postAuthLogout,
+  setPendingLogout
 } from "../js/auth/app-ticket.mjs";
 
 const NOW = Date.parse("2026-12-02T10:00:00Z");
@@ -87,6 +91,7 @@ describe("createAppTicketClient", () => {
 
   it.each([
     ["503 ticket_not_configured", jsonResponse({ error: "ticket_not_configured" }, 503)],
+    ["503 auth_not_configured（/api/auth 整個還沒設定）", jsonResponse({ error: "auth_not_configured" }, 503)],
     ["404（本機開發沒有 /api）", new Response("not found", { status: 404 })],
     ["405", new Response("", { status: 405 })]
   ])("%s：not_configured", async (_label, response) => {
@@ -117,6 +122,40 @@ describe("createAppTicketClient", () => {
     expect(client.peek()).toBeNull();
   });
 
+  it.each([
+    ["裝置時鐘快 30 分鐘", 30 * 60 * 1000],
+    ["裝置時鐘慢 30 分鐘", -30 * 60 * 1000]
+  ])("%s：到期時間用本機時鐘＋expires_in 算，不看伺服器的 expires_at", async (_label, skew) => {
+    let clock = NOW + skew;
+    const fetchImpl = vi.fn(async () => jsonResponse(ticketBody(`t${fetchImpl.mock.calls.length}`)));
+    const client = createAppTicketClient({ fetchImpl, now: () => clock });
+    await client.getTicket();
+    clock += 5 * 60 * 1000;
+    await client.getTicket();
+    // 快的時鐘不會每次都重要；慢的時鐘不會拿過期的票
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    clock += 5 * 60 * 1000;
+    expect(client.peek()).toBeNull();
+  });
+
+  it("這次只等比較短（開機）：時間到先回 unavailable，請求本身照樣跑完、票留給下一個人", async () => {
+    vi.useFakeTimers();
+    try {
+      let release;
+      const fetchImpl = vi.fn(() => new Promise((resolve) => { release = resolve; }));
+      const client = createAppTicketClient({ fetchImpl, now: () => NOW, timeoutMs: 8000 });
+      const short = client.getTicket({ timeoutMs: 4000 });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(await short).toEqual({ ok: false, reason: "unavailable" });
+      release(jsonResponse(ticketBody("late")));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.peek()).toBe("late");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("等太久就放棄（unavailable）", async () => {
     vi.useFakeTimers();
     try {
@@ -143,8 +182,34 @@ describe("postAuthLogout", () => {
     expect(new Headers(init.headers).get("x-nlc-auth")).toBe("1");
   });
 
-  it("失敗不丟例外", async () => {
+  it("失敗不丟例外，回 false（呼叫端記下登出待完成）", async () => {
     expect(await postAuthLogout({ fetchImpl: async () => { throw new TypeError("offline"); } })).toBe(false);
     expect(await postAuthLogout({ fetchImpl: async () => jsonResponse({}, 503) })).toBe(false);
+    expect(await postAuthLogout({ fetchImpl: async () => jsonResponse({ error: "session_store_unavailable" }, 503) })).toBe(false);
+  });
+
+  it("沒有新登入可撤銷（/api/auth 不存在、還沒設定）：算完成", async () => {
+    expect(await postAuthLogout({ fetchImpl: async () => new Response("", { status: 404 }) })).toBe(true);
+    expect(await postAuthLogout({ fetchImpl: async () => jsonResponse({ error: "auth_not_configured" }, 503) })).toBe(true);
+  });
+});
+
+describe("登出待完成標記", () => {
+  it("設、讀、清；儲存空間壞掉也不丟例外", () => {
+    const store = new Map();
+    const storage = {
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => store.set(key, String(value)),
+      removeItem: (key) => store.delete(key)
+    };
+    expect(hasPendingLogout(storage)).toBe(false);
+    setPendingLogout(storage, 123);
+    expect(store.get(AUTH_LOGOUT_PENDING_KEY)).toBe("123");
+    expect(hasPendingLogout(storage)).toBe(true);
+    clearPendingLogout(storage);
+    expect(hasPendingLogout(storage)).toBe(false);
+    const broken = { getItem() { throw new Error("x"); }, setItem() { throw new Error("x"); }, removeItem() { throw new Error("x"); } };
+    expect(() => { setPendingLogout(broken); clearPendingLogout(broken); }).not.toThrow();
+    expect(hasPendingLogout(broken)).toBe(false);
   });
 });

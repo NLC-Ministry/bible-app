@@ -78,15 +78,38 @@ describe("decideBootAction：有新 session", () => {
   });
 });
 
-describe("decideBootAction：離線與伺服器故障絕不顯示登入卡", () => {
+describe("decideBootAction：離線與伺服器故障", () => {
   it.each([
     ["裝置離線", { online: false, session: null }],
     ["伺服器 5xx", { session: serverDown }],
     ["網路錯誤", { session: networkDown }],
     ["伺服器回了看不懂的狀態", { session: { ok: true, state: "weird" } }],
     ["沒有結果", { session: undefined }]
-  ])("%s、沒有舊 token → 離線模式", (_label, overrides) => {
-    expect(decide(overrides).action).toBe(BOOT_ACTIONS.OFFLINE);
+  ])("%s、這台裝置用過新登入、沒有舊 token → 離線模式", (_label, overrides) => {
+    expect(decide({ ...overrides, wasOnAppSession: true }).action).toBe(BOOT_ACTIONS.OFFLINE);
+  });
+
+  it.each([
+    ["裝置離線", { online: false, session: null }],
+    ["伺服器 5xx", { session: serverDown }],
+    ["403（標頭被擋）", { session: { ok: false, reason: "server", status: 403 } }],
+    ["網路錯誤", { session: networkDown }],
+    ["沒有結果", { session: undefined }]
+  ])("%s、沒有證據用過新登入（新會友、登出過的人）→ 舊路徑，不是離線卡（才按得到登入）", (_label, overrides) => {
+    expect(decide(overrides).action).toBe(BOOT_ACTIONS.LEGACY);
+  });
+
+  it("/api/auth 還沒設定（503 auth_not_configured）：舊路徑，記下新登入沒開", () => {
+    for (const wasOnAppSession of [true, false]) {
+      const result = decide({ session: { ok: false, reason: "not_configured", status: 503 }, wasOnAppSession });
+      expect(result).toMatchObject({ action: BOOT_ACTIONS.LEGACY, newLoginOff: true });
+    }
+  });
+
+  it("票 503 ticket_not_configured：記下新登入沒開；暫時連不上不記", () => {
+    expect(decide({ session: signedOut, ticket: ticketNotConfigured }).newLoginOff).toBe(true);
+    expect(decide({ session: serverDown }).newLoginOff).toBeFalsy();
+    expect(decide({ session: signedIn, ticket: ticketUnavailable }).newLoginOff).toBeFalsy();
   });
 
   it.each([
@@ -99,12 +122,15 @@ describe("decideBootAction：離線與伺服器故障絕不顯示登入卡", () 
 
   it("/api/auth 不存在（本機開發）：舊路徑", () => {
     expect(decide({ session: apiMissing }).action).toBe(BOOT_ACTIONS.LEGACY);
+    expect(decide({ session: apiMissing, wasOnAppSession: true }).action).toBe(BOOT_ACTIONS.LEGACY);
   });
 
   it("這些情況都不是登入卡", () => {
     for (const session of [serverDown, networkDown, apiMissing, undefined]) {
       for (const hasLegacyTokens of [true, false]) {
-        expect(decide({ session, hasLegacyTokens }).action).not.toBe(BOOT_ACTIONS.LOGIN_CARD);
+        for (const wasOnAppSession of [true, false]) {
+          expect(decide({ session, hasLegacyTokens, wasOnAppSession }).action).not.toBe(BOOT_ACTIONS.LOGIN_CARD);
+        }
       }
     }
   });

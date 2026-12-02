@@ -4,17 +4,27 @@
 // - 會員狀態和短效票同時問；票 503（新登入還沒開）就走舊路徑。
 // - 舊 token 不在開機清（等第一次用票同步成功，見 auth-app-session.test.mjs）。
 import { describe, expect, it, vi } from "vitest";
+import { AUTH_LOGOUT_PENDING_KEY } from "../js/auth/app-ticket.mjs";
 import { BOOT_ACTIONS } from "../js/auth/boot-state.mjs";
 import {
   AUTH_SESSION_URL,
+  BOOT_AUTH_TIMEOUT_MS,
   LEGACY_TOKEN_KEYS,
+  NEW_LOGIN_OFF_KEY,
+  NEW_LOGIN_OFF_TTL_MS,
   SILENT_UPGRADE_GUARD_KEY,
+  SILENT_UPGRADE_MARKER_KEY,
   attemptSilentUpgrade,
   clearLegacyTokens,
+  clearSilentUpgradeMarker,
   fetchAuthSession,
   hasLegacyTokens,
+  isSilentUpgradeBlocked,
+  recordSilentUpgradeError,
+  recordSilentUpgradeStart,
   refreshLegacyOnce,
-  resolveBootAction
+  resolveBootAction,
+  silentUpgradeBackoffMs
 } from "../js/auth/boot-session.mjs";
 
 function memoryStorage(entries = {}) {
@@ -85,6 +95,16 @@ describe("fetchAuthSession", () => {
     expect(result.ok).toBe(false);
   });
 
+  it("503 auth_not_configured：/api/auth 還沒設定（不是故障）", async () => {
+    const result = await fetchAuthSession({ fetchImpl: async () => jsonResponse({ error: "auth_not_configured" }, 503) });
+    expect(result).toEqual({ ok: false, reason: "not_configured", status: 503 });
+  });
+
+  it("503 其他原因（session 存放處連不上）：伺服器故障", async () => {
+    const result = await fetchAuthSession({ fetchImpl: async () => jsonResponse({ error: "session_store_unavailable" }, 503) });
+    expect(result).toEqual({ ok: false, reason: "server", status: 503 });
+  });
+
   it("404：/api/auth 不存在（本機開發）", async () => {
     const result = await fetchAuthSession({ fetchImpl: async () => new Response("nope", { status: 404 }) });
     expect(result).toEqual({ ok: false, reason: "missing", status: 404 });
@@ -151,21 +171,73 @@ describe("舊 token", () => {
 describe("attemptSilentUpgrade", () => {
   it("續期成功：先設分頁標記，再整頁導去 /api/auth/login?returnTo=目前頁面", async () => {
     const sessionStorage = memoryStorage();
+    const localStorage = memoryStorage();
     const order = [];
-    const navigate = vi.fn((url) => order.push(["navigate", url, sessionStorage.getItem(SILENT_UPGRADE_GUARD_KEY)]));
+    const navigate = vi.fn((url) => order.push([
+      "navigate", url, sessionStorage.getItem(SILENT_UPGRADE_GUARD_KEY), localStorage.getItem(SILENT_UPGRADE_MARKER_KEY)
+    ]));
     const result = await attemptSilentUpgrade({
-      auth: fakeAuth(true), sessionStorage, location: LOCATION, navigate
+      auth: fakeAuth(true), localStorage, sessionStorage, location: LOCATION, navigate
     });
     expect(result.action).toBe(BOOT_ACTIONS.SILENT_UPGRADE);
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(order[0][1]).toBe(`/api/auth/login?returnTo=${encodeURIComponent("/read?book=JHN")}`);
     expect(order[0][2]).toBeTruthy();
+    // 跨分頁、跨冷啟動的退避標記也在導向前寫好
+    expect(JSON.parse(order[0][3])).toMatchObject({ attempt: 1 });
+  });
+
+  it("導向前清掉「登出待完成」：手上的舊 token 是登出之後才登入的，升級後的新 session 不能被補送的登出撤銷", async () => {
+    const localStorage = memoryStorage({ [AUTH_LOGOUT_PENDING_KEY]: "1" });
+    await attemptSilentUpgrade({
+      auth: fakeAuth(true), localStorage, sessionStorage: memoryStorage(), location: LOCATION, navigate: vi.fn()
+    });
+    expect(localStorage.has(AUTH_LOGOUT_PENDING_KEY)).toBe(false);
+  });
+
+  it("上次升級失敗、還在退避時間內（別的分頁、PWA 冷啟動也一樣）：不續期、不導", async () => {
+    const now = 1_000_000;
+    const localStorage = memoryStorage();
+    recordSilentUpgradeStart(localStorage, now);
+    const auth = fakeAuth(true);
+    const navigate = vi.fn();
+    const result = await attemptSilentUpgrade({
+      auth, localStorage, sessionStorage: memoryStorage(), location: LOCATION, navigate, now: now + 10 * 60 * 1000
+    });
+    expect(result.action).toBe(BOOT_ACTIONS.LEGACY);
+    expect(auth.refreshTokens).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("退避時間過了：再試一次，下次要等更久", async () => {
+    const now = 1_000_000;
+    const localStorage = memoryStorage();
+    recordSilentUpgradeStart(localStorage, now);
+    const later = now + silentUpgradeBackoffMs(1) + 1;
+    const navigate = vi.fn();
+    await attemptSilentUpgrade({
+      auth: fakeAuth(true), localStorage, sessionStorage: memoryStorage(), location: LOCATION, navigate, now: later
+    });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    const marker = JSON.parse(localStorage.getItem(SILENT_UPGRADE_MARKER_KEY));
+    expect(marker.attempt).toBe(2);
+    expect(marker.retryAfter).toBe(later + silentUpgradeBackoffMs(2));
+  });
+
+  it("退避標記寫不進 localStorage：不導向（每次冷啟動都會再導）", async () => {
+    const localStorage = { getItem: () => null, setItem: () => { throw new Error("QuotaExceeded"); }, removeItem() {} };
+    const navigate = vi.fn();
+    const result = await attemptSilentUpgrade({
+      auth: fakeAuth(true), localStorage, sessionStorage: memoryStorage(), location: LOCATION, navigate
+    });
+    expect(result.action).toBe(BOOT_ACTIONS.LEGACY);
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("續期被拒：登入卡，不導向", async () => {
     const navigate = vi.fn();
     const result = await attemptSilentUpgrade({
-      auth: fakeAuth(false), sessionStorage: memoryStorage(), location: LOCATION, navigate
+      auth: fakeAuth(false), localStorage: memoryStorage(), sessionStorage: memoryStorage(), location: LOCATION, navigate
     });
     expect(result.action).toBe(BOOT_ACTIONS.LOGIN_CARD);
     expect(navigate).not.toHaveBeenCalled();
@@ -174,7 +246,7 @@ describe("attemptSilentUpgrade", () => {
   it("連不上 Logto：舊路徑（離線讀），不導向", async () => {
     const navigate = vi.fn();
     const result = await attemptSilentUpgrade({
-      auth: fakeAuth(null), sessionStorage: memoryStorage(), location: LOCATION, navigate
+      auth: fakeAuth(null), localStorage: memoryStorage(), sessionStorage: memoryStorage(), location: LOCATION, navigate
     });
     expect(result.action).toBe(BOOT_ACTIONS.LEGACY);
     expect(navigate).not.toHaveBeenCalled();
@@ -194,7 +266,9 @@ describe("attemptSilentUpgrade", () => {
   it("標記寫不進去（例如儲存空間被擋）：不導向，免得無限導", async () => {
     const sessionStorage = { getItem: () => null, setItem: () => { throw new Error("QuotaExceeded"); } };
     const navigate = vi.fn();
-    const result = await attemptSilentUpgrade({ auth: fakeAuth(true), sessionStorage, location: LOCATION, navigate });
+    const result = await attemptSilentUpgrade({
+      auth: fakeAuth(true), localStorage: memoryStorage(), sessionStorage, location: LOCATION, navigate
+    });
     expect(result.action).toBe(BOOT_ACTIONS.LEGACY);
     expect(navigate).not.toHaveBeenCalled();
   });
@@ -279,9 +353,14 @@ describe("resolveBootAction：整段開機流程", () => {
     expect(deps.auth.refreshTokens).not.toHaveBeenCalled();
   });
 
-  it("離線、沒有舊 token：離線模式", async () => {
-    const { result } = run({ online: false, localStorage: memoryStorage() });
+  it("離線、沒有舊 token、這台用過新登入：離線模式", async () => {
+    const { result } = run({ online: false, localStorage: memoryStorage(), wasOnAppSession: true });
     expect((await result).action).toBe(BOOT_ACTIONS.OFFLINE);
+  });
+
+  it("離線、沒有舊 token、沒用過新登入：舊路徑（它自己處理離線）", async () => {
+    const { result } = run({ online: false, localStorage: memoryStorage() });
+    expect((await result).action).toBe(BOOT_ACTIONS.LEGACY);
   });
 
   it("伺服器 503：不續期、不導向、不清 token、不是登入卡", async () => {
@@ -292,12 +371,22 @@ describe("resolveBootAction：整段開機流程", () => {
     expect(hasLegacyTokens(deps.localStorage)).toBe(true);
   });
 
-  it("伺服器 503、沒有舊 token：離線模式", async () => {
+  it("伺服器 503、沒有舊 token、這台用過新登入：離線模式", async () => {
     const { result } = run({
       localStorage: memoryStorage(),
+      wasOnAppSession: true,
       fetchImpl: async () => jsonResponse({ error: "session_store_unavailable" }, 503)
     });
     expect((await result).action).toBe(BOOT_ACTIONS.OFFLINE);
+  });
+
+  it("伺服器 503、沒有舊 token、沒用過新登入（新會友、登出過）：舊路徑，按得到登入", async () => {
+    const { result } = run({
+      localStorage: memoryStorage(),
+      fetchImpl: async () => jsonResponse({ error: "session_store_unavailable" }, 503),
+      ticketClient: ticketClient({ ok: false, reason: "unavailable" })
+    });
+    expect((await result).action).toBe(BOOT_ACTIONS.LEGACY);
   });
 
   it("新使用者（沒有舊 token）signed_out、新登入已開：登入卡，不續期", async () => {
@@ -318,5 +407,118 @@ describe("resolveBootAction：整段開機流程", () => {
     const { deps, result } = run({ auth: fakeAuth(false) });
     expect((await result).action).toBe(BOOT_ACTIONS.LOGIN_CARD);
     expect(deps.navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe("resolveBootAction：開機最多等 BOOT_AUTH_TIMEOUT_MS、記住新登入沒開", () => {
+  const base = (overrides = {}) => ({
+    online: true,
+    fetchImpl: vi.fn(async () => jsonResponse({ state: "signed_out" })),
+    ticketClient: ticketClient({ ok: false, reason: "signed_out" }),
+    auth: fakeAuth(true),
+    localStorage: memoryStorage(),
+    sessionStorage: memoryStorage(),
+    location: LOCATION,
+    navigate: vi.fn(),
+    ...overrides
+  });
+
+  it("要票也用開機的等待時間", async () => {
+    const deps = base();
+    await resolveBootAction(deps);
+    expect(deps.ticketClient.getTicket).toHaveBeenCalledWith({ timeoutMs: BOOT_AUTH_TIMEOUT_MS });
+  });
+
+  it("/api/auth 503 auth_not_configured：舊路徑、記下來，之後開機不再問伺服器", async () => {
+    const now = 5_000_000;
+    const deps = base({ fetchImpl: vi.fn(async () => jsonResponse({ error: "auth_not_configured" }, 503)), now });
+    expect((await resolveBootAction(deps)).action).toBe(BOOT_ACTIONS.LEGACY);
+    expect(JSON.parse(deps.localStorage.getItem(NEW_LOGIN_OFF_KEY)).until).toBe(now + NEW_LOGIN_OFF_TTL_MS);
+
+    const again = base({ localStorage: deps.localStorage, now: now + 60 * 1000 });
+    const result = await resolveBootAction(again);
+    expect(result).toMatchObject({ action: BOOT_ACTIONS.LEGACY, cached: true });
+    expect(again.fetchImpl).not.toHaveBeenCalled();
+    expect(again.ticketClient.getTicket).not.toHaveBeenCalled();
+  });
+
+  it("票 503 ticket_not_configured 也記；過了 TTL 再問一次", async () => {
+    const now = 5_000_000;
+    const deps = base({ ticketClient: ticketClient({ ok: false, reason: "not_configured" }), now });
+    await resolveBootAction(deps);
+    const later = base({ localStorage: deps.localStorage, now: now + NEW_LOGIN_OFF_TTL_MS + 1 });
+    await resolveBootAction(later);
+    expect(later.fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("新登入開了（伺服器有答案）：清掉記錄", async () => {
+    const now = 5_000_000;
+    const localStorage = memoryStorage({ [NEW_LOGIN_OFF_KEY]: JSON.stringify({ until: now - 1 }) });
+    await resolveBootAction(base({ localStorage, now }));
+    expect(localStorage.has(NEW_LOGIN_OFF_KEY)).toBe(false);
+  });
+
+  it("暫時連不上不記（不是新登入沒開）", async () => {
+    const deps = base({ fetchImpl: vi.fn(async () => jsonResponse({ error: "boom" }, 500)) });
+    await resolveBootAction(deps);
+    expect(deps.localStorage.has(NEW_LOGIN_OFF_KEY)).toBe(false);
+  });
+});
+
+describe("resolveBootAction：登出沒撤銷成功（pendingLogout）", () => {
+  it("伺服器還說 signed_in、也拿得到票：不進 App，顯示登入卡", async () => {
+    const result = await resolveBootAction({
+      online: true,
+      fetchImpl: async () => jsonResponse({ state: "signed_in", profile_id: "p1" }),
+      ticketClient: ticketClient(TICKET),
+      auth: fakeAuth(true),
+      localStorage: memoryStorage(),
+      sessionStorage: memoryStorage(),
+      location: LOCATION,
+      navigate: vi.fn(),
+      pendingLogout: true
+    });
+    expect(result.action).toBe(BOOT_ACTIONS.LOGIN_CARD);
+    expect(result.useAppSession).toBe(false);
+  });
+
+  it("記錄著新登入沒開也照樣問伺服器（不能靠快取跳過）", async () => {
+    const now = 5_000_000;
+    const fetchImpl = vi.fn(async () => jsonResponse({ state: "signed_in", profile_id: "p1" }));
+    await resolveBootAction({
+      online: true,
+      fetchImpl,
+      ticketClient: ticketClient(TICKET),
+      localStorage: memoryStorage({ [NEW_LOGIN_OFF_KEY]: JSON.stringify({ until: now + 1000 }) }),
+      sessionStorage: memoryStorage(),
+      location: LOCATION,
+      navigate: vi.fn(),
+      pendingLogout: true,
+      now
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("悄悄升級的退避標記", () => {
+  it("退避 1 小時、6 小時、24 小時，之後都 72 小時", () => {
+    const hour = 60 * 60 * 1000;
+    expect([1, 2, 3, 4, 9].map(silentUpgradeBackoffMs)).toEqual([hour, 6 * hour, 24 * hour, 72 * hour, 72 * hour]);
+  });
+
+  it("記下回呼的錯誤代碼；清掉後不再擋", () => {
+    const storage = memoryStorage();
+    recordSilentUpgradeStart(storage, 100);
+    recordSilentUpgradeError(storage, "account_unresolved");
+    expect(JSON.parse(storage.getItem(SILENT_UPGRADE_MARKER_KEY)).lastError).toBe("account_unresolved");
+    expect(isSilentUpgradeBlocked(storage, 101)).toBe(true);
+    clearSilentUpgradeMarker(storage);
+    expect(isSilentUpgradeBlocked(storage, 101)).toBe(false);
+  });
+
+  it("沒有標記時不記錯誤（不是升級造成的）", () => {
+    const storage = memoryStorage();
+    recordSilentUpgradeError(storage, "account_unresolved");
+    expect(storage.has(SILENT_UPGRADE_MARKER_KEY)).toBe(false);
   });
 });

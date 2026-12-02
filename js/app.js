@@ -1013,6 +1013,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
+    // #738：新登入的會員狀態（自帶 1 小時節流；伺服器 24 小時重查會員中心）
+    db.refreshAppSessionState?.();
+
     const currentTab = (window.appRouter && window.appRouter.currentTab) || "dashboard-view";
 
     // 2) 只有 state 真的壞掉（背景被記憶體回收）才重抓 + 重繪
@@ -1237,6 +1240,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     window.__bootMark?.("first-tab-rendered");
     reportBootPerf();
+    // #738：新登入的裝置開機只看標記就進來，會員狀態（停用、還沒註冊、session 被撤銷）背景跟伺服器確認
+    db.refreshAppSessionState?.();
     refreshCareReminderBadge({ force: true });
     if (state.optimisticBootPending) {
       // Optimistic boot (see db.js init()): db.init() already returned true

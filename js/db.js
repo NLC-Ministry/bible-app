@@ -55,7 +55,8 @@ import {
 } from './data/personal-plans.mjs';
 import { getUserOnboardingBlock } from './member-journey.mjs';
 import { BOOT_ACTIONS } from './auth/boot-state.mjs';
-import { resolveBootAction } from './auth/boot-session.mjs';
+import { fetchAuthSession, recordSilentUpgradeError, resolveBootAction } from './auth/boot-session.mjs';
+import { clearPendingLogout, hasPendingLogout, postAuthLogout } from './auth/app-ticket.mjs';
 import { getBootCardCopy } from './auth/boot-copy.mjs';
 import { globalPlanScheduleFields, resolveGlobalPlanCampaign } from '../supabase/functions/_shared/progress/plan-schedule.mjs';
 import {
@@ -93,6 +94,10 @@ import {
 import { createCommentaryRepository } from './data/commentary-repository.mjs';
 import { buildPlanGroups } from './data/plan-groups.mjs';
 import { commentaryReviewErrorMessage, toBellNotification } from './data/commentary-review.mjs';
+
+// #738：上次跟伺服器確認新登入會員狀態的時間（refreshAppSessionState 的節流）。
+const APP_SESSION_CHECKED_KEY = "nlc_app_session_checked_at";
+const APP_SESSION_RECHECK_MS = 60 * 60 * 1000;
 
 window.__nlcNetworkMetrics = Object.freeze({
   snapshot: () => networkMetrics.snapshot(),
@@ -718,10 +723,15 @@ const db = {
         // 已經在用的直接往下走：跟舊版一樣先開畫面再同步，資料請求自己會拿票。
         // 放在「從瀏覽器接續登入」之前：接續時就知道該走新登入還是舊登入。
         // 剛從舊版 Logto 登入回來（有 code／state）不問：讓下面的 handleCallback 收尾。
-        if (!hasOAuthCallback && typeof auth !== "undefined"
-          && typeof auth.isAppSessionActive === "function" && !auth.isAppSessionActive()) {
-          const appBoot = await this._bootAppSession();
-          if (appBoot !== undefined) return appBoot;
+        // 已經在用的裝置：會員狀態的重查在開機完成後背景做（app.js 呼叫 refreshAppSessionState）。
+        if (!hasOAuthCallback && typeof auth !== "undefined" && typeof auth.isAppSessionActive === "function") {
+          if (!auth.isAppSessionActive()) {
+            const appBoot = await this._bootAppSession();
+            if (appBoot !== undefined) return appBoot;
+          } else {
+            // 網址上的 /?auth_error=… 不留著（重新整理不會再看到）
+            this._consumeAuthError();
+          }
         }
 
         if (!hasOAuthCallback && typeof authLaunch !== "undefined" && typeof authLaunch.maybeResumeInteractiveAuthFromBridge === "function") {
@@ -1341,7 +1351,9 @@ const db = {
     // into full silent logouts. Let auth decide on its own whether the
     // token actually needs refreshing.
     const accessToken = await auth.getValidAccessToken(false);
-    const idToken = localStorage.getItem(auth.keys.idToken);
+    // #738：用新登入時不送舊的 id_token（舊 token 啟用時已清；萬一還在也可能是另一個帳號）
+    const appSessionActive = typeof auth.isAppSessionActive === "function" && auth.isAppSessionActive();
+    const idToken = appSessionActive ? null : localStorage.getItem(auth.keys.idToken);
     // 開機保底（index.html）以「多久沒有進展」判斷卡住：拿到 token 算一步，
     // 這樣續期和 nlc-session 各自有完整的逾時時間，不會被加總誤判（#415）。
     window.__bootMark?.("nlc-session-token-ready");
@@ -1525,17 +1537,30 @@ const db = {
   async _bootAppSession() {
     if (typeof auth.getAppTicketClient !== "function") return undefined;
     window.__bootMark?.("app-session-check-start");
+    const online = navigator.onLine !== false;
+    // /api/auth/callback 失敗會導回 /?auth_error=<代碼>：每一種結果都要把它從網址拿掉，
+    // 並記在悄悄升級的退避標記上（同一個錯誤不會每次開機都再導一次）。
+    const authError = this._consumeAuthError();
+    if (authError) recordSilentUpgradeError(localStorage, authError);
+    // 上次登出時伺服器沒撤銷成功：先補送；還是不成功就不信伺服器的 signed_in（不自己登回去）
+    let pendingLogout = hasPendingLogout(localStorage);
+    if (pendingLogout && online && await postAuthLogout()) {
+      clearPendingLogout(localStorage);
+      pendingLogout = false;
+    }
     let decision;
     try {
       decision = await resolveBootAction({
-        online: navigator.onLine !== false,
+        online,
         fetchImpl: (...args) => fetch(...args),
         ticketClient: auth.getAppTicketClient(),
         auth,
         localStorage,
         sessionStorage,
         location: window.location,
-        navigate: (url) => this._navigateForAuth(url)
+        navigate: (url) => this._navigateForAuth(url),
+        pendingLogout,
+        wasOnAppSession: this._offlineIdentityIsAppSession()
       });
     } catch (err) {
       console.warn("[auth] app session check failed; using the existing sign-in path", err);
@@ -1544,12 +1569,20 @@ const db = {
     window.__bootMark?.("app-session-check-done");
     if (decision.loginAvailable) auth.setAppLoginAvailable(true);
 
+    // 剛才的新登入被伺服器以「帳號停用」擋下：顯示無法使用，不是登入卡（進得去的話就照常進）
+    if (authError === "account_inactive"
+      && decision.action !== BOOT_ACTIONS.ENTER_APP && decision.action !== BOOT_ACTIONS.SILENT_UPGRADE) {
+      this._showBootBlockCard({ reason: "inactive_membership" });
+      return false;
+    }
+
     switch (decision.action) {
       case BOOT_ACTIONS.SILENT_UPGRADE:
         // 已經整頁導去 /api/auth/login；畫面維持開機狀態
         return false;
       case BOOT_ACTIONS.ENTER_APP:
         auth.activateAppSession({ profileId: decision.profileId });
+        this._markAppSessionChecked();
         return undefined;
       case BOOT_ACTIONS.REGISTRATION_CARD:
       case BOOT_ACTIONS.INACTIVE_CARD:
@@ -1561,13 +1594,6 @@ const db = {
         if (this.tryRestoreOfflineSession()) return true;
         this._showBootOfflineCard();
         return false;
-      case BOOT_ACTIONS.LOGIN_CARD:
-        // 剛才的新登入被伺服器以「帳號停用」擋下（/?auth_error=account_inactive）：顯示無法使用，不是登入卡
-        if (this._consumeAuthError() === "account_inactive") {
-          this._showBootBlockCard({ reason: "inactive_membership" });
-          return false;
-        }
-        return undefined;
       default:
         // LOGIN_CARD／LEGACY：原本的流程（沒有 token 會顯示登入卡；登入按鈕依 loginAvailable 走新或舊登入）
         return undefined;
@@ -1576,6 +1602,62 @@ const db = {
 
   _navigateForAuth(url) {
     window.location.assign(url);
+  },
+
+  // 身分快照是新登入時存的（profile:<id>）：這台裝置用過新登入，開機連不上時離線讀，不走舊路徑。
+  _offlineIdentityIsAppSession() {
+    try {
+      const snapshot = JSON.parse(localStorage.getItem(OFFLINE_IDENTITY_KEY) || "null");
+      return typeof snapshot?.logtoSub === "string" && snapshot.logtoSub.startsWith("profile:");
+    } catch (_) {
+      return false;
+    }
+  },
+
+  _markAppSessionChecked(now = Date.now()) {
+    try { localStorage.setItem(APP_SESSION_CHECKED_KEY, String(now)); } catch (_) {}
+  },
+
+  // #738：用新登入的裝置，開機時只看標記就進 App，會員狀態要另外跟伺服器確認：
+  // GET /api/auth/session 會在快照超過 24 小時時重查會員中心（停用、還沒註冊、伺服器 session 被撤銷）。
+  // 開機完成後和回前景時呼叫（app.js），最多每 APP_SESSION_RECHECK_MS 問一次；連不上就下次再問。
+  refreshAppSessionState({ force = false, now = Date.now() } = {}) {
+    if (typeof auth === "undefined" || typeof auth.isAppSessionActive !== "function" || !auth.isAppSessionActive()) {
+      return Promise.resolve(null);
+    }
+    if (navigator.onLine === false) return Promise.resolve(null);
+    if (!force) {
+      let last = 0;
+      try { last = Number(localStorage.getItem(APP_SESSION_CHECKED_KEY) || 0); } catch (_) {}
+      // 時間在未來（裝置時鐘被調過）不算
+      if (last && last <= now && now - last < APP_SESSION_RECHECK_MS) return Promise.resolve(null);
+    }
+    if (this._appSessionRefreshInFlight) return this._appSessionRefreshInFlight;
+    this._appSessionRefreshInFlight = (async () => {
+      const session = await fetchAuthSession({ fetchImpl: (...args) => fetch(...args) });
+      // 連不上、伺服器故障：不能當成登出，下次再問
+      if (!session.ok) return session;
+      // 等回應的時候登出了
+      if (!auth.isAppSessionActive()) return session;
+      this._markAppSessionChecked();
+      if (session.state === "signed_out") {
+        // 伺服器的 session 沒了（到期、被撤銷）：跟拿票拿到 401 一樣，請會友重新登入（走新登入）
+        auth.deactivateAppSession();
+        auth.setAppLoginAvailable?.(true);
+        auth._resetAppAuthState?.();
+        auth._signalSessionExpired?.();
+      } else if (session.state === "needs_registration" || session.state === "inactive") {
+        this._showBootBlockCard(session.block
+          || { reason: session.state === "inactive" ? "inactive_membership" : "member_not_registered" });
+      }
+      return session;
+    })().catch((err) => {
+      console.warn("[auth] app session recheck failed", err);
+      return null;
+    }).finally(() => {
+      this._appSessionRefreshInFlight = null;
+    });
+    return this._appSessionRefreshInFlight;
   },
 
   // /api/auth/callback 失敗時導回 /?auth_error=<代碼>：讀一次就從網址拿掉，重新整理不會再看到。
