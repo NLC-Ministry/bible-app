@@ -24,10 +24,27 @@ import {
   requestLockWithTimeout,
   withSoftTimeout
 } from "./net-timeout.mjs";
+import {
+  APP_SESSION_KEY,
+  clearPendingLogout,
+  createAppTicketClient,
+  postAuthLogout,
+  setPendingLogout
+} from "./auth/app-ticket.mjs";
+import { buildLoginUrl } from "./auth/boot-state.mjs";
+import {
+  LEGACY_TOKEN_KEYS,
+  SILENT_UPGRADE_GUARD_KEY,
+  clearSilentUpgradeMarker,
+  rememberNewLoginOff
+} from "./auth/boot-session.mjs";
 
 // #615：下一次登入要 Logto 顯示登入頁（prompt=login）。登出會整頁重載，所以存 localStorage。
 // 這不是登入狀態，刻意不放進 auth.keys（那些會被各種清除流程整批刪掉），用一次就刪。
 const SIGN_IN_PROMPT_KEY = "nlc_auth_sign_in_prompt";
+
+// #738：這台裝置用新登入的標記（APP_SESSION_KEY，見 js/auth/app-ticket.mjs）。
+// 不放進 auth.keys：舊 token 被 Logto 拒絕時的整批清除不能清到它。
 
 const auth = {
   config: {
@@ -500,6 +517,16 @@ const auth = {
 
   async startInteractiveLogin(continuation) {
     const signInPrompt = this._consumeSignInPrompt();
+    if (this.isAppLoginAvailable()) {
+      // #738：新登入。LINE／FB 內建瀏覽器在這之前已由 authLaunch 擋下、請會友改用瀏覽器開啟。
+      const safeContinuation = this._normalizeAuthContinuationInput(continuation);
+      // 會友自己按登入：上次沒撤銷成功的登出不用再補（登入會換一個新的伺服器 session）
+      clearPendingLogout(localStorage);
+      this._clearFlowState();
+      this._setFlowItem(this.keys.flowStartedAt, String(Date.now()));
+      this._navigateToAuthorization(buildLoginUrl(safeContinuation.returnTo || "/", { prompt: signInPrompt }));
+      return;
+    }
     try {
       await this.resetLocalLogin();
       if (!this.config.clientId) {
@@ -597,7 +624,17 @@ const auth = {
 
   // 已經找回了：換成舊方式的 token。先清掉再存，否則回應沒帶 refresh token 時，
   // 新的 access token 會配到上一個登入的 refresh token。
-  commitPlanRecoveryTokens(tokens) {
+  // #738：用新登入的裝置，伺服器的 session 還指著被合併掉的帳號——先撤銷它、關掉新登入，
+  // 重新開機時用找回的帳號悄悄升級（/api/auth/login，Logto 那邊剛用找回的帳號登入過）。
+  async commitPlanRecoveryTokens(tokens) {
+    if (this.isAppSessionActive()) {
+      this.deactivateAppSession();
+      if (await postAuthLogout()) clearPendingLogout(localStorage);
+      else setPendingLogout(localStorage);
+    }
+    // 之前升級失敗的退避、這個分頁「導過了」都不算數：要用找回的帳號重新升級
+    clearSilentUpgradeMarker(localStorage);
+    try { sessionStorage.removeItem(SILENT_UPGRADE_GUARD_KEY); } catch (_) {}
     this._clearStoredTokens();
     this._saveTokens(tokens);
   },
@@ -916,13 +953,157 @@ const auth = {
   },
 
   isLoggedIn() {
+    return this.isAppSessionActive() || this._isLegacyLoggedIn();
+  },
+
+  // 舊版 SPA：手上有還沒過期的 access token 或 refresh token。
+  _isLegacyLoggedIn() {
     const token = localStorage.getItem(this.keys.accessToken);
     const refreshToken = localStorage.getItem(this.keys.refreshToken);
     const expiresAt = parseInt(localStorage.getItem(this.keys.expiresAt) || "0", 10);
     return (!!token && Date.now() < expiresAt) || !!refreshToken;
   },
 
+  // ── #738 新登入：伺服器保管 session，資料請求用 10 分鐘短效票（#737）──────────
+  // 過渡期（到 #739）舊路徑照舊保留：新登入沒開（/api/auth/token 503）或用不了時退回舊的 Logto token。
+  _appTicketClient: null,
+  _appLoginAvailable: false,
+
+  getAppTicketClient() {
+    if (!this._appTicketClient) this._appTicketClient = createAppTicketClient();
+    return this._appTicketClient;
+  },
+
+  _appSessionMemory: null,
+  // localStorage 讀寫出過錯（隱私模式、滿了）時才看記憶體那份。
+  // 平常 localStorage 沒有標記就是沒登入（別的分頁登出了，這個分頁也要跟著算登出）。
+  _appSessionStorageFailed: false,
+
+  _readAppSession() {
+    let raw;
+    try {
+      raw = localStorage.getItem(APP_SESSION_KEY);
+    } catch (_) {
+      return this._appSessionMemory;
+    }
+    if (!raw) return this._appSessionStorageFailed ? this._appSessionMemory : null;
+    try {
+      const value = JSON.parse(raw);
+      return value && typeof value === "object" ? value : null;
+    } catch (_) {
+      return null;
+    }
+  },
+
+  isAppSessionActive() {
+    return Boolean(this._readAppSession());
+  },
+
+  /** 開機確認伺服器 session 有效（db.js）：之後的資料請求都用短效票。 */
+  activateAppSession({ profileId = null } = {}) {
+    const value = { profileId: profileId || null, since: Date.now() };
+    this._appSessionMemory = value;
+    try {
+      localStorage.setItem(APP_SESSION_KEY, JSON.stringify(value));
+      this._appSessionStorageFailed = false;
+    } catch (_) {
+      // 存不了：這頁照樣用票（記憶體），只是下次開機要再問一次
+      this._appSessionStorageFailed = true;
+    }
+    this._appLoginAvailable = true;
+    // 舊的 Logto token 立刻清掉：它可能是另一個帳號（悄悄升級時 Logto 登入的是別人），
+    // 留著的話票暫時拿不到時會用它送出，畫面是 B、寫進去的是 A。
+    this._retireLegacyTokens();
+    // 升級成功：退避標記清掉
+    clearSilentUpgradeMarker(localStorage);
+    // 登入回來了：#707 的「剛才沒有登入成功嗎？」不用再提醒
+    this._clearFlowState();
+  },
+
+  deactivateAppSession() {
+    this._appSessionMemory = null;
+    try { localStorage.removeItem(APP_SESSION_KEY); } catch (_) {}
+    if (this._appTicketClient) this._appTicketClient.clear();
+  },
+
+  /** 新登入（/api/auth/login）能不能用：開機時問 /api/auth/token 得知（db.js 設定）。 */
+  setAppLoginAvailable(available) {
+    this._appLoginAvailable = Boolean(available);
+  },
+
+  isAppLoginAvailable() {
+    return this._appLoginAvailable || this.isAppSessionActive();
+  },
+
+  /** 用短效票跟 Edge Function 同步成功（db.js）：保險起見再清一次舊版的 Logto token。 */
+  retireLegacyTokens() {
+    if (!this.isAppSessionActive()) return;
+    this._retireLegacyTokens();
+  },
+
+  // 舊版的 Logto token 用不到了：清掉、停掉主動續期。
+  _retireLegacyTokens() {
+    for (const key of LEGACY_TOKEN_KEYS) {
+      try { localStorage.removeItem(key); } catch (_) {}
+    }
+    if (this._proactiveRefreshTimer) {
+      clearTimeout(this._proactiveRefreshTimer);
+      this._proactiveRefreshTimer = null;
+    }
+  },
+
+  /**
+   * Edge Function 回 app_ticket_not_configured（它還不收票）：關掉新登入、記下「新登入沒開」
+   * （開機先不問，免得每次啟用又被擋）。回傳 true＝本來就不是新登入、手上的舊 token 可以重送；
+   * 用新登入時舊 token 已經清了（也可能不是同一個人），回 false，請會友用舊方式重新登入。
+   */
+  handleAppTicketUnsupported() {
+    const wasActive = this.isAppSessionActive();
+    this.deactivateAppSession();
+    this._appLoginAvailable = false;
+    rememberNewLoginOff(localStorage);
+    return !wasActive && this._isLegacyLoggedIn();
+  },
+
+  /** 用來比對身分快照、資料層 client 的身分：新登入用 profile id，舊版用 Logto sub。 */
+  getIdentitySubject() {
+    const appSession = this._readAppSession();
+    if (appSession) return appSession.profileId ? `profile:${appSession.profileId}` : null;
+    return this.getLogtoSubject();
+  },
+
+  // 回傳短效票；不能用時丟錯，跟舊路徑一樣：
+  // 連不上 → OFFLINE_AUTH_UNAVAILABLE（離線讀，不叫登入）；伺服器說登出 → 登入過期（顯示登入卡）。
+  // 用新登入時一律不退回舊的 Logto token：它可能是另一個帳號（啟用時已清掉）。
+  async _getAppTicketBearer(forceRefresh) {
+    const client = this.getAppTicketClient();
+    let result = await client.getTicket({ force: forceRefresh });
+    // 跟舊路徑一樣，暫時拿不到時退避再試兩次（大測驗大家同時送出時不要剛好失敗）
+    for (let i = 0; !result.ok && result.reason === "unavailable" && i < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000 * (i + 1)));
+      result = await client.getTicket();
+    }
+    if (result.ok) {
+      this._appLoginAvailable = true;
+      return result.ticket;
+    }
+    if (result.reason === "unavailable") {
+      const offlineError = new Error("目前無法連線驗證登入狀態。");
+      offlineError.code = "OFFLINE_AUTH_UNAVAILABLE";
+      throw offlineError;
+    }
+    // signed_out：伺服器的 session 沒了（401 也證明新登入開著，重新登入走新登入）；
+    // not_configured：新登入被關掉了，重新登入走舊的 Logto 登入。
+    this.deactivateAppSession();
+    this._appLoginAvailable = result.reason === "signed_out";
+    if (result.reason === "not_configured") rememberNewLoginOff(localStorage);
+    this._resetAppAuthState();
+    this._signalSessionExpired();
+    throw createSessionExpiredError();
+  },
+
   async getValidAccessToken(forceRefresh = false) {
+    if (this.isAppSessionActive()) return this._getAppTicketBearer(forceRefresh);
     const token = localStorage.getItem(this.keys.accessToken);
     const refreshToken = localStorage.getItem(this.keys.refreshToken);
     const expiresAt = parseInt(localStorage.getItem(this.keys.expiresAt) || "0", 10);
@@ -1027,6 +1208,10 @@ const auth = {
   },
 
   async logout() {
+    // #738：伺服器的 session 也要撤銷、cookie 清掉，否則下次開機 /api/auth/session 還是 signed_in。
+    // 盡力而為（沒有 /api/auth 的本機開發、離線都不擋登出）。
+    const serverLogout = postAuthLogout();
+    this.deactivateAppSession();
     this._clearStoredTokens();
     this._clearFlowState();
     this._resetAppAuthState();
@@ -1050,6 +1235,9 @@ const auth = {
       console.warn("Could not clear app caches during logout", err);
     }
 
+    // 伺服器沒撤銷成功（離線、逾時）：cookie 還在，記下來，下次開機先補送登出、成功前不自動登入
+    if (await serverLogout) clearPendingLogout(localStorage);
+    else setPendingLogout(localStorage);
     this._finishLocalLogout();
   },
 

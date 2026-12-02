@@ -307,7 +307,7 @@ export async function finishPlanRecoveryAfterCallback({
         });
         setLoader(null);
         if (status === "merged") {
-          auth.commitPlanRecoveryTokens(tokens);
+          await auth.commitPlanRecoveryTokens(tokens);
           // 現在換成舊的登入方式了，上一個方式留在裝置上的資料不能混進來
           await auth.clearAccountLocalData?.();
         }
