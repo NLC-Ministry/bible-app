@@ -6,6 +6,7 @@ import { FLOW_COOKIE, SESSION_COOKIE, decodeFlow, encodeFlow, parseCookies } fro
 import { decryptSecret, encryptSecret, parseEncKey, sha256Hex } from "../server/auth/crypto.mjs";
 import { decideSessionState, memberSnapshotIsStale } from "../server/auth/member.mjs";
 import { _resetOidcCaches } from "../server/auth/oidc.mjs";
+import { createSessionStore, serviceRoleHeaders } from "../server/auth/store.mjs";
 import {
   handleCallback,
   handleLogin,
@@ -115,6 +116,15 @@ describe("小工具", () => {
     expect(decryptSecret(sealed, Buffer.alloc(32, 1))).toBeNull();
     expect(encryptSecret("", encKey)).toBeNull();
     expect(() => parseEncKey("short")).toThrow();
+  });
+
+  it("新版 Secret key 只放 apikey；舊版 service_role JWT 兩個標頭都放", async () => {
+    expect(serviceRoleHeaders("sb_secret_abc")).toEqual({ apikey: "sb_secret_abc", "Content-Type": "application/json", Accept: "application/json" });
+    expect(serviceRoleHeaders("eyJhbGciOi.x.y").Authorization).toBe("Bearer eyJhbGciOi.x.y");
+
+    const fetchImpl = fakeFetch([[`${env.SUPABASE_URL}/rest/v1/rpc/app_session_touch`, () => ({ body: [] })]]);
+    await createSessionStore({ ...config, serviceRoleKey: "sb_secret_abc" }, fetchImpl).touch("h");
+    expect(fetchImpl.calls[0].init.headers).not.toHaveProperty("Authorization");
   });
 
   it("缺設定就不啟用", () => {

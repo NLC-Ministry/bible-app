@@ -1,6 +1,16 @@
 // #736 app_sessions 的讀寫：一律走 service_role 專用的 SQL 函式（supabase/migrations/*_app_sessions.sql）。
 const RPC_TIMEOUT_MS = 6000;
 
+/**
+ * 新版 Secret key（sb_secret_…）不是 JWT，只能放 apikey；放進 Authorization: Bearer 會被當成 JWT 拒絕（Invalid JWT）。
+ * 舊版 service_role（JWT）兩個標頭都放。
+ */
+export function serviceRoleHeaders(key) {
+  const headers = { apikey: key, "Content-Type": "application/json", Accept: "application/json" };
+  if (!String(key).startsWith("sb_")) headers.Authorization = `Bearer ${key}`;
+  return headers;
+}
+
 export function createSessionStore(config, fetchImpl = fetch) {
   async function rpc(name, args) {
     const controller = new AbortController();
@@ -8,12 +18,7 @@ export function createSessionStore(config, fetchImpl = fetch) {
     try {
       const response = await fetchImpl(`${config.supabaseUrl}/rest/v1/rpc/${name}`, {
         method: "POST",
-        headers: {
-          apikey: config.serviceRoleKey,
-          Authorization: `Bearer ${config.serviceRoleKey}`,
-          "Content-Type": "application/json",
-          Accept: "application/json"
-        },
+        headers: serviceRoleHeaders(config.serviceRoleKey),
         body: JSON.stringify(args),
         signal: controller.signal
       });
