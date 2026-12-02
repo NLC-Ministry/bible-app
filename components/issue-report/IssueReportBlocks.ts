@@ -523,6 +523,12 @@ export class ThreadPipeline {
     return { success: r.success, error: r.error };
   }
 
+  /** 會友：結案後按「解決了」，不重開回報（#734） */
+  static async thank(reportId: string): Promise<{ success: boolean; error?: string }> {
+    const r = await rpc("issue_thread_thank", { p_report_id: reportId });
+    return { success: r.success, error: r.error };
+  }
+
   static async markRead(reportId: string): Promise<void> {
     await rpc("issue_thread_mark_read", { p_report_id: reportId });
   }
@@ -548,7 +554,7 @@ export class ThreadPipeline {
     return { success: r.success, error: r.error };
   }
 
-  /** 結案一定要有原因和給會友的訊息（#683） */
+  /** 結案一定要有原因；訊息只有會友重開過的回報可以空白（#683、#733） */
   static async close(reportId: string, reason: string, body: string): Promise<{ success: boolean; error?: string }> {
     const r = await rpc("issue_admin_close", { p_report_id: reportId, p_close_reason: reason, p_body: body });
     return { success: r.success, error: r.error };

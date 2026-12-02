@@ -159,6 +159,10 @@ export type ReportThread = {
     last_message_at: string | null;
     closed_at: string | null;
     close_reason: string | null;
+    /** 會友回覆已結案的回報而重開的時間；有值就能不留言再結案（#733） */
+    reopened_at?: string | null;
+    /** 會友按「解決了」的時間（#734） */
+    thanked_at?: string | null;
     admin_last_read_at: string | null;
     member_last_read_at: string | null;
     has_diagnostics: boolean;

@@ -94,7 +94,7 @@ describe("report actions: capabilities and parameters", () => {
     for (const status of ["open", "closed", "", undefined]) expect(build({ report_id: REPORT_ID, status }, ctx), String(status)).toEqual({ ok: false, error: "invalid_status" });
   });
 
-  it("closing needs a manual reason and a message", () => {
+  it("closing needs a manual reason; whether the message may be empty is decided in SQL (#733)", () => {
     const build = ADMIN_ACTIONS.report_close.buildArgs;
     expect(ADMIN_ACTIONS.report_close.capabilities).toEqual(["support.write"]);
     expect(build({ report_id: REPORT_ID, close_reason: "fixed", body: "修好了" }, ctx)).toEqual({ ok: true, args: {
@@ -104,7 +104,9 @@ describe("report actions: capabilities and parameters", () => {
     for (const close_reason of ["no_response", "", undefined, 1]) {
       expect(build({ report_id: REPORT_ID, close_reason, body: "a" }, ctx), String(close_reason)).toEqual({ ok: false, error: "invalid_close_reason" });
     }
-    expect(build({ report_id: REPORT_ID, close_reason: "fixed", body: "   " }, ctx)).toEqual({ ok: false, error: "empty_message" });
+    // 只有會友重開過的回報能不留言，要看資料，所以交給 _issue_close_report 判斷（回 empty_message）
+    expect(build({ report_id: REPORT_ID, close_reason: "fixed", body: "   " }, ctx)).toMatchObject({ ok: true, args: { p_body: "   " } });
+    expect(build({ report_id: REPORT_ID, close_reason: "fixed" }, ctx)).toMatchObject({ ok: true, args: { p_body: "" } });
     expect(build({ report_id: REPORT_ID, close_reason: "fixed", body: "字".repeat(501) }, ctx)).toEqual({ ok: false, error: "body_too_long" });
   });
 

@@ -1,6 +1,6 @@
 // components/issue-report/ReportDrawer.tsx
 import React from "react";
-import { Loader2, CheckCircle, AlertCircle, X, ChevronLeft, ImagePlus, Send, Shield } from "lucide-react";
+import { Loader2, CheckCircle, AlertCircle, X, ChevronLeft, ImagePlus, Send, Shield, ThumbsUp } from "lucide-react";
 import { useForm, type FieldErrors, type Resolver } from "react-hook-form";
 import {
   ReportPipeline,
@@ -15,6 +15,7 @@ import {
 } from "../ui/native-select.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { AdminThreadPane, AdminMiniList } from "./AdminReportView.tsx";
+import { isClosedStatus, thanksInsertIndex, thankedThisClosure } from "../../lib/issue-report/report-status.ts";
 
 const REPORT_CATEGORIES = ["bug", "ui", "data", "other"] as const;
 
@@ -194,6 +195,22 @@ export const ReportDrawer: React.FC<ReportDrawerProps> = ({
       setComposerError("截圖上傳失敗，請稍後再試。");
     } else {
       setComposerError("送出失敗，請再試一次。");
+    }
+  };
+
+  // 結案後按「解決了」：只記時間，不重開回報（#734）
+  const [thanking, setThanking] = React.useState(false);
+  const sendThanks = async () => {
+    if (!openReportId || thanking) return;
+    setThanking(true);
+    setComposerError(null);
+    const res = await ThreadPipeline.thank(openReportId);
+    setThanking(false);
+    if (res.success) {
+      await loadThread(openReportId, true);
+    } else {
+      setComposerError(res.error === "not_closed" ? "這則回報已經重新打開了，直接在下面回覆就好。" : "送出失敗，請再試一次。");
+      if (res.error === "not_closed") await loadThread(openReportId, true);
     }
   };
 
@@ -474,6 +491,8 @@ export const ReportDrawer: React.FC<ReportDrawerProps> = ({
             clearImage={() => setComposerImage(null)}
             onPickImage={pickImage}
             onSend={sendMessage}
+            onThank={sendThanks}
+            thanking={thanking}
             busy={composerBusy}
             error={composerError}
             onOpenLightbox={setLightbox}
@@ -599,6 +618,24 @@ export function groupMessages(messages: any[]): any[][] {
   }
   return groups;
 }
+const MEMBER_THANKS_SELF_TEXT = "你按了「解決了，謝謝」";
+/** groupMessages 加上「會友按了解決了」要插在哪一組前面（#734）。 */
+export function thanksGroups(messages: any[], thankedAt?: string | null): Array<{ grp: any[]; thanksBefore: boolean }> {
+  const groups = groupMessages(messages);
+  const index = thanksInsertIndex(groups.map((grp) => grp[0].createdAt), thankedAt);
+  return groups.map((grp, i) => ({ grp, thanksBefore: i === index }));
+}
+/** 「會友按了解決了」在所有訊息之後。 */
+export function thanksAfterAll(messages: any[], thankedAt?: string | null): boolean {
+  const groups = groupMessages(messages);
+  return groups.length === thanksInsertIndex(groups.map((grp) => grp[0].createdAt), thankedAt);
+}
+export const ThanksPill: React.FC<{ at: string; label: string }> = ({ at, label }) => (
+  <div className="mx-auto my-1 inline-flex items-center gap-1 rounded-full bg-muted px-3 py-0.5 text-[11px] text-muted-foreground">
+    <ThumbsUp className="h-3 w-3" aria-hidden="true" />
+    {label} · {clockTime(at)}
+  </div>
+);
 const THREAD_HINT_KEY = "issue_thread_hint_seen";
 
 interface ThreadViewProps {
@@ -611,6 +648,8 @@ interface ThreadViewProps {
   clearImage: () => void;
   onPickImage: (f: File | undefined) => void;
   onSend: () => void;
+  onThank: () => void;
+  thanking: boolean;
   busy: boolean;
   error: string | null;
   onOpenLightbox: (url: string) => void;
@@ -618,14 +657,22 @@ interface ThreadViewProps {
 
 const ThreadView: React.FC<ThreadViewProps> = ({
   loading, thread, onBack, composerText, setComposerText,
-  composerImage, clearImage, onPickImage, onSend, busy, error, onOpenLightbox
+  composerImage, clearImage, onPickImage, onSend, onThank, thanking, busy, error, onOpenLightbox
 }) => {
   const scrollerRef = React.useRef<HTMLDivElement | null>(null);
   const fileRef = React.useRef<HTMLInputElement | null>(null);
   const taRef = React.useRef<HTMLTextAreaElement | null>(null);
   const report = thread?.report;
   const messages: any[] = Array.isArray(thread?.messages) ? thread.messages : [];
-  const groups = React.useMemo(() => groupMessages(messages), [messages]);
+  const groups = React.useMemo(() => thanksGroups(messages, report?.thankedAt), [messages, report?.thankedAt]);
+  const thanksAtEnd = thanksInsertIndex(groups.map(({ grp }) => grp[0].createdAt), report?.thankedAt) === groups.length;
+
+  // 已結案：輸入框換成「解決了／還有問題」；按「還有問題」才打開輸入框（#734）
+  const closed = Boolean(report && isClosedStatus(report.status));
+  const thanked = thankedThisClosure(report?.closedAt, report?.thankedAt);
+  const [wantsReply, setWantsReply] = React.useState(false);
+  React.useEffect(() => { setWantsReply(false); }, [report?.id, report?.closedAt]);
+  const showComposer = !closed || wantsReply;
 
   const [hintDismissed, setHintDismissed] = React.useState(true);
   React.useEffect(() => {
@@ -706,13 +753,14 @@ const ThreadView: React.FC<ThreadViewProps> = ({
               </div>
             )}
 
-            {groups.map((grp, gi) => {
+            {groups.map(({ grp, thanksBefore }, gi) => {
               const m0 = grp[0];
               const mine = m0.authorRole === "member";
-              const prevGrp = groups[gi - 1];
+              const prevGrp = groups[gi - 1]?.grp;
               const showDay = !prevGrp || dayKey(prevGrp[0].createdAt) !== dayKey(m0.createdAt);
               return (
                 <React.Fragment key={m0.id}>
+                  {thanksBefore && <ThanksPill at={report.thankedAt} label={MEMBER_THANKS_SELF_TEXT} />}
                   {showDay && (
                     <div className="mx-auto my-1 rounded-full bg-muted px-3 py-0.5 text-[11px] text-muted-foreground">
                       {dayLabel(m0.createdAt)}
@@ -757,12 +805,32 @@ const ThreadView: React.FC<ThreadViewProps> = ({
             {adminSaw && (
               <span className="-mt-2 self-end text-[10px] text-muted-foreground">管理員已讀</span>
             )}
+            {thanksAtEnd && <ThanksPill at={report.thankedAt} label={MEMBER_THANKS_SELF_TEXT} />}
           </>
         )}
       </div>
 
       <div className="shrink-0 border-t border-border p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         {error && <p className="mb-2 text-xs text-destructive">{error}</p>}
+        {!showComposer ? (
+          <div className="flex flex-col gap-2">
+            <p className="text-xs text-muted-foreground">
+              {thanked ? "已經告訴管理員問題解決了，謝謝你！" : "這則回報已結案。問題解決了嗎？"}
+            </p>
+            <div className="flex gap-2">
+              {!thanked && (
+                <button type="button" className="primary-btn flex-1 justify-center" onClick={onThank} disabled={thanking}>
+                  {thanking ? <Loader2 className="h-4 w-4 animate-spin" /> : <ThumbsUp className="h-4 w-4" />}
+                  解決了，謝謝
+                </button>
+              )}
+              <button type="button" className="secondary-btn flex-1 justify-center" onClick={() => setWantsReply(true)} disabled={thanking}>
+                還有問題
+              </button>
+            </div>
+          </div>
+        ) : (
+        <>
         {composerImage && (
           <div className="mb-2 flex items-center gap-2">
             <img
@@ -810,6 +878,8 @@ const ThreadView: React.FC<ThreadViewProps> = ({
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
           </button>
         </div>
+        </>
+        )}
       </div>
     </div>
   );
