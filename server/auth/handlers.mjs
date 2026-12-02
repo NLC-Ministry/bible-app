@@ -284,13 +284,6 @@ export async function handleToken(request, deps = {}) {
   const ctx = resolveDeps(deps);
   if (!ctx.config.ok) return notConfigured();
 
-  let signer;
-  try {
-    signer = deps.ticketSigner || await loadTicketSigner(ctx.config.ticketSigningKey, ctx.config.ticketAudience);
-  } catch (_) {
-    return json({ error: "ticket_not_configured" }, 503);
-  }
-
   const token = readSessionToken(request);
   if (!token) return json({ state: "signed_out" }, 401);
   let session;
@@ -301,11 +294,20 @@ export async function handleToken(request, deps = {}) {
   }
   if (!session) return json({ state: "signed_out" }, 401, { "Set-Cookie": clearCookie(SESSION_COOKIE) });
 
-  const { ticket, expiresIn, expiresAt } = await signer.sign({
-    profileId: session.profile_id,
-    sessionId: session.id,
-    now: ctx.now()
-  });
+  // 先確認登入狀態再載金鑰：金鑰設錯時，沒登入的人照樣拿到 signed_out，不是 503
+  let signer;
+  try {
+    signer = deps.ticketSigner || await loadTicketSigner(ctx.config.ticketSigningKey, ctx.config.ticketAudience);
+  } catch (_) {
+    return json({ error: "ticket_not_configured" }, 503);
+  }
+  let signed;
+  try {
+    signed = await signer.sign({ profileId: session.profile_id, sessionId: session.id, now: ctx.now() });
+  } catch (_) {
+    return json({ error: "ticket_sign_failed" }, 500);
+  }
+  const { ticket, expiresIn, expiresAt } = signed;
   return json({ ticket, token_type: "Bearer", expires_in: expiresIn, expires_at: expiresAt, profile_id: session.profile_id });
 }
 

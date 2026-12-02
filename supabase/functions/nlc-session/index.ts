@@ -771,17 +771,32 @@ Deno.serve(async (req: Request) => {
         const { status, error } = appTicketHttpError(ticket.reason);
         return jsonResponse({ error }, status);
       }
-      const [session, { data: ticketProfile, error: ticketProfileError }] = await Promise.all([
-        loadAppTicketSession(supabaseAdmin, ticket, "id, member_snapshot"),
-        supabaseAdmin.from("profiles").select(PROFILE_RESPONSE_SELECT).eq("id", ticket.profileId).maybeSingle()
-      ]);
+      // 資料庫暫時查不到：503（跟 nlc-data 一樣），前端當成暫時性錯誤，不是登出
+      let session: any;
+      let ticketProfile: any;
+      try {
+        const [sessionRow, profileResult] = await Promise.all([
+          loadAppTicketSession(supabaseAdmin, ticket, "id, member_snapshot"),
+          supabaseAdmin.from("profiles").select(PROFILE_RESPONSE_SELECT).eq("id", ticket.profileId).maybeSingle()
+        ]);
+        if (profileResult.error) throw profileResult.error;
+        session = sessionRow;
+        ticketProfile = profileResult.data;
+      } catch (err) {
+        console.error("nlc-session ticket lookup failed:", requestId, err);
+        return jsonResponse({ error: "auth_verification_unavailable" }, 503);
+      }
       mark("app_ticket_profile");
-      if (ticketProfileError) throw ticketProfileError;
       if (!session) {
         APP_TICKET.record("nlc-session", { ok: false, reason: "session_revoked" });
         return jsonResponse({ error: "invalid_app_ticket" }, 401);
       }
       if (!ticketProfile) return jsonResponse({ error: "profile_identity_not_found" }, 404);
+      // 停用帳號：不只靠觸發器撤銷 session（停用觸發器的修資料 migration 會繞過）
+      if (ticketProfile.is_active === false) {
+        APP_TICKET.record("nlc-session", { ok: false, reason: "profile_inactive" });
+        return jsonResponse({ error: "invalid_app_ticket" }, 401);
+      }
       const snapshot = session.member_snapshot || {};
       return jsonResponse({
         edge_session: true,

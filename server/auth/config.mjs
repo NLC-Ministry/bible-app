@@ -46,6 +46,7 @@ export function readAuthConfig(env = process.env) {
     serviceRoleKey: clean(env.SUPABASE_SERVICE_ROLE_KEY),
     encKey: clean(env.AUTH_TOKEN_ENC_KEY),
     ticketSigningKey: clean(env.AUTH_TICKET_SIGNING_KEY),
-    ticketAudience: clean(env.AUTH_TICKET_AUDIENCE || APP_TICKET_DEFAULT_AUDIENCE)
+    // 空白也當成沒設（和 Edge Function 的 NLC_APP_TICKET_AUDIENCE 一樣先 trim 再退回預設）
+    ticketAudience: clean(env.AUTH_TICKET_AUDIENCE) || APP_TICKET_DEFAULT_AUDIENCE
   };
 }
