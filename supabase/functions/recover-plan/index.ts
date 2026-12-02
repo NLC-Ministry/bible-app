@@ -15,8 +15,11 @@
 // 下面兩個內嵌區塊和 nlc-session 等函式逐字相同（scripts/logto-jwt-verify.test.mjs、
 // scripts/cors-allowlist.test.mjs 會比對），區塊註解裡寫的「三支」不含這支。
 // 必要 secret：RECOVER_PLAN_ALLOWED_CLIENT_IDS（會友 App 的 Logto client id，沒設定就全部拒絕）。
+// #737：source_token（目前登入的新帳號）也可以是速讀自己簽的短效票（NLC_APP_TICKET_JWKS）；
+// 舊帳號那段（target_*）照舊只收剛登入、帶本次 nonce 的 Logto token。
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import * as jose from "https://esm.sh/jose@5.9.6";
+import { appTicketHttpError, createAppTicketVerifier, isAppTicket, loadAppTicketSession } from "../_shared/app-ticket.mjs";
 
 // >>> logto-jwt-verify（nlc-data、nlc-session、admin-api 三支 index.ts 內此區塊逐字相同；scripts/logto-jwt-verify.test.mjs 會比對）
 // 以 Logto 的公開金鑰（JWKS）驗證 JWT 的簽章、發行者（iss）、到期（exp）。在這之前兩支函式都只
@@ -220,6 +223,31 @@ async function verifyAccessToken(token: string, issuer: string, allowedClients: 
   return { ok: true, sub };
 }
 
+const APP_TICKET = createAppTicketVerifier({ jose, getEnv: (name) => Deno.env.get(name) });
+
+// #737 目前登入者用短效票：票驗過、session 還有效，sub 取 session 登入時記下的 Logto sub（app_sessions.logto_sub），
+// 所以 account_recovery_* 照舊以 Logto sub 為準，SQL 不用改。合併不可逆：每次都查 session，不用快取。
+async function verifySourceTicket(token: string, supabaseAdmin: any): Promise<VerifiedAccess> {
+  const ticket = await APP_TICKET.verify(token);
+  APP_TICKET.record("recover-plan:source", ticket);
+  if (!ticket.ok) {
+    return appTicketHttpError(ticket.reason).status === 503
+      ? { ok: false, error: "auth_verification_unavailable", status: 503 }
+      : { ok: false, error: "invalid_token", status: 401 };
+  }
+  let session: any;
+  try {
+    session = await loadAppTicketSession(supabaseAdmin, ticket, "id, logto_sub");
+  } catch (_) {
+    return { ok: false, error: "auth_verification_unavailable", status: 503 };
+  }
+  if (!session || !nonEmptyString(session.logto_sub)) {
+    APP_TICKET.record("recover-plan:source", { ok: false, reason: "session_revoked" });
+    return { ok: false, error: "invalid_token", status: 401 };
+  }
+  return { ok: true, sub: session.logto_sub };
+}
+
 Deno.serve(async (req: Request) => {
   const requestId = crypto.randomUUID();
   const headers = {
@@ -269,7 +297,9 @@ Deno.serve(async (req: Request) => {
       auth: { persistSession: false, autoRefreshToken: false }
     });
 
-    const source = await verifyAccessToken(sourceToken, issuer, allowedClients, "recover-plan:source");
+    const source = isAppTicket(sourceToken)
+      ? await verifySourceTicket(sourceToken, supabaseAdmin)
+      : await verifyAccessToken(sourceToken, issuer, allowedClients, "recover-plan:source");
     if (!source.ok) return finish(source.status, { error: source.error }, action);
 
     // #715：顯示「找回」按鈕前先問。不留 challenge、不算頻率，也不回原因（不能拿來探測帳號）。

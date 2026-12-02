@@ -7,6 +7,10 @@ import {
   shouldKeepAccountMember
 } from "../_shared/account-member-guard.mjs";
 import { createOrgPruneGate, createTtlCache } from "../_shared/edge-cache.mjs";
+import { appTicketHttpError, createAppTicketVerifier, isAppTicket, loadAppTicketSession } from "../_shared/app-ticket.mjs";
+
+// #737 速讀自己簽的 10 分鐘短效票（規則見 _shared/app-ticket.mjs）。過渡期和 Logto token 並存。
+const APP_TICKET = createAppTicketVerifier({ jose, getEnv: (name) => Deno.env.get(name) });
 
 // >>> logto-jwt-verify（nlc-data、nlc-session、admin-api 三支 index.ts 內此區塊逐字相同；scripts/logto-jwt-verify.test.mjs 會比對）
 // 以 Logto 的公開金鑰（JWKS）驗證 JWT 的簽章、發行者（iss）、到期（exp）。在這之前兩支函式都只
@@ -753,14 +757,46 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: "missing_access_token" }, 400);
     }
 
+    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false }
+    });
+
+    // #737 短效票（放在 access_token 欄位）：只讀目前的 profile，加上 session 存的會員狀態
+    // （locked_fields、membership_status，由 /api/auth 每 24 小時用保管的 Logto token 重查後寫回）。
+    // 沒有 Logto token 就不能問會員中心，所以這條路不同步、不寫 profile／user_identities。
+    if (isAppTicket(accessToken)) {
+      const ticket = await APP_TICKET.verify(accessToken);
+      APP_TICKET.record("nlc-session", ticket);
+      if (!ticket.ok) {
+        const { status, error } = appTicketHttpError(ticket.reason);
+        return jsonResponse({ error }, status);
+      }
+      const [session, { data: ticketProfile, error: ticketProfileError }] = await Promise.all([
+        loadAppTicketSession(supabaseAdmin, ticket, "id, member_snapshot"),
+        supabaseAdmin.from("profiles").select(PROFILE_RESPONSE_SELECT).eq("id", ticket.profileId).maybeSingle()
+      ]);
+      mark("app_ticket_profile");
+      if (ticketProfileError) throw ticketProfileError;
+      if (!session) {
+        APP_TICKET.record("nlc-session", { ok: false, reason: "session_revoked" });
+        return jsonResponse({ error: "invalid_app_ticket" }, 401);
+      }
+      if (!ticketProfile) return jsonResponse({ error: "profile_identity_not_found" }, 404);
+      const snapshot = session.member_snapshot || {};
+      return jsonResponse({
+        edge_session: true,
+        session_source: "app_ticket",
+        profile: ticketProfile,
+        locked_fields: Array.isArray(snapshot.locked_fields) ? snapshot.locked_fields : [],
+        membership_status: snapshot.membership_status ?? null,
+        member_context_error: null
+      });
+    }
+
     const bearerHeaders = {
       Authorization: `Bearer ${accessToken}`,
       Accept: "application/json"
     };
-
-    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false }
-    });
 
     let userinfo: any = null;
     let freshUserinfo: any = null;

@@ -27,6 +27,7 @@ import {
   verifyIdToken
 } from "./oidc.mjs";
 import { createSessionStore } from "./store.mjs";
+import { loadTicketSigner } from "./ticket.mjs";
 
 // 前端呼叫 JSON 端點時一定要帶的自訂標頭（RFC 10017 §6.1.3.3.2）：跨站表單和 <img> 帶不了，
 // 跨站 fetch 帶了會觸發預檢，而我們不回 CORS 標頭，瀏覽器就擋下。
@@ -272,6 +273,40 @@ export async function handleSession(request, deps = {}) {
     }
   }
   return json(sessionBody(session, snapshot));
+}
+
+// ── POST /api/auth/token ────────────────────────────────────────────────────
+// #737：session 有效就簽一張 10 分鐘的短效票，前端拿它（只放記憶體）直接打 Edge Function。
+// 不重查會員資料（那是 /api/auth/session 的事），也不看會員狀態卡：權限由 Edge Function 照舊判斷。
+export async function handleToken(request, deps = {}) {
+  if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });
+  if (!passesCsrfCheck(request)) return json({ error: "forbidden" }, 403);
+  const ctx = resolveDeps(deps);
+  if (!ctx.config.ok) return notConfigured();
+
+  let signer;
+  try {
+    signer = deps.ticketSigner || await loadTicketSigner(ctx.config.ticketSigningKey, ctx.config.ticketAudience);
+  } catch (_) {
+    return json({ error: "ticket_not_configured" }, 503);
+  }
+
+  const token = readSessionToken(request);
+  if (!token) return json({ state: "signed_out" }, 401);
+  let session;
+  try {
+    session = await ctx.store.touch(sha256Hex(token));
+  } catch (_) {
+    return json({ error: "session_store_unavailable" }, 503);
+  }
+  if (!session) return json({ state: "signed_out" }, 401, { "Set-Cookie": clearCookie(SESSION_COOKIE) });
+
+  const { ticket, expiresIn, expiresAt } = await signer.sign({
+    profileId: session.profile_id,
+    sessionId: session.id,
+    now: ctx.now()
+  });
+  return json({ ticket, token_type: "Bearer", expires_in: expiresIn, expires_at: expiresAt, profile_id: session.profile_id });
 }
 
 // ── POST /api/auth/logout ───────────────────────────────────────────────────
