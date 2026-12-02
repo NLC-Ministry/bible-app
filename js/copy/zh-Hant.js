@@ -52,6 +52,35 @@ window.APP_COPY = {
     loginSubtitle: "跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。",
     loginSwitchAccount: "找不到以前的進度？換回上次的登入方式",
   },
+  // #738：開機狀態（GET /api/auth/session）各一張卡。註冊、無法使用沿用現有文字；
+  // 這兩種人其實已經登入，按鈕不能是「登入」。離線不叫人登入。見 js/auth/boot-copy.mjs。
+  authStates: {
+    signedOut: {
+      title: "新生命聖經速讀計畫",
+      subtitle: "跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。",
+      button: "登入",
+    },
+    needsRegistration: {
+      title: "請先到會員中心註冊",
+      subtitle: "這個帳號還沒在教會的會員中心註冊。註冊好回到這裡就能開始。會開啟教會的會員頁面。",
+      button: "去註冊",
+    },
+    needsRegistrationReturned: {
+      title: "請先到會員中心註冊",
+      subtitle: "還沒看到你在會員中心的資料。如果剛註冊好，請再確認一次。",
+      button: "重新確認",
+    },
+    inactive: {
+      title: "目前無法使用聖經速讀",
+      subtitle: "如果會員中心已有正確資料，可能是目前畫面尚未更新，可先重新整理最新版；若仍顯示此訊息，請到會員中心查看或聯繫教會同工。",
+      button: "前往會員中心",
+    },
+    offline: {
+      title: "暫時連不上",
+      subtitle: "可以先離線閱讀。恢復連線後會自動接上，不用重新登入。",
+      button: "再試一次",
+    },
+  },
   // #615：換一種方式登入而開出新的空帳號時，在沒有計畫的畫面提示改回原本的方式。
   // #663：說出現在的帳號（{account} 是遮罩後的號碼／信箱）。
   // #682：只知道帳號有手機或 Email，分不出密碼、Google、LINE，所以不斷定登入方式。
