@@ -397,6 +397,8 @@ textarea { font: inherit; color: inherit; }
 
 /* ── 帳號與權限（#550）：使用者名單 ─────────────────────────────────── */
 .adm-directory { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* 後台唯讀名單（#742）：列表沿用隊伍成員列（.adm-team-member，四欄的欄寬寫在它後面） */
+.adm-viewers { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .adm-directory__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .adm-directory__search { flex: 1 1 280px; }
 .adm-directory__count { color: var(--text-secondary); font-size: 14px; white-space: nowrap; }
@@ -707,6 +709,7 @@ summary.adm-org-tree__row:hover { background: var(--color-brand-subtle); }
 /* 修正動作（#571）：成員列的移出、加人找人、再確認一次 */
 .adm-team-member__actions { justify-self: end; }
 .adm-team-member__confirm { grid-column: 1 / -1; }
+.adm-viewers__row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.6fr) minmax(0, 1.2fr) auto; }
 .adm-team-fix { margin: 4px 0 0; }
 .adm-team-add { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid var(--border-default); }
 .adm-team-add__head { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
@@ -798,6 +801,7 @@ summary.adm-org-tree__row:hover { background: var(--color-brand-subtle); }
   .adm-team-row { grid-template-columns: minmax(0, 1fr); }
   .adm-team-row__note { grid-column: 1; grid-row: auto; justify-self: start; }
   .adm-team-member { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .adm-viewers__row { grid-template-columns: minmax(0, 1fr); }
   .adm-team-member__actions { justify-self: start; }
   .adm-team-add__hit { grid-template-columns: minmax(0, 1fr); }
   .adm-team-add__hit > .adm-button { justify-self: start; }

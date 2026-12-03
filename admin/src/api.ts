@@ -14,6 +14,8 @@ export type AdminAction =
   | "report_attachment_delete" | "report_delete" | "report_export"
   // 帳號與權限（#550）
   | "directory_list" | "directory_export" | "scope_overview" | "scope_set" | "org_export"
+  // 後台唯讀名單（#742）：名單會變，不快取
+  | "viewer_list" | "viewer_set"
   // 照搬的舊管理區塊：下載前記一筆匯出稽核（#550）
   | "legacy_export_audit"
   | "lightning_quiz_image_upload"
@@ -248,6 +250,9 @@ export function describeAdminError(err: unknown): string {
     case "recipient_not_found": return "找不到這位使用者（可能已停用），請重新整理。";
     case "invalid_reason": return "請選擇提醒的原因。";
     case "invalid_message": return "提醒內容要 1–300 字。";
+    case "account_inactive": return "這個帳號已停用，不能加入唯讀名單。";
+    case "already_admin": return "系統管理員本來就看得到全部，不用加入唯讀名單。";
+    case "invalid_enabled": return "認不得要加入還是移除，請重新整理後再試。";
     case "scope_not_applicable": return "這個角色不用設定管理範圍（系統管理員、牧者是全教會，其他角色只有本人）。";
     // 和 App 管理分頁同一句（js/modules/admin-managed-scope-options.mjs）
     case "managed_scope_unknown_region": return "有大區名稱不在組織名單中，請重新整理後再選一次。";

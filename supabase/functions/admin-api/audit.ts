@@ -122,6 +122,8 @@ export const AUDIT_ACTION_LABEL: Readonly<Record<string, string>> = {
   "team.dissolve": "解散隊伍（移出唯一的隊長）",
   "team.add_member": "把人加進隊伍",
   "team.recompute_status": "重算隊伍狀態",
+  "console_viewer.add": "加入後台唯讀名單",
+  "console_viewer.remove": "移出後台唯讀名單",
 
   // admin-api 擋下的請求（action 名稱）
   unknown: "不明的後台操作",
@@ -144,6 +146,8 @@ export const AUDIT_ACTION_LABEL: Readonly<Record<string, string>> = {
   directory_export: "匯出使用者名單",
   scope_overview: "看管理範圍",
   scope_set: "設定管理範圍",
+  viewer_list: "看後台唯讀名單",
+  viewer_set: "異動後台唯讀名單",
   org_export: "匯出組織架構",
   legacy_export_audit: "匯出（照搬的管理區塊）",
   lightning_quiz_image_upload: "上傳雲柱測驗附圖",

@@ -26,7 +26,9 @@ const NATIVE_TABS: Readonly<Record<TabArea, readonly AreaTab[]>> = {
   // 人區（#567）：個人頁沒有自己的分頁，從名單點進去
   people: [
     { id: "directory", label: "名單與查詢", href: formatRoute({ view: "people", tab: "directory", profileId: null }), capability: "accounts.read" },
-    { id: "scopes", label: "管理範圍", href: formatRoute({ view: "people", tab: "scopes", profileId: null }), capability: "accounts.read" }
+    { id: "scopes", label: "管理範圍", href: formatRoute({ view: "people", tab: "scopes", profileId: null }), capability: "accounts.read" },
+    // #742：誰可以進後台唯讀觀看（只有系統管理員有 viewers.manage）
+    { id: "viewers", label: "唯讀名單", href: formatRoute({ view: "people", tab: "viewers", profileId: null }), capability: "viewers.manage" }
   ],
   content: [],
   system: [{ id: "audit", label: "稽核紀錄", href: formatRoute({ view: "audit", actorId: null, targetId: null }), capability: "audit.read" }]

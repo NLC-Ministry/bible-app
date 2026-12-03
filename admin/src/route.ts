@@ -6,6 +6,7 @@
 //   #/people                                 「人」區：名單與查詢（#567，原本的使用者查詢＋使用者名單）
 //   #/people/user/<uuid>[?reason=…]          某個人（可以直接用網址連過來；reason 是查看理由，會記進稽核）
 //   #/people/scopes[/<uuid>]                 管理範圍（權限總覽＋編輯某個人）
+//   #/people/viewers                         後台唯讀名單（#742，只有系統管理員）
 //   #/plans[/roster|teams][?plan=<uuid>]     計畫區（#565；沒指定計畫就用上次選的、再來是伺服器挑的預設計畫）
 //   #/plans/teams/<uuid>[?plan=<uuid>]       隊伍頁（#566；隊伍自己知道屬於哪個計畫，plan 只是回清單時用）
 //   #/plans/settings                         計畫設定（照搬的「全域計畫管理」卡片）
@@ -33,7 +34,7 @@ const OLD_USER_TABS: readonly string[] = ["overview", "reading_logs", "team_even
 export const AREAS = ["home", "plans", "quiz", "stats", "people", "support", "content", "system"] as const;
 export type Area = typeof AREAS[number];
 
-export const PEOPLE_TABS = ["directory", "scopes"] as const;
+export const PEOPLE_TABS = ["directory", "scopes", "viewers"] as const;
 export type PeopleTab = typeof PEOPLE_TABS[number];
 
 export const PLAN_TABS = ["overview", "roster", "teams"] as const;
@@ -132,6 +133,7 @@ export function parseRoute(hash: string): AdminRoute {
   if (area === "people") {
     if (rest.length === 0) return DIRECTORY;
     if (rest[0] === "user" && isUuid(rest[1]) && rest.length === 2) return userRoute(rest[1], query);
+    if (rest[0] === "viewers" && rest.length === 1) return { view: "people", tab: "viewers", profileId: null };
     return scopesRoute(rest) ?? { view: "not_found" };
   }
   if (area === "accounts") {
@@ -196,6 +198,7 @@ export function formatRoute(route: AdminRoute): string {
       return "#/";
     case "people":
       if (route.tab === "directory") return "#/people";
+      if (route.tab === "viewers") return "#/people/viewers";
       return route.profileId ? `#/people/scopes/${route.profileId}` : "#/people/scopes";
     case "plans": {
       const tab = route.teamId ? `/teams/${route.teamId}` : route.tab === "overview" ? "" : `/${route.tab}`;

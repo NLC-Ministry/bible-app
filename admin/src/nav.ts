@@ -25,7 +25,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { area: "plans", label: "計畫", icon: "plan", requires: ["plans.read"], description: "總覽、名單、團隊、計畫設定、組隊狀況" },
   { area: "quiz", label: "測驗", icon: "quiz", requires: ["console.access"], anyOf: ["plans.read", "content.manage"], description: "總覽、小測驗、大測驗、雲柱測驗" },
   { area: "stats", label: "報表", icon: "chart", requires: ["stats.read"], description: "讀經使用率、報名註冊" },
-  { area: "people", label: "人", icon: "users", requires: ["console.access"], anyOf: ["accounts.read", "support.read"], description: "名單與查詢、個人頁、管理範圍" },
+  { area: "people", label: "人", icon: "users", requires: ["console.access"], anyOf: ["accounts.read", "support.read"], description: "名單與查詢、個人頁、管理範圍、唯讀名單" },
   { area: "support", label: "回報收件匣", icon: "headset", requires: ["support.read"], description: "會友的回報與對話" },
   { area: "content", label: "內容", icon: "book", requires: ["content.manage"], description: "公告、經文注釋" },
   { area: "system", label: "系統", icon: "settings", requires: ["console.access"], anyOf: ["audit.read", "settings.manage"], description: "稽核紀錄、功能開放設定" }

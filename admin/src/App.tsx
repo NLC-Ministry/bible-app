@@ -221,6 +221,7 @@ export function AdminApp({ auth, api, environment, win }: AdminAppProps) {
           {THEMES.map((value) => <option key={value} value={value}>{THEME_LABEL[value]}</option>)}
         </select>
         <span className="adm-me">{me?.name || "管理員"}{me?.role_label ? `・${me.role_label}` : ""}</span>
+        {phase.boot.read_only === true && <Badge>唯讀</Badge>}
         <button type="button" className="adm-button adm-button--ghost" onClick={() => { auth.logout("manual"); }}>
           <LogOut className="adm-icon" aria-hidden="true" />登出
         </button>

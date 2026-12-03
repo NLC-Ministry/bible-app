@@ -24,6 +24,16 @@ const ALLOWED_RAW_READS = {
   "scripts/admin-api-people.test.mjs": {
     "20261014072419_admin_api_people.sql": "只驗這支檔案自己的 REVOKE／GRANT 與 DROP 舊簽名",
   },
+  // #742 改寫了 admin_api_actor、讀經使用率、報名統計與隊伍除錯的函式；這幾支測試讀原檔只為了檔名順序或那支檔案自己的東西
+  "scripts/admin-api-reports.test.mjs": {
+    "20261011110008_admin_api_support.sql": "檔名只用來比對相依順序，不讀內容",
+  },
+  "scripts/admin-api-stats.test.mjs": {
+    "20261015021009_admin_api_stats.sql": "檔名只用來比對相依順序；授權與內容走 latestFunctionDefinition",
+  },
+  "scripts/team-debug.test.mjs": {
+    "20261014041833_admin_api_team_debug.sql": "只驗這支檔案自己的函式清單與 helper 的授權；六個 action 的內容與授權走 latestFunctionDefinition",
+  },
   // #589：檔名常數只拿來比對 latestFunctionDefinition().file，SQL 斷言都走 currentMigrationSql／latestFunctionDefinition
   "scripts/daily-quiz-generation-progress.test.mjs": {
     "20261008064652_daily_quiz_generation_progress.sql": "檔名常數只用來比對函式最新定義所在的檔案",
