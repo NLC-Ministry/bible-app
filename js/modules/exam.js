@@ -18,6 +18,7 @@ import { resolveSafeReturnPath } from "./safe-return-path.mjs";
 import { checkExamScheduleWindow, isExamWindowExpired } from "./exam-schedule-window.mjs";
 import { isManyToOneMatching } from "./quiz-question-types.mjs";
 import { applyExamMatchClick, examMatchingCardError } from "./exam-matching.mjs";
+import { isResultsReadOnly } from "./admin-results-readonly.mjs";
 
 const SECTION_ORDER = ["truefalse", "single", "multiple", "matching", "ordering", "shortanswer"];
 const SECTION_TITLE = {
@@ -348,6 +349,13 @@ export async function renderExamPanel(root) {
   const feature = await db.getFeatureSetting("speed_reading_exam", false);
   if (feature.error || feature.enabled !== true) {
     body.innerHTML = '<div class="admin-user-directory__empty">「大測驗」功能未開啟。請到「系統管理 → 功能開放設定」開啟後再回來。</div>';
+    return;
+  }
+
+  // 後台唯讀名單（#743）：每張試卷的統計（全教會），沒有題目、設定、批改，也沒有匯出
+  if (isResultsReadOnly()) {
+    await renderExamResultsReadOnly(body);
+    keepScroll();
     return;
   }
 
@@ -688,6 +696,39 @@ function examLockReason(stage, area) {
 // ── 統計報表（整體 / 大區 / 牧區 / 小組 / 逐題正確率 / 名單）──
 // App 管理分頁（#551）的「測驗」分頁：組長和系統管理員都只看統計，範圍由 exam_get_stats 依角色過濾
 // （出題、排程、批改在管理後台）。內容和 renderExamPanel 給組長看的統計相同。
+// 後台唯讀名單（#743）：選一張試卷看「作答與成績」的統計。清單來自 exam_list_result_papers（只有標題與狀態）。
+let examResultsReadOnlyPaperId = null;
+
+async function renderExamResultsReadOnly(body) {
+  const res = await db.listExamResultPapers();
+  if (!res.success) {
+    body.innerHTML = `<div class="admin-user-directory__empty">${esc(res.message || "無法載入試卷")}</div>`;
+    return;
+  }
+  const papers = (res.data && Array.isArray(res.data.papers)) ? res.data.papers : [];
+  if (!papers.length) {
+    body.innerHTML = '<div class="admin-user-directory__empty">目前沒有可檢視成績的試卷。</div>';
+    return;
+  }
+  if (!papers.some((p) => p.id === examResultsReadOnlyPaperId)) examResultsReadOnlyPaperId = papers[0].id;
+  const paper = papers.find((p) => p.id === examResultsReadOnlyPaperId);
+  body.innerHTML = `
+    <div class="exam-admin__picker">
+      <label>試卷
+        <select class="form-control" id="exam-results-picker">
+          ${papers.map((p) => `<option value="${esc(p.id)}" ${p.id === paper.id ? "selected" : ""}>${esc(p.title)}</option>`).join("")}
+        </select>
+      </label>
+    </div>
+    <p class="exam-admin__meta">${esc(paper.title || "大測驗")}　—　作答與成績</p>
+    <div id="exam-stats-readonly"></div>`;
+  body.querySelector("#exam-results-picker").addEventListener("change", (e) => {
+    examResultsReadOnlyPaperId = e.target.value || null;
+    void renderExamResultsReadOnly(body);
+  });
+  await renderExamStats(body.querySelector("#exam-stats-readonly"), paper.id, true, paper.title || null);
+}
+
 export async function renderExamStatsPanel(host) {
   if (!host) return;
   host.innerHTML = '<div class="admin-user-directory__empty">載入大測驗統計…</div>';
@@ -734,6 +775,8 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
   const tbl = (rows, cols) => `<table class="exam-stats__table"><thead><tr>${cols.map((c) => `<th>${esc(c.h)}</th>`).join("")}</tr></thead>
     <tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td>${c.f(r)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 
+  // 後台唯讀名單（#743）不能匯出：匯出鈕不畫（下面的 ?.addEventListener 找不到就不綁）
+  const canExport = !isResultsReadOnly();
   const linkedPlanId = d.paper && d.paper.linkedPlanId;
   const linkedPlanName = linkedPlanId
     ? ((state.globalPlans || []).find((gp) => gp.id === linkedPlanId)?.name || linkedPlanId)
@@ -808,9 +851,9 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
         { h: "平均總分", f: (r) => num(r.avgTotal) }])}
       <p class="exam-admin__meta">依作答者本人在對應計畫底下的讀經團隊成員身分分類。同時在 3 人與 6 人團隊的人，兩邊都計入。</p>
     </details>
-    <div class="exam-stats__toolbar">
+    ${canExport ? `<div class="exam-stats__toolbar">
       <button type="button" class="secondary-btn" id="exam-teamrank-csv">匯出團隊排行 CSV（3＋6 人隊）</button>
-    </div>
+    </div>` : ""}
     <details class="exam-stats__sec" open><summary>3 人隊排行（${rank3.length} 隊）</summary>
       ${rankTbl(rank3, 3)}
     </details>
@@ -825,11 +868,11 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
         { h: "正確率", f: (r) => rateBar(r.correctRate) }])}
     </details>
     <details class="exam-stats__sec" open><summary>作答名單（${(d.roster || []).length} 人）</summary>
-      <div class="exam-stats__toolbar">
+      ${canExport ? `<div class="exam-stats__toolbar">
         <button type="button" class="secondary-btn" id="exam-stats-csv">匯出分數 CSV</button>
         <button type="button" class="secondary-btn" id="exam-answers-csv">匯出完整作答 CSV</button>
         <button type="button" class="secondary-btn" id="exam-short-txt">匯出簡答題（文字檔）</button>
-      </div>
+      </div>` : ""}
       <div class="exam-stats__roster">${tbl(d.roster || [], [
         { h: "姓名", f: (r) => esc(r.name) },
         { h: "大區", f: (r) => esc(r.greatRegion || "") },

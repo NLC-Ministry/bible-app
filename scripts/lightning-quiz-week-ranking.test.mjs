@@ -239,7 +239,9 @@ describe("wiring", () => {
   });
 
   it("the three admin functions are admin-gated", () => {
-    expect(migration.split("IF NOT public._lightning_quiz_actor_is_admin(actor_id) THEN").length - 1).toBe(3);
+    // 公布、撤下只給系統管理員；看答對名單（#743）另外放行後台唯讀名單
+    expect(migration.split("IF NOT public._lightning_quiz_actor_is_admin(actor_id) THEN").length - 1).toBe(2);
+    expect(migration.split("IF NOT public._quiz_results_reader(actor_id) THEN").length - 1).toBe(1);
   });
 
   it("publishing is limited to 1–7 days and only after the whole week has ended", () => {

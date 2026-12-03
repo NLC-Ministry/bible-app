@@ -50,7 +50,8 @@ export const CAPABILITIES = [
   "teams.write",    // 隊伍修正動作：移出成員、加人、重算狀態（#571）
   "stats.read",     // 報表區：讀經使用率、報名註冊統計（#568；匯出與同步試算表另外要 export）
   "export",         // 匯出
-  "viewers.manage"  // 管理後台唯讀名單（#742）
+  "viewers.manage", // 管理後台唯讀名單（#742）
+  "quiz.results.read" // 照搬的雲柱、大測驗只看結果（#743，給唯讀名單）：iframe 開在結果唯讀模式，匯出、上傳仍要 content.manage
 ] as const;
 export type Capability = typeof CAPABILITIES[number];
 
@@ -60,10 +61,11 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
 });
 
 // 後台唯讀名單（#742，admin_console_viewers）：看得到全教會的資料，不能改、不能匯出、不能看稽核紀錄。
-// 不給：任何 *.write／*.manage、plans.remind、export、audit.read。照搬的舊區塊（都要 *.manage）因此也看不到。
+// 不給：任何 *.write／*.manage、plans.remind、export、audit.read。照搬的舊區塊（都要 *.manage）因此也看不到，
+// 只有雲柱、大測驗的結果頁例外（quiz.results.read，#743；小測驗不給）。
 // 名單由系統管理員在後台「人 → 唯讀名單」指定；角色由會員中心同步，所以不另設角色。
 export const VIEWER_CAPABILITIES: readonly Capability[] = Object.freeze([
-  "console.access", "plans.read", "stats.read", "accounts.read", "support.read", "support.pii"
+  "console.access", "plans.read", "stats.read", "accounts.read", "support.read", "support.pii", "quiz.results.read"
 ] as Capability[]);
 
 export function capabilitiesForRole(roleCode: unknown): Capability[] {

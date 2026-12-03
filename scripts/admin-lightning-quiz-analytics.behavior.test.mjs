@@ -611,3 +611,51 @@ describe("雲柱測驗 得獎與兌換（#614）", () => {
     expect(names[1].querySelector(".admin-lq-ranking__prior").textContent).toBe("之前得過 2 次");
   });
 });
+
+describe("雲柱測驗 後台唯讀名單（#743）：只看結果，沒有寫入與匯出", () => {
+  const vouchers = [
+    { id: "r1", userId: "u1", code: "RRR111", amount: 100, weekStart: "2026-09-21", riseDate: "2026-09-21", rank: 1, name: "甲", pastoralZone: "中永和", expiresOn: "2099-10-30", status: "available" },
+    { id: "r2", userId: "u2", code: "RRR222", amount: 100, weekStart: "2026-09-21", riseDate: "2026-09-21", rank: 2, name: "乙", pastoralZone: "文山", expiresOn: "2099-10-30", status: "redeemed", redeemedAt: "2026-10-05T06:30:00Z", redeemedVia: "self" }
+  ];
+
+  beforeEach(async () => {
+    // admin.js 讀同一個模組（beforeEach 已 resetModules，這裡拿到的是同一份）
+    const { setResultsReadOnly } = await import("../js/modules/admin-results-readonly.mjs");
+    setResultsReadOnly(true);
+  });
+
+  it("統計：每週統計、作答明細都沒有匯出鈕", async () => {
+    await renderAdminLightningQuizStats();
+    await flush();
+    const panel = document.querySelector('[data-lq-stats-panel="week"]');
+    expect(panel.textContent).toContain("1. 王小明");
+    expect(panel.querySelector("[data-lq-week-export]")).toBeNull();
+    panel.querySelector('[data-lq-week-question="q1"]').click();
+    await flush();
+    const detail = document.getElementById("admin-lightning-quiz-results-body");
+    expect(detail.textContent).toContain("牧區分析");
+    expect(detail.querySelector("[data-lq-export]")).toBeNull();
+    expect(document.body.classList.contains("admin-results-readonly")).toBe(true);
+  });
+
+  it("得獎與兌換：看得到名單與兌換券，沒有排除、公布、撤下、兌換、改期限、匯出、店家帳號", async () => {
+    db.adminGetLightningQuizWeekRanking.mockResolvedValue({ success: true, data: { ...rankingData, publication: { displayDays: 1, displayUntil: "2026-09-29", excluded: {}, revoked: false } } });
+    db.adminListLightningQuizVouchers.mockImplementation(async () => ({ success: true, data: { today: "2026-10-01", vouchers } }));
+    await renderAdminLightningQuizAwards({ weekStart: "2026-09-21" });
+    await flush();
+    const host = document.getElementById("admin-lightning-quiz-awards-body");
+    expect(host.querySelectorAll(".admin-lq-ranking__row").length).toBeGreaterThan(0);
+    expect(host.querySelectorAll(".admin-lq-vouchers__row").length).toBeGreaterThan(0);
+    for (const selector of [
+      "[data-lq-ranking-toggle]", "[data-lq-ranking-publish]", "[data-lq-ranking-revoke]", "[data-lq-ranking-days]",
+      "[data-lq-voucher-redeem]", "[data-lq-voucher-undo]",
+      "[data-lq-awards-select]", "[data-lq-awards-select-all]", "[data-lq-awards-expiry]", "[data-lq-awards-expiry-apply]",
+      "[data-lq-vouchers-export]", "[data-lq-awards-export]", "[data-lq-voucher-merchants]"
+    ]) {
+      expect(host.querySelector(selector), selector).toBeNull();
+    }
+    expect(db.adminPublishLightningQuizWeekRanking).not.toHaveBeenCalled();
+    expect(db.adminSetLightningQuizVoucherRedeemed).not.toHaveBeenCalled();
+    expect(db.adminSetLightningQuizVouchersExpiry).not.toHaveBeenCalled();
+  });
+});

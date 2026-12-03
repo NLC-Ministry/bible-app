@@ -315,9 +315,9 @@ describe("wiring", () => {
     expect(redeem).toContain("WHERE id = p_voucher_id AND user_id = actor_id\n  FOR UPDATE;");
     expect(redeem).toContain("RAISE EXCEPTION 'lightning_quiz_voucher_already_redeemed'");
     expect(redeem).toContain("RAISE EXCEPTION 'lightning_quiz_voucher_expired'");
-    for (const name of ["admin_list_lightning_quiz_vouchers", "admin_set_lightning_quiz_voucher_redeemed"]) {
-      expect(fnBody(name)).toContain("IF NOT public._lightning_quiz_actor_is_admin(actor_id) THEN");
-    }
+    expect(fnBody("admin_set_lightning_quiz_voucher_redeemed")).toContain("IF NOT public._lightning_quiz_actor_is_admin(actor_id) THEN");
+    // #743：看兌換券也放行後台唯讀名單；標記兌換仍只給系統管理員
+    expect(fnBody("admin_list_lightning_quiz_vouchers")).toContain("IF NOT public._quiz_results_reader(actor_id) THEN");
   });
 
   it("nlc-data, db.js, profile, admin and the home card are wired up", () => {
