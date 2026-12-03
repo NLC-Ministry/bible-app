@@ -39,12 +39,16 @@ export function FixConfirm({ label, children, confirmLabel, danger = false, busy
   );
 }
 
-/** 加人：用 user_search 找人（姓名或 email），選一位後交給上層確認 */
-export function AddMemberSearch({ api, memberIds, onPick, onClose }: {
+/** 加人：用 user_search 找人（姓名或 email），選一位後交給上層確認。
+ *  唯讀名單（#742）也用：label、takenLabel 換文字，blocked 回一句原因就不能選（例如系統管理員） */
+export function AddMemberSearch({ api, memberIds, onPick, onClose, label = "把人加進這隊：用姓名或 email 找人", takenLabel = "已在這隊", blocked }: {
   api: AdminApi;
   memberIds: readonly string[];
   onPick: (hit: UserSearchHit) => void;
   onClose: () => void;
+  label?: string;
+  takenLabel?: string;
+  blocked?: (hit: UserSearchHit) => string | null;
 }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<UserSearchHit[] | null>(null);
@@ -67,8 +71,8 @@ export function AddMemberSearch({ api, memberIds, onPick, onClose }: {
   return (
     <div className="adm-team-add">
       <div className="adm-team-add__head">
-        <label className="adm-label" htmlFor={id}>把人加進這隊：用姓名或 email 找人</label>
-        <button type="button" className="adm-icon-button" onClick={onClose} aria-label="關閉加人" title="關閉">
+        <label className="adm-label" htmlFor={id}>{label}</label>
+        <button type="button" className="adm-icon-button" onClick={onClose} aria-label="關閉找人" title="關閉">
           <X className="adm-icon" aria-hidden="true" />
         </button>
       </div>
@@ -86,15 +90,17 @@ export function AddMemberSearch({ api, memberIds, onPick, onClose }: {
         <ul className="adm-team-add__hits">
           {hits.map((hit) => {
             const inTeam = memberIds.includes(hit.id);
+            const blockedReason = blocked?.(hit) ?? null;
             return (
               <li key={hit.id} className="adm-team-add__hit">
                 <span className="adm-team-member__name">
                   {text(hit.name, "（未填姓名）")}
                   {hit.is_active === false && <Badge tone="warning">帳號已停用</Badge>}
-                  {inTeam && <Badge>已在這隊</Badge>}
+                  {inTeam && <Badge>{takenLabel}</Badge>}
+                  {blockedReason && <Badge>{blockedReason}</Badge>}
                 </span>
                 <span className="adm-team-member__meta">{hitUnit(hit) || "未填牧區"}{hit.email_masked ? `・${hit.email_masked}` : ""}</span>
-                <button type="button" className="adm-button" onClick={() => onPick(hit)} disabled={inTeam || hit.is_active === false}>選這位</button>
+                <button type="button" className="adm-button" onClick={() => onPick(hit)} disabled={inTeam || hit.is_active === false || blockedReason !== null}>選這位</button>
               </li>
             );
           })}

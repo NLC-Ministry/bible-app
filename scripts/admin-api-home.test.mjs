@@ -154,10 +154,11 @@ describe("admin-api home_summary (#569)", () => {
     expect(sqlCalls(calls)).toEqual([]);
   });
 
-  it("only needs console access; the SQL re-checks the admin and is service_role only", () => {
+  it("only needs console access; the SQL re-checks the actor (admin or read-only list) and is service_role only", () => {
     expect(ADMIN_ACTIONS.home_summary.capabilities).toEqual(["console.access"]);
     const sql = currentMigrationSql("20261016012410_admin_api_home.sql");
-    expect(sql).toContain("PERFORM public.admin_api_assert_admin(p_actor_id);");
+    // #742：只讀，系統管理員與後台唯讀名單都可以
+    expect(sql).toContain("PERFORM public.admin_api_assert_console_reader(p_actor_id);");
     expect(sql).toContain("REVOKE ALL ON FUNCTION public.admin_api_home_counts(uuid, uuid) FROM PUBLIC, anon, authenticated;");
     expect(sql).toContain("GRANT EXECUTE ON FUNCTION public.admin_api_home_counts(uuid, uuid) TO service_role;");
     // 明天的小測驗用日曆同一份狀態，不另寫一套

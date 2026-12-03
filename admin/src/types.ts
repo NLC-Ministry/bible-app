@@ -3,6 +3,8 @@
 export type Bootstrap = {
   me: { id: string; name: string | null; email: string | null; role_code: string; role_label: string | null } | null;
   capabilities: string[];
+  // 在後台唯讀名單上、角色本身沒有後台權限（#742）：頁首標「唯讀」
+  read_only?: boolean;
   feature_settings: { key: string; enabled: boolean; description: string | null }[];
   org: OrgTreeNode[];
 };
@@ -225,6 +227,22 @@ export type ScopeLeader = {
 };
 
 export type ScopeOverview = { leaders: ScopeLeader[] };
+
+// 後台唯讀名單（#742，viewer_list／viewer_set）
+export type ConsoleViewer = {
+  profile_id: string;
+  name: string | null;
+  email_masked: string | null;
+  great_region: string | null;
+  pastoral_zone: string | null;
+  small_group: string | null;
+  role_code: string;
+  role_label: string | null;
+  is_active: boolean | null;
+  added_at: string | null;
+  added_by_name: string | null;
+};
+export type ViewerSetResult = { changed: boolean; viewers: ConsoleViewer[] };
 
 export type ScopeSetResult = {
   profile_id: string;

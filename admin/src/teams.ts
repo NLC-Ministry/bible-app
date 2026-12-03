@@ -105,6 +105,7 @@ export type TeamRecomputeResult = { team_id: string; member_count: number; statu
 export type UserSearchHit = {
   id: string; name: string | null; email_masked: string | null;
   great_region: string | null; pastoral_zone: string | null; small_group: string | null; is_active: boolean | null;
+  role_code?: string | null; role_label?: string | null;
 };
 
 const STATUS_LABEL: Readonly<Record<string, string>> = { forming: "招募中", ready: "已滿" };

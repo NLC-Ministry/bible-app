@@ -17,7 +17,7 @@ import { isCampaignStageEnded } from "../js/data/campaign-stage-kinds.mjs";
 import { ADMIN_ACTIONS } from "../supabase/functions/admin-api/policy.ts";
 import { AUDIT_ACTION_LABEL } from "../supabase/functions/admin-api/audit.ts";
 import { handleAdminRequest } from "../supabase/functions/admin-api/handler.ts";
-import { migrationFiles, readMigration } from "./migration-sql.mjs";
+import { latestFunctionDefinition, migrationFiles, readMigration } from "./migration-sql.mjs";
 
 const ADMIN_ID = "11111111-1111-4111-8111-111111111111";
 const PLAN_ID = "22222222-2222-4222-8222-222222222222";
@@ -321,19 +321,24 @@ describe("migration", () => {
   const file = migrationFiles().find((name) => name.endsWith("_admin_api_team_debug.sql"));
   const sql = readMigration(file);
   const fns = [...sql.matchAll(/CREATE OR REPLACE FUNCTION public\.(\w+)\(/g)].map((m) => m[1]);
-  const body = (fn) => {
+  const helpers = ["_admin_api_context_functions", "_admin_api_team_rows", "_admin_api_plan_row"];
+  const actions = ["admin_api_team_list", "admin_api_team_info", "admin_api_team_detail", "admin_api_team_history", "admin_api_team_lineage", "admin_api_team_search"];
+  // 六個 action 之後被 #742 改寫（讀的放行唯讀名單），內容與授權一律看最新定義所在的檔
+  const body = (fn) => latestFunctionDefinition(fn).text;
+  const grants = (fn) => readMigration(latestFunctionDefinition(fn).file);
+  const helperBody = (fn) => {
     const start = sql.indexOf(`FUNCTION public.${fn}(`);
     return sql.slice(start, sql.indexOf("$function$;", start));
   };
 
   it("grants the six actions to service_role only; the helpers to nobody", () => {
-    const helpers = ["_admin_api_context_functions", "_admin_api_team_rows", "_admin_api_plan_row"];
-    const actions = ["admin_api_team_list", "admin_api_team_info", "admin_api_team_detail", "admin_api_team_history", "admin_api_team_lineage", "admin_api_team_search"];
     expect(fns).toEqual([...helpers, ...actions]);
     for (const fn of actions) {
-      expect(sql, fn).toMatch(new RegExp(`REVOKE ALL ON FUNCTION public\\.${fn}\\([^)]*\\) FROM PUBLIC, anon, authenticated;`));
-      expect(sql, fn).toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${fn}\\([^)]*\\) TO service_role;`));
-      expect(body(fn), fn).toContain("PERFORM public.admin_api_assert_admin(p_actor_id);");
+      expect(grants(fn), fn).toMatch(new RegExp(`REVOKE ALL ON FUNCTION public\\.${fn}\\([^)]*\\) FROM PUBLIC, anon, authenticated;`));
+      expect(grants(fn), fn).toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${fn}\\([^)]*\\) TO service_role;`));
+      // #742：只讀的 action 放行系統管理員與後台唯讀名單
+      expect(body(fn), fn).toContain("PERFORM public.admin_api_assert_console_reader(p_actor_id);");
+      expect(body(fn), fn).not.toContain("admin_api_assert_admin(");
     }
     for (const fn of helpers) {
       expect(sql, fn).toMatch(new RegExp(`REVOKE ALL ON FUNCTION public\\.${fn}\\([^)]*\\) FROM PUBLIC, anon, authenticated, service_role;`));
@@ -344,7 +349,8 @@ describe("migration", () => {
   it("audits opening the list and a team; never returns jwt_claims; only reads", () => {
     expect(body("admin_api_team_list")).toContain("audit.record('admin-api', 'view_plan_teams'");
     expect(body("admin_api_team_detail")).toContain("audit.record('admin-api', 'view_team'");
-    const code = sql.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n");
+    const code = [...actions.map(body), ...helpers.map(helperBody)].join("\n")
+      .split("\n").filter((line) => !line.trim().startsWith("--")).join("\n");
     expect(code).not.toContain("jwt_claims");
     expect(code).not.toMatch(/\b(INSERT INTO|UPDATE|DELETE FROM) public\./);
   });

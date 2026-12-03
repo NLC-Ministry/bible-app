@@ -100,7 +100,8 @@ describe("get_pastoral_overview migration", () => {
     expect(quizSql).toContain("REVOKE ALL ON FUNCTION public.admin_api_plan_quiz(uuid, uuid, text) FROM PUBLIC, anon, authenticated;");
     expect(quizSql).toContain("GRANT EXECUTE ON FUNCTION public.admin_api_plan_quiz(uuid, uuid, text) TO service_role;");
     expect(quizSql).not.toMatch(/GRANT[^;]*admin_api_plan_quiz[^;]*authenticated/);
-    expect(latestFunctionDefinition("admin_api_plan_quiz").text).toContain("PERFORM public.admin_api_assert_admin(p_actor_id);");
+    // #742：只讀，系統管理員與後台唯讀名單都可以
+    expect(latestFunctionDefinition("admin_api_plan_quiz").text).toContain("PERFORM public.admin_api_assert_console_reader(p_actor_id);");
   });
 
   it("returns an independent count for reconciliation (meta)", () => {

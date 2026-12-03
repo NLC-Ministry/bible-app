@@ -9,7 +9,9 @@ import {
   CAPABILITIES,
   ROLE_CAPABILITIES,
   USER_SECTIONS,
+  VIEWER_CAPABILITIES,
   adminAllowOrigin,
+  capabilitiesForActor,
   capabilitiesForRole,
   hasCapabilities,
   isAllowedClient,
@@ -45,7 +47,8 @@ describe("capability table (deny by default)", () => {
       "report_attachment_delete", "report_close", "report_delete", "report_diagnostics", "report_export", "report_list", "report_post", "report_set_status", "report_thread",
       "reveal_pii", "scope_overview", "scope_set",
       "team_add_member", "team_detail", "team_history", "team_lineage", "team_list", "team_recompute_status", "team_remove_member", "team_search",
-      "user_search", "user_section", "user_summary", "user_timeline"
+      "user_search", "user_section", "user_summary", "user_timeline",
+      "viewer_list", "viewer_set"
     ]);
     for (const [name, spec] of Object.entries(ADMIN_ACTIONS)) {
       expect(spec.capabilities.length, name).toBeGreaterThan(0);
@@ -187,7 +190,7 @@ describe("handleAdminRequest", () => {
   it("adds the capability list to bootstrap", async () => {
     const { deps } = setup({ results: { admin_api_bootstrap: { data: { me: { id: ADMIN_ID } }, error: null } } });
     const res = await json(await handleAdminRequest(post({ action: "bootstrap" }), deps));
-    expect(res.body.data).toEqual({ me: { id: ADMIN_ID }, capabilities: [...CAPABILITIES] });
+    expect(res.body.data).toEqual({ me: { id: ADMIN_ID }, capabilities: [...CAPABILITIES], read_only: false });
   });
 
   it("passes the actor, reason and request id to user_summary and returns 404 for unknown users", async () => {
@@ -362,5 +365,73 @@ describe("admin-api migration", () => {
 describe("deployment config", () => {
   it("lets Logto tokens through the gateway (verify_jwt = false)", () => {
     expect(read("supabase/config.toml")).toMatch(/\[functions\.admin-api\]\nverify_jwt = false/);
+  });
+});
+
+// ── 後台唯讀名單（#742）────────────────────────────────────────────────────────
+describe("read-only list (#742)", () => {
+  const viewer = { id: USER_ID, name: "唯讀", role_code: "member", is_active: true, console_viewer: true };
+  const ctx = { actorId: ADMIN_ID, actorRole: "admin", requestId: "req-12345678" };
+
+  it("gives a listed person read-only capabilities: no write, manage, remind, export or audit", () => {
+    expect([...VIEWER_CAPABILITIES]).toEqual(["console.access", "plans.read", "stats.read", "accounts.read", "support.read", "support.pii"]);
+    for (const cap of VIEWER_CAPABILITIES) expect(CAPABILITIES).toContain(cap);
+    for (const cap of VIEWER_CAPABILITIES) expect(cap).not.toMatch(/\.write$|\.manage$|^export$|^audit\.|^plans\.remind$/);
+    expect(capabilitiesForActor({ role_code: "member", console_viewer: true })).toEqual([...VIEWER_CAPABILITIES]);
+    expect(capabilitiesForActor({ role_code: "zone_leader", console_viewer: true })).toEqual([...VIEWER_CAPABILITIES]);
+    // 系統管理員照角色；不在名單上、旗標不是 true 都沒有
+    expect(capabilitiesForActor({ role_code: "admin", console_viewer: true })).toEqual([...CAPABILITIES]);
+    for (const flag of [false, undefined, null, "true", 1]) {
+      expect(capabilitiesForActor({ role_code: "member", console_viewer: flag })).toEqual([]);
+    }
+  });
+
+  it("only the admin manages the list; the args carry the actor, a boolean and the reason", () => {
+    expect(ADMIN_ACTIONS.viewer_list.capabilities).toEqual(["viewers.manage"]);
+    expect(ADMIN_ACTIONS.viewer_set.capabilities).toEqual(["viewers.manage"]);
+    expect(VIEWER_CAPABILITIES).not.toContain("viewers.manage");
+    expect(ADMIN_ACTIONS.viewer_set.rateLimit.bucket).toBe("write");
+    expect(ADMIN_ACTIONS.viewer_list.buildArgs({}, ctx)).toEqual({ ok: true, args: { p_actor_id: ADMIN_ID } });
+    expect(ADMIN_ACTIONS.viewer_set.buildArgs({ profile_id: USER_ID, enabled: true, reason: " 協助看報表 " }, ctx)).toEqual({ ok: true, args: {
+      p_actor_id: ADMIN_ID, p_actor_role: "admin", p_profile_id: USER_ID, p_enabled: true, p_reason: "協助看報表", p_request_id: "req-12345678"
+    } });
+    expect(ADMIN_ACTIONS.viewer_set.buildArgs({ profile_id: "nope", enabled: true }, ctx)).toEqual({ ok: false, error: "invalid_user_id" });
+    expect(ADMIN_ACTIONS.viewer_set.buildArgs({ profile_id: USER_ID, enabled: "yes" }, ctx)).toEqual({ ok: false, error: "invalid_enabled" });
+    expect(ADMIN_ACTIONS.viewer_set.notFoundOnNull).toBe(true);
+  });
+
+  it("lets a listed person in, marks bootstrap read-only, and lets reads through", async () => {
+    let { deps, calls } = setup({ actor: viewer, results: { admin_api_bootstrap: { data: { me: { id: USER_ID } }, error: null } } });
+    const boot = await json(await handleAdminRequest(post({ action: "bootstrap" }), deps));
+    expect(boot.status).toBe(200);
+    expect(boot.body.data).toEqual({ me: { id: USER_ID }, capabilities: [...VIEWER_CAPABILITIES], read_only: true });
+    ({ deps, calls } = setup({ actor: viewer }));
+    expect((await handleAdminRequest(post({ action: "directory_list", params: {} }), deps)).status).toBe(200);
+    expect(calls.map(call => call.fn)).toContain("admin_api_directory_list");
+  });
+
+  it("refuses every write, export, audit and list-management action before any SQL", async () => {
+    const blocked = Object.entries(ADMIN_ACTIONS)
+      .filter(([, spec]) => !spec.capabilities.every(cap => VIEWER_CAPABILITIES.includes(cap)))
+      .map(([name]) => name);
+    for (const name of ["report_post", "report_close", "report_set_status", "report_delete", "report_attachment_delete", "scope_set",
+      "care_remind", "team_add_member", "team_remove_member", "team_recompute_status", "directory_export", "org_export", "report_export",
+      "plan_roster_export", "registration_export", "registration_sheet_sync", "legacy_export_audit", "lightning_quiz_image_upload",
+      "audit_list", "audit_event", "audit_export", "viewer_list", "viewer_set"]) {
+      expect(blocked, name).toContain(name);
+    }
+    for (const name of blocked) {
+      const { deps, calls } = setup({ actor: viewer });
+      const res = await json(await handleAdminRequest(post({ action: name, params: {} }), deps));
+      expect(res.status, name).toBe(403);
+      expect(denied(calls)[0].p_detail.error, name).toBe("missing_capability");
+      expect(calls.map(call => call.fn), name).toEqual(["admin_api_actor", "admin_api_record_event"]);
+    }
+  });
+
+  it("refuses a person who is no longer on the list", async () => {
+    const { deps, calls } = setup({ actor: { ...viewer, console_viewer: false } });
+    expect((await handleAdminRequest(post({ action: "bootstrap" }), deps)).status).toBe(403);
+    expect(denied(calls)[0].p_detail).toEqual({ error: "no_capabilities" });
   });
 });

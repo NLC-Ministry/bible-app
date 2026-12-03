@@ -49,7 +49,8 @@ export const CAPABILITIES = [
   "plans.remind",   // 從計畫名單送關心提醒給會友（#565）
   "teams.write",    // 隊伍修正動作：移出成員、加人、重算狀態（#571）
   "stats.read",     // 報表區：讀經使用率、報名註冊統計（#568；匯出與同步試算表另外要 export）
-  "export"          // 匯出
+  "export",         // 匯出
+  "viewers.manage"  // 管理後台唯讀名單（#742）
 ] as const;
 export type Capability = typeof CAPABILITIES[number];
 
@@ -58,9 +59,23 @@ export const ROLE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
   admin: CAPABILITIES
 });
 
+// 後台唯讀名單（#742，admin_console_viewers）：看得到全教會的資料，不能改、不能匯出、不能看稽核紀錄。
+// 不給：任何 *.write／*.manage、plans.remind、export、audit.read。照搬的舊區塊（都要 *.manage）因此也看不到。
+// 名單由系統管理員在後台「人 → 唯讀名單」指定；角色由會員中心同步，所以不另設角色。
+export const VIEWER_CAPABILITIES: readonly Capability[] = Object.freeze([
+  "console.access", "plans.read", "stats.read", "accounts.read", "support.read", "support.pii"
+] as Capability[]);
+
 export function capabilitiesForRole(roleCode: unknown): Capability[] {
   const key = typeof roleCode === "string" ? roleCode : "";
   return Object.prototype.hasOwnProperty.call(ROLE_CAPABILITIES, key) ? [...ROLE_CAPABILITIES[key]] : [];
+}
+
+/** 操作者的能力：角色有能力就照角色（系統管理員全部）；否則在唯讀名單上就給唯讀能力；都不是就沒有 */
+export function capabilitiesForActor(actor: { role_code?: unknown; console_viewer?: unknown }): Capability[] {
+  const byRole = capabilitiesForRole(actor.role_code);
+  if (byRole.length > 0) return byRole;
+  return actor.console_viewer === true ? [...VIEWER_CAPABILITIES] : [];
 }
 
 // 個人頁點開才調閱的區塊（#567 多了 plans、teams、notifications）
@@ -243,7 +258,7 @@ export const ADMIN_ACTIONS: Readonly<Record<string, ActionSpec>> = Object.freeze
     buildArgs: (_params, ctx) => ({ ok: true, args: { p_actor_id: ctx.actorId } })
   },
   // 首頁（#569）：只有數字、不記稽核；回報、計畫、注釋、小測驗、設定變更一次拿齊（home.ts）。
-  // 進得了後台就能打，SQL 再依操作者重查是不是系統管理員（各格的能力目前也只有系統管理員有）
+  // 進得了後台就能打，SQL 再依操作者重查是不是系統管理員或唯讀名單（#742）；只有數字，每一格顯示與否看能力（HomeArea）
   home_summary: {
     capabilities: ["console.access"],
     rateLimit: READ_LIMIT,
@@ -484,6 +499,29 @@ export const ADMIN_ACTIONS: Readonly<Record<string, ActionSpec>> = Object.freeze
     rateLimit: READ_LIMIT,
     rpc: "admin_api_scope_overview",
     buildArgs: () => ({ ok: true, args: {} })
+  },
+  // 後台唯讀名單（#742）：只有系統管理員看、改；看不記稽核，加入／移除在 SQL 同一個交易記
+  viewer_list: {
+    capabilities: ["viewers.manage"],
+    rateLimit: READ_LIMIT,
+    rpc: "admin_api_viewer_list",
+    buildArgs: (_params, ctx) => ({ ok: true, args: { p_actor_id: ctx.actorId } })
+  },
+  viewer_set: {
+    capabilities: ["viewers.manage"],
+    rateLimit: WRITE_LIMIT,
+    rpc: "admin_api_viewer_set",
+    notFoundOnNull: true,
+    buildArgs: (params, ctx) => {
+      if (!isUuid(params.profile_id)) return { ok: false, error: "invalid_user_id" };
+      if (typeof params.enabled !== "boolean") return { ok: false, error: "invalid_enabled" };
+      const reason = optionalReason(params.reason);
+      if (!reason.ok) return reason;
+      return { ok: true, args: {
+        ...actorArgs(ctx), p_profile_id: params.profile_id, p_enabled: params.enabled,
+        p_reason: reason.reason, p_request_id: ctx.requestId
+      } };
+    }
   },
   scope_set: {
     capabilities: ["accounts.write"],
