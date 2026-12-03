@@ -13,7 +13,7 @@ import { describeAdminError, type AdminApi } from "../api.ts";
 import { downloadBlob } from "../download.ts";
 import { formatDate, text } from "../format.ts";
 import { IFRAME_ACTIVITY_EVENT } from "../idle.ts";
-import { LEGACY_PATH, findLegacySection, startLegacyHost, unavailableHint, type LegacyArea, type LegacyHost as Host } from "../legacy.ts";
+import { LEGACY_PATH, findLegacySection, legacyResultsOnly, startLegacyHost, unavailableHint, type LegacyArea, type LegacyHost as Host } from "../legacy.ts";
 import { pickPlanId, type PlanOptions } from "../plans.ts";
 import type { ResolvedTheme } from "../theme.ts";
 import { legacyTabId } from "../tabs.ts";
@@ -59,8 +59,10 @@ export function LegacyHost({ api, win, visible, area, section, capabilities, the
   const resolvedPlan = options.data ? pickPlanId(options.data, [planId]) : planId;
   // 給 iframe 的計畫；沒有 plans.read＝null（iframe 用自己的計畫篩選）
   const framePlan = canPickPlan ? resolvedPlan : null;
-  const latest = useRef({ section, theme, plan: framePlan, getToken, getIdToken, onLoginRequired });
-  latest.current = { section, theme, plan: framePlan, getToken, getIdToken, onLoginRequired };
+  // 唯讀名單（#743）：iframe 開在結果唯讀模式（只剩雲柱、大測驗的結果頁，沒有寫入按鈕與匯出）
+  const readOnly = legacyResultsOnly(capabilities);
+  const latest = useRef({ section, theme, plan: framePlan, readOnly, getToken, getIdToken, onLoginRequired });
+  latest.current = { section, theme, plan: framePlan, readOnly, getToken, getIdToken, onLoginRequired };
   const [frame, setFrame] = useState<FrameState>({ name: "booting" });
   // iframe 回報的「目前這一區開不開得了」（小測驗、大測驗要功能開關打開；其他區看會友 App 的角色）
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -77,7 +79,7 @@ export function LegacyHost({ api, win, visible, area, section, capabilities, the
     const host = startLegacyHost({
       win,
       frameWindow: () => frameRef.current?.contentWindow ?? null,
-      initial: () => ({ section: latest.current.section, theme: latest.current.theme, plan: latest.current.plan }),
+      initial: () => ({ section: latest.current.section, theme: latest.current.theme, plan: latest.current.plan, readOnly: latest.current.readOnly }),
       getToken: () => latest.current.getToken(),
       getIdToken: () => latest.current.getIdToken(),
       auditExport: (file) => api.call("legacy_export_audit", file),

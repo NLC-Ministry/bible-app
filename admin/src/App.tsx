@@ -6,7 +6,7 @@ import { AdminApiError, type AdminApi } from "./api.ts";
 import type { AdminAuth, SignOutReason } from "./auth.ts";
 import { ENVIRONMENT_LABEL, type AdminEnvironment } from "./config.ts";
 import { startIdleWatch } from "./idle.ts";
-import { findLegacySection } from "./legacy.ts";
+import { findLegacySection, legacySectionAccess } from "./legacy.ts";
 import { canUse, visibleNavItems, type NavItem } from "./nav.ts";
 import { ROSTER_PAGE_SIZE, drillFilters } from "./plans.ts";
 import { areaOf, parseRoute, type AdminRoute } from "./route.ts";
@@ -151,9 +151,10 @@ export function AdminApp({ auth, api, environment, win }: AdminAppProps) {
 
   const capabilities = phase.name === "ready" ? phase.boot.capabilities : [];
   const navItems = useMemo(() => visibleNavItems(capabilities), [capabilities]);
-  // 照搬區塊：這一區看得到、而且有這個區塊自己的能力（系統區的功能開放設定要 settings.manage）
+  // 照搬區塊：這一區看得到、而且有這個區塊自己的能力（系統區的功能開放設定要 settings.manage）；
+  // 雲柱、大測驗另外接受唯讀名單的 quiz.results.read（#743，結果唯讀模式）
   const legacyActive = route.view === "legacy" && canUse(capabilities, route.area)
-    && capabilities.includes(findLegacySection(route.section)?.capability ?? "");
+    && legacySectionAccess(findLegacySection(route.section), capabilities) !== null;
   useEffect(() => {
     if (legacyActive && route.view === "legacy") setLegacyRoute(route);
   }, [legacyActive, route]);

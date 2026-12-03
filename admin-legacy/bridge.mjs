@@ -55,7 +55,9 @@ export function createBridge(win, port, init = {}) {
       section: typeof init.section === "string" ? init.section : "",
       theme: typeof init.theme === "string" ? init.theme : "light",
       // 外框選的計畫（#620）；null＝外框沒給，用 iframe 自己的計畫篩選
-      plan: typeof init.plan === "string" && init.plan ? init.plan : null
+      plan: typeof init.plan === "string" && init.plan ? init.plan : null,
+      // 後台唯讀名單（#743）：只看測驗結果。只有外殼明確給 true 才算
+      readOnly: init.readOnly === true
     },
     /** 送出並等回覆（{ ok, ... }）；外殼沒回就當失敗。 */
     request(type, payload = {}) {

@@ -18,12 +18,14 @@ import { countCsvRecords, dataUrlToBlob, installExportGuard } from "../admin-leg
 import { createBridge, forwardActivity, waitForBridge } from "../admin-legacy/bridge.mjs";
 import { createMemoryStorage, installMemoryStorage } from "../admin-legacy/memory-storage.mjs";
 import { LEGACY_AUTH_KEYS, createLegacyAuth } from "../admin-legacy/legacy-auth.mjs";
-import { LEGACY_SECTIONS } from "../admin/src/legacy.ts";
+import { LEGACY_SECTIONS, QUIZ_RESULTS_CAPABILITY, legacyResultsOnly, legacySectionAccess } from "../admin/src/legacy.ts";
+import { visibleAreaTabs } from "../admin/src/tabs.ts";
 import { NAV_ITEMS } from "../admin/src/nav.ts";
 import {
   ADMIN_ACTIONS,
   CAPABILITIES,
   LEGACY_EXPORT_SECTIONS,
+  VIEWER_CAPABILITIES,
   capabilitiesForRole,
   legacySectionCapability
 } from "../supabase/functions/admin-api/policy.ts";
@@ -85,6 +87,26 @@ describe("one list of legacy sections everywhere", () => {
         expect(capabilitiesForRole(role)).not.toContain(capability);
       }
     }
+  });
+
+  it("the read-only list opens only 雲柱、大測驗, in results mode; exports and uploads still need the admin's capabilities (#743)", () => {
+    const access = Object.fromEntries(LEGACY_SECTIONS.map((section) => [section.id, legacySectionAccess(section, VIEWER_CAPABILITIES)]));
+    expect(access).toEqual({
+      announcements: null, commentary: null, quizzes: null, exam: "results", "lightning-quiz": "results",
+      plans: null, teams: null, settings: null
+    });
+    expect(LEGACY_SECTIONS.filter((section) => section.resultsCapability).map((section) => section.id)).toEqual(["exam", "lightning-quiz"]);
+    expect(CAPABILITIES).toContain(QUIZ_RESULTS_CAPABILITY);
+    expect(VIEWER_CAPABILITIES).toContain(QUIZ_RESULTS_CAPABILITY);
+    expect(legacyResultsOnly(VIEWER_CAPABILITIES)).toBe(true);
+    // 系統管理員也有 quiz.results.read，但有 content.manage：照舊完整模式
+    expect(LEGACY_SECTIONS.every((section) => legacySectionAccess(section, capabilitiesForRole("admin")) === "full")).toBe(true);
+    expect(legacyResultsOnly(capabilitiesForRole("admin"))).toBe(false);
+    expect(visibleAreaTabs("quiz", VIEWER_CAPABILITIES).map((tab) => tab.id)).toEqual(["overview", "legacy:exam", "legacy:lightning-quiz"]);
+    expect(VIEWER_CAPABILITIES).not.toContain("export");
+    expect(VIEWER_CAPABILITIES).not.toContain("content.manage");
+    expect(ADMIN_ACTIONS.legacy_export_audit.capabilities).toContain("export");
+    expect(ADMIN_ACTIONS.lightning_quiz_image_upload.capabilities).toContain("content.manage");
   });
 
   it("finds every section's panel in the markup the iframe copies", () => {
@@ -304,7 +326,7 @@ describe("iframe runtime", () => {
       ports: [channel.port2]
     }));
     const bridge = await promise;
-    expect(bridge.init).toEqual({ section: "exam", theme: "dark", plan: "plan-1" });
+    expect(bridge.init).toEqual({ section: "exam", theme: "dark", plan: "plan-1", readOnly: false });
     channel.port1.close();
     channel.port2.close();
   });
@@ -315,7 +337,7 @@ describe("iframe runtime", () => {
     const port = { postMessage: (message) => sent.push(message), onmessage: null };
     const bridge = createBridge(win, port, { section: "quizzes" });
     // 外框沒給計畫（沒有 plans.read 等，#620）＝null，iframe 照舊顯示自己的計畫篩選
-    expect(bridge.init).toEqual({ section: "quizzes", theme: "light", plan: null });
+    expect(bridge.init).toEqual({ section: "quizzes", theme: "light", plan: null, readOnly: false });
     const heard = [];
     bridge.onMessage((message) => heard.push(message));
     const reply = bridge.request("token");

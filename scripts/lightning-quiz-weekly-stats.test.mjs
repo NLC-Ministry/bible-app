@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { currentMigrationSql } from "./migration-sql.mjs";
 import {
   addDays,
   buildWeekLeaderboard,
@@ -154,7 +155,7 @@ describe("weekly CSV builders", () => {
 });
 
 describe("wiring", () => {
-  const migration = readFileSync("supabase/migrations/20260927120147_lightning_quiz_weekly_stats.sql", "utf8");
+  const migration = currentMigrationSql("20260927120147_lightning_quiz_weekly_stats.sql");
   const nlcData = readFileSync("supabase/functions/nlc-data/index.ts", "utf8");
   const db = readFileSync("js/db.js", "utf8");
 
@@ -163,7 +164,8 @@ describe("wiring", () => {
       expect(migration).toContain(`REVOKE ALL ON FUNCTION public.${sig} FROM PUBLIC, anon, authenticated;`);
       expect(migration).toContain(`GRANT EXECUTE ON FUNCTION public.${sig} TO authenticated, service_role;`);
     }
-    expect(migration.split("_lightning_quiz_actor_is_admin(actor_id)").length - 1).toBe(2);
+    // #743 起也放行後台唯讀名單（_quiz_results_reader：系統管理員或唯讀名單）
+    expect(migration.split("_quiz_results_reader(actor_id)").length - 1).toBe(2);
   });
 
   it("counts only submitted answers on questions members could take", () => {

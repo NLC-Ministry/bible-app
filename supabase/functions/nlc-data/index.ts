@@ -414,6 +414,8 @@ const EXAM_RPC_FUNCTIONS = new Set([
   "exam_grade_answer",
   "exam_grade_answers_batch",
   "exam_get_stats",
+  // 後台唯讀名單（#743）選試卷看成績用的清單；SQL 端只放行系統管理員與唯讀名單
+  "exam_list_result_papers",
   "exam_export_answers",
   // 線上簡答批改頁（grade.html，migration 0146）。指派兩支要 admin；
   // 批改五支的閘門是「這個 attempt/paper 指派給我」，在 SQL 端做，不需 admin 角色。

@@ -3,12 +3,19 @@
 // 總覽／名單／團隊和照搬的計畫設定、組隊狀況（#569 從營運區搬來），測驗區混了新寫的總覽（原報表區的測驗作答）和照搬的
 // 小測驗、大測驗、雲柱測驗（#619 從內容區搬來）——兩種頁面用同一排分頁，切換時看起來是同一區。
 // 每個分頁要自己的能力，沒有的就不顯示（伺服器端 admin-api／nlc-data 仍會再擋）。
-import { isLegacyArea, legacySectionsOf, type LegacyArea } from "./legacy.ts";
+import { isLegacyArea, legacySectionAccess, legacySectionsOf, type LegacyArea } from "./legacy.ts";
 import { formatRoute, type AdminRoute, type PlanTab, type StatsTab } from "./route.ts";
 
 export type TabArea = LegacyArea | "stats" | "people";
 
-export type AreaTab = { id: string; label: string; href: string; capability: string };
+export type AreaTab = {
+  id: string;
+  label: string;
+  href: string;
+  capability: string;
+  /** 照搬的測驗區塊：只有結果唯讀的能力也顯示（#743） */
+  resultsCapability?: string;
+};
 
 const planTab = (tab: PlanTab, label: string): AreaTab => ({
   id: tab, label, href: formatRoute({ view: "plans", tab, planId: null }), capability: "plans.read"
@@ -43,13 +50,15 @@ export function areaTabs(area: TabArea): AreaTab[] {
     id: legacyTabId(section.id),
     label: section.label,
     href: formatRoute({ view: "legacy", area: section.area, section: section.id }),
-    capability: section.capability
+    capability: section.capability,
+    ...(section.resultsCapability ? { resultsCapability: section.resultsCapability } : {})
   }));
   return [...NATIVE_TABS[area], ...legacy];
 }
 
 export function visibleAreaTabs(area: TabArea, capabilities: readonly string[]): AreaTab[] {
-  return areaTabs(area).filter((tab) => capabilities.includes(tab.capability));
+  return areaTabs(area).filter((tab) => capabilities.includes(tab.capability)
+    || (tab.resultsCapability !== undefined && capabilities.includes(tab.resultsCapability)));
 }
 
 export function isTabArea(area: string): area is TabArea {

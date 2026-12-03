@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink, RefreshCw } from "lucide-react";
 import type { AdminApi } from "../api.ts";
 import { formatDate, formatDateTime, text } from "../format.ts";
-import { legacySectionsOf } from "../legacy.ts";
+import { legacySectionAccess, legacySectionsOf } from "../legacy.ts";
 import { pct, pickPlanId, type PlanOptions, type PlanQuiz } from "../plans.ts";
 import { formatRoute, type AdminRoute } from "../route.ts";
 import { shortDate } from "../stats.ts";
@@ -43,7 +43,11 @@ export function QuizArea(props: Props) {
 
 /** 三種測驗各有哪些頁（舊畫面自己的分頁，名稱在 legacy.ts）；點名稱進那一種測驗 */
 function QuizMap({ capabilities }: { capabilities: readonly string[] }) {
-  const sections = legacySectionsOf("quiz").filter((section) => capabilities.includes(section.capability));
+  // 唯讀名單（#743）只看得到雲柱、大測驗的結果頁：列出的頁也照實寫
+  const sections = legacySectionsOf("quiz")
+    .map((section) => ({ section, access: legacySectionAccess(section, capabilities) }))
+    .filter((entry) => entry.access !== null)
+    .map(({ section, access }) => ({ ...section, pages: access === "results" ? section.resultPages : section.pages }));
   if (sections.length === 0) return null;
   return (
     <section className="adm-card adm-quiz-map" aria-label="測驗區有哪些頁">

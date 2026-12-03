@@ -374,7 +374,8 @@ describe("read-only list (#742)", () => {
   const ctx = { actorId: ADMIN_ID, actorRole: "admin", requestId: "req-12345678" };
 
   it("gives a listed person read-only capabilities: no write, manage, remind, export or audit", () => {
-    expect([...VIEWER_CAPABILITIES]).toEqual(["console.access", "plans.read", "stats.read", "accounts.read", "support.read", "support.pii"]);
+    // quiz.results.read（#743）：照搬的雲柱、大測驗只看結果
+    expect([...VIEWER_CAPABILITIES]).toEqual(["console.access", "plans.read", "stats.read", "accounts.read", "support.read", "support.pii", "quiz.results.read"]);
     for (const cap of VIEWER_CAPABILITIES) expect(CAPABILITIES).toContain(cap);
     for (const cap of VIEWER_CAPABILITIES) expect(cap).not.toMatch(/\.write$|\.manage$|^export$|^audit\.|^plans\.remind$/);
     expect(capabilitiesForActor({ role_code: "member", console_viewer: true })).toEqual([...VIEWER_CAPABILITIES]);
