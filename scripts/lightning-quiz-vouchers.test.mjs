@@ -342,7 +342,7 @@ describe("wiring", () => {
   });
 
   it("#614 改期限：只給 service_role（經 nlc-data 注入 p_actor_id）、記稽核；重寫的兩支保留原本的授權", () => {
-    const overview = readFileSync("supabase/migrations/20261026142242_lightning_quiz_vouchers_overview.sql", "utf8");
+    const overview = currentMigrationSql("20261026142242_lightning_quiz_vouchers_overview.sql");
     expect(overview).toContain("REVOKE ALL ON FUNCTION public.admin_set_lightning_quiz_vouchers_expiry(uuid[], date, uuid) FROM PUBLIC, anon, authenticated;");
     expect(overview).toContain("GRANT EXECUTE ON FUNCTION public.admin_set_lightning_quiz_vouchers_expiry(uuid[], date, uuid) TO service_role;");
     for (const sig of ["admin_list_lightning_quiz_vouchers(date, uuid)", "admin_get_lightning_quiz_week_ranking(date, uuid)"]) {
