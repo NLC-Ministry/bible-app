@@ -310,16 +310,16 @@ describe("runners", () => {
 });
 
 describe("migration", () => {
-  const file = migrationFiles().find((name) => name.endsWith("_admin_api_stats.sql"));
-  const sql = readMigration(file);
-
-  it("grants both functions to service_role only and checks the admin first", () => {
+  it("grants both functions to service_role only and checks the actor first", () => {
     for (const [name, signature] of [["admin_api_reading_usage", "uuid, date, date"], ["admin_api_registration_stats", "uuid, uuid"]]) {
+      // #742 改寫過：授權看最新定義所在的檔
+      const sql = readMigration(latestFunctionDefinition(name).file);
       expect(sql).toContain(`REVOKE ALL ON FUNCTION public.${name}(${signature}) FROM PUBLIC, anon, authenticated;`);
       expect(sql).toContain(`GRANT EXECUTE ON FUNCTION public.${name}(${signature}) TO service_role;`);
       expect(sql).not.toMatch(new RegExp(`GRANT[^;]*${name}[^;]*authenticated`));
       const body = latestFunctionDefinition(name).text;
-      expect(body.indexOf("admin_api_assert_admin(p_actor_id)"), name).toBeGreaterThan(-1);
+      // 只讀：系統管理員與後台唯讀名單都可以（#742）
+      expect(body.indexOf("admin_api_assert_console_reader(p_actor_id)"), name).toBeGreaterThan(-1);
       expect(body).toMatch(/SET search_path = ''/);
     }
   });

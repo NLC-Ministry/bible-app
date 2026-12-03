@@ -7,6 +7,7 @@
 // 拒絕（client 不對、沒有能力、超過限流）都記一筆 denied 稽核；回應一律 Cache-Control: no-store。
 import {
   adminAllowOrigin,
+  capabilitiesForActor,
   capabilitiesForRole,
   getAdminAction,
   hasCapabilities,
@@ -34,7 +35,8 @@ export type AdminApiDeps = {
   randomId?: () => string;
 };
 
-type Actor = { id: string; name?: string; role_code: string; role_label?: string | null; is_active?: boolean };
+// console_viewer：在後台唯讀名單上（#742；admin_api_actor 回的，舊版 SQL 沒有這欄＝不在名單上）
+type Actor = { id: string; name?: string; role_code: string; role_label?: string | null; is_active?: boolean; console_viewer?: boolean };
 
 const CORS_ALLOW_HEADERS = "authorization, content-type, x-request-id";
 // 請求本體上限：回覆附的截圖最大 512 KB，base64 後約 700 KB
@@ -152,7 +154,7 @@ export async function handleAdminRequest(req: Request, deps: AdminApiDeps): Prom
     await recordDenied("inactive_account");
     return respond(403, { error: "forbidden" });
   }
-  const granted = capabilitiesForRole(actor.role_code);
+  const granted = capabilitiesForActor(actor);
   if (granted.length === 0) {
     await recordDenied("no_capabilities");
     return respond(403, { error: "forbidden" });
@@ -200,8 +202,9 @@ export async function handleAdminRequest(req: Request, deps: AdminApiDeps): Prom
   if (spec.notFoundOnNull && (result.data === null || result.data === undefined)) {
     return respond(404, { error: spec.notFoundError || "user_not_found" });
   }
+  // read_only：能力是因為在唯讀名單上才有的（#742），頁首標「唯讀」
   const data = spec.rpc === "admin_api_bootstrap" && result.data && typeof result.data === "object"
-    ? { ...(result.data as Record<string, unknown>), capabilities: granted }
+    ? { ...(result.data as Record<string, unknown>), capabilities: granted, read_only: capabilitiesForRole(actor.role_code).length === 0 }
     : result.data;
   return respond(200, { data });
 }

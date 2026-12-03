@@ -5690,3 +5690,106 @@ describe("app_sessions：速讀自己的登入狀態（#736）", () => {
     await expect(as("authenticated", { sub: ids.memberAuth }, tx => tx.query(`SELECT * FROM public.app_sessions`))).rejects.toThrow(/permission denied/);
   });
 });
+
+describe("後台唯讀名單（admin_console_viewers，#742）", () => {
+  const setViewer = (tx, actor, profileId, enabled, reason = null) => tx.query(
+    `SELECT public.admin_api_viewer_set($1, 'admin', $2, $3, $4, 'req-742') AS result`, [actor, profileId, enabled, reason]
+  ).then(({ rows: [row] }) => row.result);
+  const planOptions = (tx, actor) => tx.query(`SELECT public.admin_api_plan_options($1) AS result`, [actor]);
+  const asPostgres = (tx, sql, params) => tx.exec(`SET LOCAL ROLE postgres`)
+    .then(() => tx.query(sql, params))
+    .finally(() => tx.exec(`SET LOCAL ROLE service_role`));
+  /** 先把 ids.member 加進名單，再做 fn（整個在同一個交易、做完 rollback） */
+  const withViewer = fn => asService(async tx => {
+    await setViewer(tx, ids.admin, ids.member, true);
+    return fn(tx);
+  });
+
+  it("系統管理員加入、移除：名單、操作者旗標、稽核都在同一個交易；沒有變化不記稽核", async () => {
+    const out = await asService(async tx => {
+      await asPostgres(tx, `INSERT INTO public.user_identities (profile_id, provider, provider_user_id, is_primary) VALUES ($1, 'logto', 'viewer-sub-742', TRUE)`, [ids.member]);
+      const actor = async () => (await tx.query(`SELECT public.admin_api_actor('viewer-sub-742') AS a`)).rows[0].a;
+      const before = await actor();
+      const added = await setViewer(tx, ids.admin, ids.member, true, "協助看報表");
+      const again = await setViewer(tx, ids.admin, ids.member, true);
+      const during = await actor();
+      const removed = await setViewer(tx, ids.admin, ids.member, false);
+      const removedAgain = await setViewer(tx, ids.admin, ids.member, false);
+      const after = await actor();
+      const { rows: events } = await asPostgres(tx,
+        `SELECT action, actor_id, target_user_id, changes, reason FROM audit.admin_events
+         WHERE action LIKE 'console_viewer.%' ORDER BY id`);
+      return { before, added, again, during, removed, removedAgain, after, events };
+    });
+    expect(out.before.console_viewer).toBe(false);
+    expect(out.added.changed).toBe(true);
+    expect(out.added.viewers).toEqual([expect.objectContaining({
+      profile_id: ids.member, name: "測試會友 0001", role_code: "member", added_by_name: "測試管理員", pastoral_zone: "牧區 A-1"
+    })]);
+    expect(out.added.viewers[0].email_masked).not.toBe("member@example.invalid");
+    expect(out.again.changed).toBe(false);
+    expect(out.during.console_viewer).toBe(true);
+    expect(out.removed).toEqual({ changed: true, viewers: [] });
+    expect(out.removedAgain.changed).toBe(false);
+    expect(out.after.console_viewer).toBe(false);
+    expect(out.events).toEqual([
+      { action: "console_viewer.add", actor_id: ids.admin, target_user_id: ids.member, changes: { console_viewer: { before: false, after: true } }, reason: "協助看報表" },
+      { action: "console_viewer.remove", actor_id: ids.admin, target_user_id: ids.member, changes: { console_viewer: { before: true, after: false } }, reason: null }
+    ]);
+  });
+
+  it("名單上的人：讀的函式放行；會改資料的、名單本身都擋（forbidden）", async () => {
+    const options = await withViewer(tx => planOptions(tx, ids.member));
+    expect(options.rows[0].result).toBeTruthy();
+    await expect(withViewer(tx => tx.query(
+      `SELECT public.admin_api_team_recompute_status($1, 'member', $2, NULL, 'req')`, [ids.member, ids.plan]
+    ))).rejects.toThrow(/forbidden/);
+    await expect(withViewer(tx => tx.query(
+      `SELECT public.admin_api_care_remind($1, 'member', $2, $3, 'k', 'care', '加油', 'req')`, [ids.member, ids.other, ids.plan]
+    ))).rejects.toThrow(/forbidden/);
+    await expect(withViewer(tx => tx.query(`SELECT public.admin_api_viewer_list($1)`, [ids.member]))).rejects.toThrow(/forbidden/);
+    await expect(withViewer(tx => setViewer(tx, ids.member, ids.other, true))).rejects.toThrow(/forbidden/);
+  });
+
+  it("不在名單上的會友、名單上但帳號停用的人：讀的函式也擋", async () => {
+    await expect(asService(tx => planOptions(tx, ids.member))).rejects.toThrow(/forbidden/);
+    await expect(withViewer(async tx => {
+      await asPostgres(tx, `UPDATE public.profiles SET is_active = FALSE WHERE id = $1`, [ids.member]);
+      return planOptions(tx, ids.member);
+    })).rejects.toThrow(/forbidden/);
+  });
+
+  it("停用的帳號、系統管理員不能加入；找不到這個人回 NULL", async () => {
+    await expect(asService(async tx => {
+      await asPostgres(tx, `UPDATE public.profiles SET is_active = FALSE WHERE id = $1`, [ids.other]);
+      return setViewer(tx, ids.admin, ids.other, true);
+    })).rejects.toThrow(/account_inactive/);
+    await expect(asService(tx => setViewer(tx, ids.admin, ids.admin, true))).rejects.toThrow(/already_admin/);
+    expect(await asService(tx => setViewer(tx, ids.admin, "20000000-0000-4000-8000-0000000000ff", true))).toBeNull();
+  });
+
+  it("唯讀的人打開回報不標「管理員已讀」；系統管理員打開照舊標", async () => {
+    const out = await withViewer(async tx => {
+      const { rows: [report] } = await asPostgres(tx,
+        `INSERT INTO public.issue_reports (user_id, category, description) VALUES ($1, 'bug', '測試回報') RETURNING id`, [ids.other]);
+      const readAt = async () => (await asPostgres(tx, `SELECT admin_last_read_at FROM public.issue_reports WHERE id = $1`, [report.id])).rows[0].admin_last_read_at;
+      const thread = await tx.query(`SELECT public.admin_api_report_thread($1, 'member', $2, FALSE, NULL, NULL) AS t`, [ids.member, report.id]);
+      const afterViewer = await readAt();
+      await tx.query(`SELECT public.admin_api_report_thread($1, 'admin', $2, FALSE, NULL, NULL)`, [ids.admin, report.id]);
+      return { thread: thread.rows[0].t, afterViewer, afterAdmin: await readAt() };
+    });
+    expect(out.thread.report.id).toBeTruthy();
+    expect(out.afterViewer).toBeNull();
+    expect(out.afterAdmin).not.toBeNull();
+  });
+
+  it("client 不能直接呼叫；名單表連 service_role 都不能直接讀寫", async () => {
+    await expect(as("authenticated", { sub: ids.adminAuth }, tx => tx.query(
+      `SELECT public.admin_api_viewer_set($1, 'admin', $2, TRUE, NULL, NULL)`, [ids.admin, ids.member]
+    ))).rejects.toThrow(/permission denied/);
+    await expect(as("authenticated", { sub: ids.adminAuth }, tx => tx.query(`SELECT public.admin_api_viewer_list($1)`, [ids.admin])))
+      .rejects.toThrow(/permission denied/);
+    await expect(asService(tx => tx.query(`SELECT * FROM public.admin_console_viewers`))).rejects.toThrow(/permission denied/);
+    await expect(asService(tx => tx.query(`SELECT public.admin_api_assert_console_reader($1)`, [ids.admin]))).rejects.toThrow(/permission denied/);
+  });
+});
