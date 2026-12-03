@@ -4866,6 +4866,10 @@ const db = {
       p_book_chapters: Number.isFinite(opts.bookChapters) ? opts.bookChapters : null
     });
   },
+  // 後台唯讀名單（#743）看結果用的試卷清單：只有標題與狀態，不含題目
+  async listExamResultPapers() {
+    return this._callExamRpc("exam_list_result_papers");
+  },
   // 匯出完整作答（每位 × 每題攤平；migration 0132）
   async exportExamAnswers(paperId) {
     return this._callExamRpc("exam_export_answers", { p_paper_id: paperId });

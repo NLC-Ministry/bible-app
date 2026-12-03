@@ -50,7 +50,7 @@ function setup(overrides: Partial<LegacyHostOptions> = {}) {
   const options: LegacyHostOptions = {
     win: win as unknown as Window,
     frameWindow: () => frame as unknown as Window,
-    initial: () => ({ section: "exam", theme: "dark", plan: "plan-1" }),
+    initial: () => ({ section: "exam", theme: "dark", plan: "plan-1", readOnly: false }),
     getToken: () => token,
     getIdToken: () => "id-token",
     auditExport: vi.fn(async (file) => { audits.push(file); return 1; }),
@@ -92,10 +92,16 @@ describe("startLegacyHost (iframe channel)", () => {
     expect(t.framePosts).toEqual([]);
     t.hello();
     expect(t.framePosts).toEqual([{
-      message: { type: LEGACY_INIT, section: "exam", theme: "dark", plan: "plan-1" },
+      message: { type: LEGACY_INIT, section: "exam", theme: "dark", plan: "plan-1", readOnly: false },
       origin: ORIGIN,
       transfer: [t.channels[0].port2]
     }]);
+  });
+
+  it("tells the iframe to open in results read-only mode (#743)", () => {
+    const t = setup({ initial: () => ({ section: "lightning-quiz", theme: "light", plan: null, readOnly: true }) });
+    t.hello();
+    expect(t.framePosts[0].message).toEqual({ type: LEGACY_INIT, section: "lightning-quiz", theme: "light", plan: null, readOnly: true });
   });
 
   it("hands out the in-memory tokens; none when the console's login expired", () => {

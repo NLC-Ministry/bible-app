@@ -144,7 +144,8 @@ describe("wiring", () => {
   const nlcData = readFileSync("supabase/functions/nlc-data/index.ts", "utf8");
 
   it("the new RPC is admin-gated and never PUBLIC-executable", () => {
-    expect(migration).toContain("_lightning_quiz_actor_is_admin(actor_id)");
+    // #743 起作答明細也放行後台唯讀名單（_quiz_results_reader：系統管理員或唯讀名單）
+    expect(migration).toContain("IF NOT public._quiz_results_reader(actor_id) THEN");
     expect(migration).toContain("REVOKE ALL ON FUNCTION public.admin_get_lightning_quiz_results(uuid, int, uuid) FROM PUBLIC;");
   });
 

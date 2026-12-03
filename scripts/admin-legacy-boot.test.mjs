@@ -23,9 +23,13 @@ const PROFILE = {
   role_id: ADMIN_ROLE.id, role_definition: ADMIN_ROLE, is_active: true,
   managed_regions: "", managed_zones: "", managed_groups: ""
 };
+// 後台唯讀名單（#743）：會友 App 角色是一般會友，外殼給 readOnly
+const MEMBER_ROLE = { id: "10000000-0000-4000-8000-000000000001", code: "member", label: "會友", sort_order: 90, is_assignable: true, can_manage_plans: false, can_manage_permissions: false, scope_type: "self" };
+const VIEWER_PROFILE = { ...PROFILE, id: "aaaaaaaa-0000-4000-8000-000000000002", name: "唯讀會友", email: "viewer@example.com", role_id: MEMBER_ROLE.id, role_definition: MEMBER_ROLE };
+let currentProfile = PROFILE;
 const TABLES = {
-  profiles: () => [PROFILE],
-  role_definitions: () => [ADMIN_ROLE],
+  profiles: () => [currentProfile],
+  role_definitions: () => [ADMIN_ROLE, MEMBER_ROLE],
   app_feature_settings: () => [{ key: "daily_quiz", enabled: true }, { key: "speed_reading_exam", enabled: true }],
   church_announcements: () => [{ id: "an-1", title: "<img src=x onerror=alert(1)>十月提醒", body: "這週讀完創世記", is_pinned: true, created_at: new Date().toISOString(), is_active: true }],
   global_plans: () => [{ id: "bbbbbbbb-0000-4000-8000-000000000001", name: "<b>秋季</b>速讀", start_date: "2026-10-01", end_date: "2026-12-31", target_books: ["創世記", "出埃及記"], is_fixed: true, is_hidden: false, plan_kind: "standard", grace_days: 0 }]
@@ -40,7 +44,8 @@ function tableData(query) {
   return query.returning === "single" || query.returning === "maybeSingle" ? rows[0] ?? null : rows;
 }
 
-async function bootLegacy(bundle, html, section) {
+async function bootLegacy(bundle, html, section, { readOnly = false, profile = PROFILE } = {}) {
+  currentProfile = profile;
   const errors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on("error", (...args) => errors.push(args.map(String).join(" ")));
@@ -64,7 +69,7 @@ async function bootLegacy(bundle, html, section) {
     const path = String(url).replace(SUPABASE, "");
     requests.push({ path, body, auth: init.headers?.Authorization || null });
     const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
-    if (path === "/functions/v1/nlc-session") return json({ edge_session: true, profile: PROFILE, locked_fields: [] });
+    if (path === "/functions/v1/nlc-session") return json({ edge_session: true, profile, locked_fields: [] });
     if (path === "/functions/v1/nlc-data") {
       if (body.action === "batch") return json({ data: body.queries.map((q) => ({ data: tableData(q) })) });
       if (body.action === "rpc") return json({ data: null });
@@ -95,7 +100,7 @@ async function bootLegacy(bundle, html, section) {
     postMessage(data, origin) {
       if (data?.type !== "adm-legacy-hello" || origin !== ORIGIN) return;
       setTimeout(() => {
-        const event = new win.MessageEvent("message", { data: { type: "adm-legacy-init", section, theme: "dark" }, origin: ORIGIN, ports: [channel.port2] });
+        const event = new win.MessageEvent("message", { data: { type: "adm-legacy-init", section, theme: "dark", readOnly }, origin: ORIGIN, ports: [channel.port2] });
         Object.defineProperty(event, "source", { value: parent });
         win.dispatchEvent(event);
       }, 0);
@@ -194,6 +199,54 @@ describe("legacy iframe boots in a browser-like environment", () => {
       // 沒打開使用者基本資料就不載整份名單
       expect(JSON.stringify(requests)).not.toContain(USER_DIRECTORY_MARKER);
       // 已知的雜訊以外沒有錯誤
+      expect(errors.filter((line) => !line.includes("[campaign]"))).toEqual([]);
+    } finally {
+      legacy?.close();
+      rmSync(out, { recursive: true, force: true });
+    }
+  }, 90000);
+
+  it("read-only list (#743): a member-role account sees only 雲柱、大測驗 results, and nothing it can export", async () => {
+    const out = mkdtempSync(join(tmpdir(), "admin-legacy-boot-"));
+    let legacy = null;
+    try {
+      const { jsFile } = await buildLegacy({ root, outDir: out, legacyConfig: LEGACY_CONFIG, sectionIds: LEGACY_SECTION_IDS });
+      legacy = await bootLegacy(readFileSync(join(out, jsFile), "utf8"), readFileSync(join(out, "legacy.html"), "utf8"), "lightning-quiz", { readOnly: true, profile: VIEWER_PROFILE });
+      const { win, messages, requests, errors, waitFor, port } = legacy;
+      const doc = win.document;
+      expect(await waitFor((m) => m.type === "section" || m.type === "error", "the first section")).toEqual({ type: "section", section: "lightning-quiz", available: true });
+      expect(doc.body.classList.contains("admin-results-readonly")).toBe(true);
+      expect(doc.getElementById("admin-section-lightning-quiz").classList.contains("hidden")).toBe(false);
+      const visibleTabs = [...doc.querySelectorAll("[data-lq-tab]")].filter((tab) => !tab.classList.contains("hidden")).map((tab) => tab.textContent);
+      expect(visibleTabs).toEqual(["統計", "得獎與兌換"]);
+      expect(doc.querySelector(".admin-lq__header-actions").classList.contains("hidden")).toBe(true);
+      expect(doc.querySelector('[data-lq-tab-panel="stats"]').classList.contains("hidden")).toBe(false);
+      // 舊管理清單只剩雲柱、大測驗
+      expect([...doc.querySelectorAll("[data-admin-section]")].map((button) => button.dataset.adminSection)).toEqual(["exam", "lightning-quiz"]);
+
+      port.postMessage({ type: "open", section: "exam" });
+      expect(await waitFor((m) => m.type === "section" && m.section === "exam", "exam")).toMatchObject({ available: true });
+      expect(doc.getElementById("admin-section-exam").classList.contains("hidden")).toBe(false);
+      expect(doc.getElementById("admin-plan-context").classList.contains("hidden")).toBe(true);
+      for (const section of ["quizzes", "announcements", "settings", "plans"]) {
+        port.postMessage({ type: "open", section });
+        expect(await waitFor((m) => m.type === "section" && m.section === section, section)).toMatchObject({ available: false });
+      }
+
+      // 下載被攔下、不交給外殼
+      const link = doc.createElement("a");
+      link.href = win.URL.createObjectURL(new win.Blob(["x"], { type: "text/csv" }));
+      link.download = "雲柱測驗.csv";
+      link.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(messages.some((m) => m.type === "export")).toBe(false);
+
+      // 只讀結果頁要的資料：不載報名統計、公告、題目清單
+      // （讀取會合併成 batch，所以看整包請求）
+      const sent = JSON.stringify(requests);
+      expect(sent).toContain("admin_get_lightning_quiz_trend");
+      expect(sent).not.toContain("admin_list_lightning_quiz_questions");
+      expect(sent).not.toContain("get_admin_registration_statistics");
       expect(errors.filter((line) => !line.includes("[campaign]"))).toEqual([]);
     } finally {
       legacy?.close();

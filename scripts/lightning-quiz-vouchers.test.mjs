@@ -315,9 +315,9 @@ describe("wiring", () => {
     expect(redeem).toContain("WHERE id = p_voucher_id AND user_id = actor_id\n  FOR UPDATE;");
     expect(redeem).toContain("RAISE EXCEPTION 'lightning_quiz_voucher_already_redeemed'");
     expect(redeem).toContain("RAISE EXCEPTION 'lightning_quiz_voucher_expired'");
-    for (const name of ["admin_list_lightning_quiz_vouchers", "admin_set_lightning_quiz_voucher_redeemed"]) {
-      expect(fnBody(name)).toContain("IF NOT public._lightning_quiz_actor_is_admin(actor_id) THEN");
-    }
+    expect(fnBody("admin_set_lightning_quiz_voucher_redeemed")).toContain("IF NOT public._lightning_quiz_actor_is_admin(actor_id) THEN");
+    // #743：看兌換券也放行後台唯讀名單；標記兌換仍只給系統管理員
+    expect(fnBody("admin_list_lightning_quiz_vouchers")).toContain("IF NOT public._quiz_results_reader(actor_id) THEN");
   });
 
   it("nlc-data, db.js, profile, admin and the home card are wired up", () => {
@@ -342,7 +342,7 @@ describe("wiring", () => {
   });
 
   it("#614 改期限：只給 service_role（經 nlc-data 注入 p_actor_id）、記稽核；重寫的兩支保留原本的授權", () => {
-    const overview = readFileSync("supabase/migrations/20261026142242_lightning_quiz_vouchers_overview.sql", "utf8");
+    const overview = currentMigrationSql("20261026142242_lightning_quiz_vouchers_overview.sql");
     expect(overview).toContain("REVOKE ALL ON FUNCTION public.admin_set_lightning_quiz_vouchers_expiry(uuid[], date, uuid) FROM PUBLIC, anon, authenticated;");
     expect(overview).toContain("GRANT EXECUTE ON FUNCTION public.admin_set_lightning_quiz_vouchers_expiry(uuid[], date, uuid) TO service_role;");
     for (const sig of ["admin_list_lightning_quiz_vouchers(date, uuid)", "admin_get_lightning_quiz_week_ranking(date, uuid)"]) {

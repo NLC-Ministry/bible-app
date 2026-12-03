@@ -5793,3 +5793,103 @@ describe("後台唯讀名單（admin_console_viewers，#742）", () => {
     await expect(asService(tx => tx.query(`SELECT public.admin_api_assert_console_reader($1)`, [ids.admin]))).rejects.toThrow(/permission denied/);
   });
 });
+
+describe("後台唯讀名單看測驗結果（#743）", () => {
+  const setViewer = (tx, profileId, enabled) => tx.query(
+    `SELECT public.admin_api_viewer_set($1, 'admin', $2, $3, NULL, 'req-743')`, [ids.admin, profileId, enabled]
+  );
+  /** ids.member 加進唯讀名單，再做 fn（同一個交易、做完 rollback） */
+  const withViewer = fn => asService(async tx => {
+    await setViewer(tx, ids.member, true);
+    return fn(tx);
+  });
+  const value = (tx, sql, params) => tx.query(sql, params).then(({ rows: [row] }) => row.r);
+  const LQ_READS = [
+    [`SELECT public.admin_get_lightning_quiz_trend(NULL, NULL, $1) AS r`, "週趨勢"],
+    [`SELECT public.admin_get_lightning_quiz_weeks(NULL, NULL, $1) AS r`, "週清單"],
+    [`SELECT public.admin_get_lightning_quiz_week('2026-09-21', $1) AS r`, "每週統計"],
+    [`SELECT public.admin_get_lightning_quiz_week_ranking('2026-09-21', $1) AS r`, "答對名單"],
+    [`SELECT public.admin_list_lightning_quiz_vouchers(NULL, $1) AS r`, "兌換券"]
+  ];
+  const NO_QUESTION = "20000000-0000-4000-8000-0000000007f3";
+
+  it("雲柱：統計、得獎與兌換的讀取函式放行唯讀名單", async () => {
+    const out = await withViewer(async tx => {
+      const results = [];
+      for (const [sql] of LQ_READS) results.push(await value(tx, sql, [ids.member]));
+      return results;
+    });
+    out.forEach((result, index) => expect(result, LQ_READS[index][1]).toBeTruthy());
+    // 作答明細：通過權限檢查才會走到「找不到題目」
+    await expect(withViewer(tx => tx.query(`SELECT public.admin_get_lightning_quiz_results($1, $2)`, [NO_QUESTION, ids.member])))
+      .rejects.toThrow(/lightning_quiz_not_found/);
+  });
+
+  it("雲柱：不在名單上的會友、被移出名單的人都讀不到", async () => {
+    for (const [sql, label] of LQ_READS) {
+      await expect(asService(tx => tx.query(sql, [ids.member])), label).rejects.toThrow(/lightning_quiz_admin_required/);
+    }
+    await expect(withViewer(async tx => {
+      await setViewer(tx, ids.member, false);
+      return tx.query(LQ_READS[0][0], [ids.member]);
+    })).rejects.toThrow(/lightning_quiz_admin_required/);
+  });
+
+  it("雲柱：會改資料的仍只給系統管理員（出題、題目清單、公布、撤下、兌換、改期限）", async () => {
+    const writes = [
+      [`SELECT public.admin_list_lightning_quiz_questions(NULL, NULL, $1)`, []],
+      [`SELECT public.admin_upsert_lightning_quiz_question(NULL, CURRENT_DATE, '09:00', '10:00', 'single', '{}'::jsonb, '0'::jsonb, NULL, $1)`, []],
+      [`SELECT public.admin_publish_lightning_quiz_week_ranking('2026-09-21', '{}'::jsonb, 1, $1)`, []],
+      [`SELECT public.admin_revoke_lightning_quiz_week_ranking('2026-09-21', $1)`, []],
+      [`SELECT public.admin_set_lightning_quiz_voucher_redeemed($2, TRUE, $1)`, [NO_QUESTION]],
+      [`SELECT public.admin_set_lightning_quiz_vouchers_expiry(ARRAY[$2]::uuid[], CURRENT_DATE + 10, $1)`, [NO_QUESTION]]
+    ];
+    for (const [sql, extra] of writes) {
+      await expect(withViewer(tx => tx.query(sql, [ids.member, ...extra])), sql).rejects.toThrow(/lightning_quiz_admin_required/);
+    }
+  });
+
+  it("大測驗：唯讀名單看全教會統計；試卷清單只有標題與狀態、不列準備中的卷", async () => {
+    const draft = "20000000-0000-4000-8000-0000000007f4";
+    const out = await withViewer(async tx => {
+      await seedExamFixture(tx);
+      await seedExamPaper(tx, draft, { status: "draft" });
+      return {
+        papers: await value(tx, `SELECT public.exam_list_result_papers($1) AS r`, [ids.member]),
+        stats: await value(tx, `SELECT public.exam_get_stats($1, $2) AS r`, [EX.paper, ids.member])
+      };
+    });
+    const listed = out.papers.papers.map(paper => paper.id);
+    expect(listed).toEqual(expect.arrayContaining([EX.paper, EX.plainPaper, EX.emptyPaper]));
+    expect(listed).not.toContain(draft);
+    for (const paper of out.papers.papers) expect(Object.keys(paper).sort()).toEqual(["closeAt", "id", "openAt", "status", "title"]);
+    expect(out.stats.scope).toBe("all");
+    expect(out.stats.prVisible).toBe(true);
+  });
+
+  it("大測驗：不在名單上的會友讀不到；唯讀名單也不能匯出、不能看題目", async () => {
+    await expect(asService(async tx => {
+      await seedExamFixture(tx);
+      return tx.query(`SELECT public.exam_list_result_papers($1)`, [ids.member]);
+    })).rejects.toThrow(/exam_admin_required/);
+    await expect(asService(async tx => {
+      await seedExamFixture(tx);
+      return tx.query(`SELECT public.exam_get_stats($1, $2)`, [EX.paper, ids.member]);
+    })).rejects.toThrow(/exam_admin_required/);
+    await expect(withViewer(async tx => {
+      await seedExamFixture(tx);
+      return tx.query(`SELECT public.exam_export_answers($1, $2)`, [EX.paper, ids.member]);
+    })).rejects.toThrow(/exam_admin_required/);
+    await expect(withViewer(async tx => {
+      await seedExamFixture(tx);
+      return tx.query(`SELECT public.exam_get_paper_admin($1, $2)`, [EX.paper, ids.member]);
+    })).rejects.toThrow(/exam_admin_required/);
+  });
+
+  it("試卷清單只給 service_role（nlc-data）；判斷函式誰都不能直接呼叫", async () => {
+    await expect(as("authenticated", { sub: ids.adminAuth }, tx => tx.query(`SELECT public.exam_list_result_papers()`)))
+      .rejects.toThrow(/permission denied/);
+    await expect(asService(tx => tx.query(`SELECT public._quiz_results_reader($1)`, [ids.admin])))
+      .rejects.toThrow(/permission denied/);
+  });
+});

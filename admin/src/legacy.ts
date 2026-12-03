@@ -16,6 +16,9 @@
 // scripts/admin-legacy.test.mjs 檢查三邊一致。
 // #619：小測驗、大測驗、雲柱測驗從「內容」搬到新的「測驗」區。只改 area（決定網址與在哪一區），區塊 id 不改——
 // iframe 通道、admin-api 權限、稽核標籤都靠 id，三邊的清單也不含 area。
+// #743：後台唯讀名單（#742）有 quiz.results.read，可以進雲柱、大測驗的「結果」（resultsCapability）。
+// 這時 iframe 開在結果唯讀模式（admin-legacy/legacy-entry.js）：只剩結果頁、沒有寫入按鈕與匯出。
+// 匯出、上傳仍要 capability（content.manage），admin-api 會擋；寫入的 SQL 函式只認系統管理員。
 
 import type { ResolvedTheme } from "./theme.ts";
 
@@ -28,16 +31,26 @@ export type LegacySection = {
   capability: string;
   /** 這個區塊裡面還有哪些頁（舊畫面自己的分頁，外殼連不進去）；測驗區總覽列給管理者看，免得忘記有什麼（#619） */
   pages?: string;
+  /** 只有這個能力（沒有 capability）時以結果唯讀模式開（#743） */
+  resultsCapability?: string;
+  /** 結果唯讀模式看得到的頁（測驗區總覽列給唯讀的人看） */
+  resultPages?: string;
 };
+
+export const QUIZ_RESULTS_CAPABILITY = "quiz.results.read";
 
 export const LEGACY_SECTIONS: readonly LegacySection[] = [
   { id: "announcements", area: "content", label: "公告", capability: "content.manage" },
   { id: "commentary", area: "content", label: "經文注釋", capability: "content.manage" },
   { id: "quizzes", area: "quiz", label: "小測驗", capability: "content.manage", pages: "排程（每天的題目與發布）、規則設定、統計" },
-  { id: "exam", area: "quiz", label: "大測驗", capability: "content.manage", pages: "試卷清單；每張試卷：題目、設定、作答與成績" },
+  {
+    id: "exam", area: "quiz", label: "大測驗", capability: "content.manage", pages: "試卷清單；每張試卷：題目、設定、作答與成績",
+    resultsCapability: QUIZ_RESULTS_CAPABILITY, resultPages: "每張試卷的作答與成績"
+  },
   {
     id: "lightning-quiz", area: "quiz", label: "雲柱測驗", capability: "content.manage",
-    pages: "排程、題目（新增、匯入）、統計（每週統計、週趨勢、逐日明細）、得獎與兌換（公布前三名、兌換券）、規則設定"
+    pages: "排程、題目（新增、匯入）、統計（每週統計、週趨勢、逐日明細）、得獎與兌換（公布前三名、兌換券）、規則設定",
+    resultsCapability: QUIZ_RESULTS_CAPABILITY, resultPages: "統計（每週統計、週趨勢、逐日明細）、得獎與兌換"
   },
   { id: "plans", area: "plans", label: "計畫設定", capability: "operations.manage" },
   // 計畫區最後一個分頁（#569）；隊伍清單與除錯是計畫區的「團隊」（#566），這頁留著是為了隊伍與成員名單的 CSV 匯出
@@ -57,6 +70,21 @@ export function legacySectionsOf(area: LegacyArea): LegacySection[] {
 
 export function findLegacySection(id: unknown): LegacySection | null {
   return LEGACY_SECTIONS.find((section) => section.id === id) || null;
+}
+
+export type LegacyAccess = "full" | "results";
+
+/** 這個人能怎麼開這一區：full＝有區塊的能力；results＝只有結果唯讀（#743）；null＝不能開 */
+export function legacySectionAccess(section: LegacySection | null, capabilities: readonly string[]): LegacyAccess | null {
+  if (!section) return null;
+  if (capabilities.includes(section.capability)) return "full";
+  if (section.resultsCapability && capabilities.includes(section.resultsCapability)) return "results";
+  return null;
+}
+
+/** iframe 要不要開在結果唯讀模式：有任何一區只能看結果就是（同一個 iframe 給所有照搬區塊，開機時決定一次） */
+export function legacyResultsOnly(capabilities: readonly string[]): boolean {
+  return LEGACY_SECTIONS.some((section) => legacySectionAccess(section, capabilities) === "results");
 }
 
 /** iframe 回報這一區開不了的時候給的說明 */
@@ -132,8 +160,8 @@ export type LegacyHostEvents = {
 export type LegacyHostOptions = LegacyHostEvents & {
   win: Window;
   frameWindow: () => Window | null;
-  /** 握手時才讀：iframe 重新載入（舊程式 reload）時拿到的是當下的區塊、主題與計畫 */
-  initial: () => { section: string; theme: ResolvedTheme; plan: string | null };
+  /** 握手時才讀：iframe 重新載入（舊程式 reload）時拿到的是當下的區塊、主題與計畫；readOnly＝結果唯讀模式（#743） */
+  initial: () => { section: string; theme: ResolvedTheme; plan: string | null; readOnly: boolean };
   getToken: () => string | null;
   getIdToken: () => string | null;
   /** 記稽核；失敗就丟錯（不下載） */
@@ -265,7 +293,7 @@ export function startLegacyHost(options: LegacyHostOptions): LegacyHost {
       if (data && typeof data === "object") handleMessage(current, data as Record<string, unknown>);
     };
     const init = options.initial();
-    frame.postMessage({ type: LEGACY_INIT, section: init.section, theme: init.theme, plan: init.plan }, origin, [channel.port2 as Transferable]);
+    frame.postMessage({ type: LEGACY_INIT, section: init.section, theme: init.theme, plan: init.plan, readOnly: init.readOnly === true }, origin, [channel.port2 as Transferable]);
   };
   win.addEventListener("message", onWindowMessage);
 

@@ -28,6 +28,7 @@ import { forwardActivity, waitForBridge } from "./bridge.mjs";
 import { countCsvRecords, installExportGuard } from "./export-guard.mjs";
 import { LEGACY_HOSTED_CARDS, LEGACY_SECTION_IDS } from "./sections.mjs";
 import { setQuizImageUploader } from "../js/modules/quiz-image-upload.mjs";
+import { isResultsReadOnly, setResultsReadOnly } from "../js/modules/admin-results-readonly.mjs";
 
 const THEMES = ["light", "dark", "warm"];
 const statusEl = document.getElementById("adm-legacy-status");
@@ -69,6 +70,11 @@ function applyTheme(theme) {
 
 async function handleExport({ blob, filename }) {
   if (!bridge) return;
+  // 後台唯讀名單（#743）不能匯出；按鈕本來就不畫，這裡再擋一次（外殼記稽核時 admin-api 也會拒絕）
+  if (isResultsReadOnly()) {
+    toast("唯讀帳號不能匯出。");
+    return;
+  }
   if (!blob) {
     toast("沒有匯出：認不得要下載的檔案內容。");
     return;
@@ -220,6 +226,8 @@ async function boot() {
   // 雲柱測驗題目附圖（#585）：經後台外殼呼叫 admin-api 上傳，回 { ok, name } 或 { ok: false, message }
   setQuizImageUploader((image) => bridge.request("quiz_image_upload", { image }));
   applyTheme(bridge.init.theme);
+  // 要在 admin.js init() 之前設好：init 依它決定載哪些區塊
+  setResultsReadOnly(bridge.init.readOnly);
   adminModule.setHostManagementPlan(bridge.init.plan);
   bridge.onMessage((message) => {
     if (message.type === "open" && typeof message.section === "string") void openSection(message.section);

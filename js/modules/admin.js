@@ -1,6 +1,7 @@
 // js/modules/admin.js
 
 import { createAdminVoucherMerchants } from "./admin-voucher-merchants.mjs";
+import { isResultsReadOnly } from "./admin-results-readonly.mjs";
 import {
   sendBulkPlanInvitations,
   wasPlanInviteRemindedToday
@@ -151,7 +152,8 @@ function applyAdminExamVisibility(enabled) {
   // 牧者 / 牧區長 / 區長 / 小組長：只看統計（renderExamPanel 內部判斷，統計依委派範圍）。
   const roleCode = state.currentUser && typeof getUserRoleCode === "function"
     ? getUserRoleCode(state.currentUser) : null;
-  const canSee = ["admin", "pastor", "great_zone_leader", "zone_leader", "group_leader"].includes(roleCode);
+  // 後台唯讀名單（#743）不看角色：exam.js 依唯讀模式只給統計
+  const canSee = isResultsReadOnly() || ["admin", "pastor", "great_zone_leader", "zone_leader", "group_leader"].includes(roleCode);
   const show = canSee && enabled === true;
   const panel = document.getElementById("admin-section-exam");
   if (!show && activeAdminSection === "exam") setAdminSection("join-status");
@@ -2494,9 +2496,16 @@ function renderAdminLightningQuizList(host, questions) {
 // #620：排程｜題目｜統計（只看數字）｜得獎與兌換（公布前三名、兌換券）｜規則設定
 const ADMIN_LIGHTNING_QUIZ_TAB_KEY = 'adminLightningQuizTab';
 const ADMIN_LIGHTNING_QUIZ_TABS = ['schedule', 'list', 'stats', 'awards', 'rules'];
+// 唯讀名單（#743）只看結果：統計、得獎與兌換
+const ADMIN_LIGHTNING_QUIZ_RESULT_TABS = ['stats', 'awards'];
+
+function adminLightningQuizTabs() {
+  return isResultsReadOnly() ? ADMIN_LIGHTNING_QUIZ_RESULT_TABS : ADMIN_LIGHTNING_QUIZ_TABS;
+}
 
 // options.weekStart：得獎與兌換直接開到那一週（更正正解後「前往重新公布」，#616）
 function showAdminLightningQuizTab(tab, options = {}) {
+  if (!adminLightningQuizTabs().includes(tab)) return;
   document.querySelectorAll('[data-lq-tab]').forEach(button => {
     const active = button.dataset.lqTab === tab;
     button.classList.toggle('active', active);
@@ -2515,6 +2524,13 @@ function showAdminLightningQuizTab(tab, options = {}) {
 
 function bindAdminLightningQuizChrome() {
   const tabs = document.querySelector('.admin-lq__tabs');
+  const readOnly = isResultsReadOnly();
+  const allowed = adminLightningQuizTabs();
+  // 唯讀名單（#743）：排程、題目、規則設定的分頁鈕與新增／匯入題目都拿掉
+  document.querySelector('.admin-lq__header-actions')?.classList.toggle('hidden', readOnly);
+  tabs?.querySelectorAll('[data-lq-tab]').forEach(button => {
+    button.classList.toggle('hidden', !allowed.includes(button.dataset.lqTab));
+  });
   if (tabs && !tabs.dataset.lqBound) {
     tabs.dataset.lqBound = 'true';
     tabs.querySelectorAll('[data-lq-tab]').forEach(button => {
@@ -2522,8 +2538,9 @@ function bindAdminLightningQuizChrome() {
     });
     let saved = null;
     try { saved = localStorage.getItem(ADMIN_LIGHTNING_QUIZ_TAB_KEY); } catch (_) { saved = null; }
-    showAdminLightningQuizTab(ADMIN_LIGHTNING_QUIZ_TABS.includes(saved) ? saved : 'schedule');
+    showAdminLightningQuizTab(allowed.includes(saved) ? saved : allowed[0]);
   }
+  if (readOnly) return;
   const createButton = document.getElementById('admin-lightning-quiz-create');
   if (createButton) createButton.onclick = () => openAdminLightningQuizEditor();
   const importButton = document.getElementById('admin-lightning-quiz-import-open');
@@ -2609,8 +2626,10 @@ function downloadAdminLightningQuizCsv(csvContent, filename) {
   URL.revokeObjectURL(url);
 }
 
+// 唯讀名單（#743）不能匯出：按鈕不畫
 function adminLightningQuizExportButton(attr) {
-  return `<button type="button" class="secondary-btn" ${attr}><span class="nlc-icon nlc-icon--sm" data-icon="download" aria-hidden="true"></span>匯出 CSV</button>`;
+  if (isResultsReadOnly()) return '';
+  return`<button type="button" class="secondary-btn" ${attr}><span class="nlc-icon nlc-icon--sm" data-icon="download" aria-hidden="true"></span>匯出 CSV</button>`;
 }
 
 function adminLightningQuizOrgStatCells(row) {
@@ -2931,7 +2950,7 @@ function adminLightningQuizRankingDayHtml(day, dayExcluded, expanded) {
       <span class="admin-lq-ranking__name">${escapeHTML(candidate.name || '（未命名）')}${priorWins > 0 ? `<span class="admin-lq-ranking__prior">之前得過 ${escapeHTML(String(priorWins))} 次</span>` : ''}</span>
       <span class="admin-lq-ranking__zone">${escapeHTML(candidate.pastoralZone || UNASSIGNED_ZONE_LABEL)}</span>
       <span class="admin-lq-ranking__time">${escapeHTML(formatElapsedSeconds(candidate.elapsedMs))} 秒</span>
-      <button type="button" class="pill-btn" data-lq-ranking-toggle data-question="${escapeHTML(rankingDayKey(day))}" data-user="${escapeHTML(id)}">${isExcluded ? '取消排除' : '排除'}</button>
+      ${isResultsReadOnly() ? '' : `<button type="button" class="pill-btn" data-lq-ranking-toggle data-question="${escapeHTML(rankingDayKey(day))}" data-user="${escapeHTML(id)}">${isExcluded ? '取消排除' : '排除'}</button>`}
     </li>`;
   }).join('');
   return `<div class="admin-lq-ranking__day">
@@ -2971,11 +2990,22 @@ async function renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, o
   const draw = () => {
     const daysInput = host.querySelector('[data-lq-ranking-days]');
     const displayDays = daysInput ? daysInput.value : String(publication?.displayDays || 1);
+    const readOnly = isResultsReadOnly();
+    const daysHtml = days.map(day => adminLightningQuizRankingDayHtml(day, excluded[rankingDayKey(day)], expanded.has(rankingDayKey(day)))).join('');
+    // 唯讀名單（#743）：只看名單與公布狀態，沒有排除、公布、撤下
+    if (readOnly) {
+      host.innerHTML = `
+        <p class="admin-lq-ranking__status">${escapeHTML(formatAdminLightningQuizRankingStatus(publication))}</p>
+        <p class="admin-daily-quiz-note">依作答秒數由快到慢列出答對的人。名字照會員資料顯示；首頁不顯示個人名次。「之前得過 N 次」只算這週以前、沒有作廢的兌換券。</p>
+        <div class="admin-lq-ranking__days">${daysHtml}</div>
+      `;
+      return;
+    }
     host.innerHTML = `
       <p class="admin-lq-ranking__status">${escapeHTML(formatAdminLightningQuizRankingStatus(publication))}</p>
       <p class="admin-daily-quiz-note">依作答秒數由快到慢列出答對的人。按「排除」把人移出名單，下面的人會遞補。名字照會員資料顯示；首頁不顯示個人名次。「之前得過 N 次」只算這週以前、沒有作廢的兌換券。</p>
       <div class="admin-lq-ranking__days">
-        ${days.map(day => adminLightningQuizRankingDayHtml(day, excluded[rankingDayKey(day)], expanded.has(rankingDayKey(day)))).join('')}
+        ${daysHtml}
       </div>
       <div class="admin-lq-ranking__publish">
         <label>公布天數
@@ -3070,7 +3100,9 @@ function adminVoucherRowHtml(voucher, { leading = '', today = '' } = {}) {
   const status = voucher.status || 'available';
   const badge = `<span class="stat-badge stat-badge--${ADMIN_VOUCHER_STATUS_KIND[status] || 'neutral'}">${escapeHTML(VOUCHER_STATUS_LABELS[status] || status)}</span>`;
   let action = '';
-  if (status === 'redeemed') action = `<button type="button" class="pill-btn" data-lq-voucher-undo="${escapeHTML(String(voucher.id))}">撤銷兌換</button>`;
+  // 唯讀名單（#743）：不能標記兌換、撤銷兌換
+  if (isResultsReadOnly()) action = '';
+  else if (status === 'redeemed') action = `<button type="button" class="pill-btn" data-lq-voucher-undo="${escapeHTML(String(voucher.id))}">撤銷兌換</button>`;
   else if (status !== 'void') action = `<button type="button" class="pill-btn" data-lq-voucher-redeem="${escapeHTML(String(voucher.id))}">標記已兌換</button>`;
   let note = `有效期限至 ${formatWeekday(voucher.expiresOn)}${today && isVoucherExpiringSoon(voucher, today) ? '・7 天內到期' : ''}`;
   if (status === 'expired') note = `已於 ${formatWeekday(voucher.expiresOn)} 到期`;
@@ -3266,6 +3298,8 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
     if (!list.length) return '<div class="admin-user-directory__empty">這個範圍沒有符合的兌換券。</div>';
     return `<ul class="admin-lq-vouchers__list">${list.map(voucher => {
       const id = String(voucher.id);
+      // 唯讀名單（#743）不能改期限：不畫勾選框
+      if (isResultsReadOnly()) return adminVoucherRowHtml(voucher, { today });
       const leading = canChangeVoucherExpiry(voucher)
         ? `<input type="checkbox" class="admin-lq-awards__check" data-lq-awards-select="${escapeHTML(id)}" aria-label="選取這張券"${selected.has(id) ? ' checked' : ''}>`
         : '<span class="admin-lq-awards__check" aria-hidden="true"></span>';
@@ -3347,7 +3381,7 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
           </select>
           <label class="admin-lq-awards__toggle"><input type="checkbox" data-lq-awards-show-void${filters.showVoid ? ' checked' : ''}> 顯示已作廢</label>
         </div>
-        <div class="admin-lq-awards__expiry">
+        ${isResultsReadOnly() ? '' : `<div class="admin-lq-awards__expiry">
           <span data-lq-awards-selected></span>
           <button type="button" class="pill-btn" data-lq-awards-select-all>全選目前篩選結果</button>
           <button type="button" class="pill-btn" data-lq-awards-select-none>清除選取</button>
@@ -3356,7 +3390,7 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
           </label>
           <button type="button" class="primary-btn" data-lq-awards-expiry-apply disabled>更改期限</button>
         </div>
-        <p class="admin-daily-quiz-note">只有可使用與已過期的券能改期限；新日期要在今天到一年內。已過期的券延長後會恢復成可使用，會友在「我的兌換券」會直接看到新日期。</p>
+        <p class="admin-daily-quiz-note">只有可使用與已過期的券能改期限；新日期要在今天到一年內。已過期的券延長後會恢復成可使用，會友在「我的兌換券」會直接看到新日期。</p>`}
         <div data-lq-awards-detail></div>
       </section>
     `;
@@ -3514,14 +3548,14 @@ export async function renderAdminLightningQuizAwards({ weekStart = null } = {}) 
       <section class="admin-lightning-quiz-detail__section admin-lq-vouchers" aria-label="這週的英雄榜兌換券">
         <div class="admin-lightning-quiz-detail__section-head">
           <h5>這週的英雄榜兌換券</h5>
-          <button type="button" class="pill-btn" data-lq-vouchers-export>匯出 CSV</button>
+          ${isResultsReadOnly() ? '' : '<button type="button" class="pill-btn" data-lq-vouchers-export>匯出 CSV</button>'}
         </div>
         <div data-lq-week-vouchers></div>
       </section>
     </div>
     <h4 class="admin-lq-awards__overview-title">跨週總覽</h4>
     <div data-lq-awards-overview class="admin-lq-awards"></div>
-    <div data-lq-voucher-merchants></div>
+    ${isResultsReadOnly() ? '' : '<div data-lq-voucher-merchants></div>'}
   `;
   const thisWeek = weekStartOf(formatTaiwanDate());
   const clamp = week => (week && week < thisWeek ? weekStartOf(week) : thisWeek);
@@ -3556,7 +3590,7 @@ export async function renderAdminLightningQuizAwards({ weekStart = null } = {}) 
   host.querySelector('[data-lq-awards-week-prev]').addEventListener('click', () => { void setWeek(addDays(current, -7)); });
   nextButton.addEventListener('click', () => { if (current < thisWeek) void setWeek(addDays(current, 7)); });
   host.querySelector('[data-lq-awards-week-today]').addEventListener('click', () => { void setWeek(thisWeek); });
-  host.querySelector('[data-lq-vouchers-export]').addEventListener('click', () => {
+  host.querySelector('[data-lq-vouchers-export]')?.addEventListener('click', () => {
     const list = vouchersHost.lqVouchers || [];
     downloadAdminLightningQuizCsv(list.length ? buildVoucherCsv(list) : '', `雲柱測驗_英雄榜兌換券_${current}.csv`);
   });
@@ -3569,8 +3603,8 @@ export async function renderAdminLightningQuizAwards({ weekStart = null } = {}) 
     onChanged: () => { if (refreshVouchers) void refreshVouchers(); }
   });
   adminLightningQuizAwards = { setWeek, reloadOverview: () => loadOverview() };
-  // 店家帳號（#679）載入失敗只影響這一塊
-  void createAdminVoucherMerchants({
+  // 店家帳號（#679）載入失敗只影響這一塊；唯讀名單（#743）整塊不給（加入、移除店家都是寫入）
+  if (!isResultsReadOnly()) void createAdminVoucherMerchants({
     db,
     escapeHTML,
     showToast,
@@ -3815,10 +3849,16 @@ export function init() {
   void renderAdminFeatureSettings();
   // 使用者基本資料、權限管理第一次進入子頁才載（loadAdminSectionDataOnce，#395）。
   renderAdminSectionNav();
-  void renderAdminRegistrationStatistics();
-  void renderAdminAnnouncements();
-  void renderAdminLightningQuizQuestions();
-  void renderAdminLightningQuizStats();
+  if (isResultsReadOnly()) {
+    // 唯讀名單（#743）：不載報名統計、公告、題目清單（只給系統管理員），雲柱只畫分頁與統計
+    bindAdminLightningQuizChrome();
+    void renderAdminLightningQuizStats();
+  } else {
+    void renderAdminRegistrationStatistics();
+    void renderAdminAnnouncements();
+    void renderAdminLightningQuizQuestions();
+    void renderAdminLightningQuizStats();
+  }
 
   // Bind collapse toggles for every 加入計畫狀況 card (已加入計畫 and 尚未加入計畫
   // both use the same .admin-unjoined-plan-card markup) — each header toggles
@@ -3931,6 +3971,12 @@ const ADMIN_SECTIONS = [
 
 function isAdminSectionAvailable(section) {
   if (!section) return false;
+  // 後台唯讀名單（#743）：只有雲柱測驗與大測驗的結果；小測驗與其他區塊都不給
+  if (isResultsReadOnly()) {
+    if (section.id === 'lightning-quiz') return true;
+    if (section.id === 'exam') return window.speedReadingExamFeatureEnabled === true;
+    return false;
+  }
   // 系統管理面板（帳號權限 / 報名回報 / 設定）：只有系統管理員看得到。
   if (section.panel === 'system' && !isSystemAdministrator()) return false;
   if (section.flag === 'quiz') return window.dailyQuizFeatureEnabled === true;
@@ -4047,7 +4093,8 @@ function setAdminSection(id, options = {}) {
     window.appRouter.updateNavigationChrome();
   }
 
-  const isPlanSection = section.panel === 'plans';
+  // 唯讀名單（#743）的大測驗不分計畫：不顯示計畫篩選，直接載統計
+  const isPlanSection = section.panel === 'plans' && !isResultsReadOnly();
   const planContext = document.getElementById('admin-plan-context');
   if (planContext) {
     planContext.classList.toggle('hidden', !isPlanSection);
@@ -4066,6 +4113,10 @@ function setAdminSection(id, options = {}) {
     applyAdminPlanFilterVisibility(section.sub);
     // 依子分頁重新過濾「計畫篩選」下拉，並載入該子分頁資料（涵蓋原本的 loadActiveAdminPlanSubtab）
     if (options.loadData !== false) void syncManagementPlanSelectForSubtab();
+  }
+  if (isResultsReadOnly() && section.id === 'exam') {
+    activeAdminPlanSubtab = 'exam';
+    if (options.loadData !== false) void loadActiveAdminPlanSubtab();
   }
   loadAdminSectionDataOnce(section.id);
   renderAdminSectionNav();
@@ -5163,7 +5214,8 @@ async function syncManagementPlanSelectForSubtab() {
 export async function renderAdminPlanManagement() {
   try {
     const role = (state.currentUser && getUserRoleCode(state.currentUser)) || 'member';
-    if (!MANAGEMENT_ROLES.includes(role)) {
+    const readOnly = isResultsReadOnly();
+    if (!readOnly && !MANAGEMENT_ROLES.includes(role)) {
       const content = document.getElementById('admin-section-content');
       if (content) content.innerHTML = '<div class="admin-unjoined-plan-empty" style="padding: 2rem; text-align: center;">您目前沒有管理權限。</div>';
       return;
@@ -5175,6 +5227,9 @@ export async function renderAdminPlanManagement() {
     let savedSection = null;
     try { savedSection = sessionStorage.getItem('selected_admin_section'); } catch (_e) {}
     setAdminSection(savedSection || activeAdminSection, { loadData: false });
+
+    // 唯讀名單（#743）只有雲柱與大測驗，不用計畫篩選；要開的區由外殼（openAdminSectionRoute）載
+    if (readOnly) return;
 
     // 依目前子分頁把「計畫篩選」下拉過濾成只剩相關類型，並載入該子分頁的資料
     await syncManagementPlanSelectForSubtab();
