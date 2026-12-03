@@ -50,7 +50,7 @@ export const LEGACY_SECTIONS: readonly LegacySection[] = [
   {
     id: "lightning-quiz", area: "quiz", label: "雲柱測驗", capability: "content.manage",
     pages: "排程、題目（新增、匯入）、統計（每週統計、週趨勢、逐日明細）、得獎與兌換（公布前三名、兌換券）、規則設定",
-    resultsCapability: QUIZ_RESULTS_CAPABILITY, resultPages: "統計（每週統計、週趨勢、逐日明細）、得獎與兌換"
+    resultsCapability: QUIZ_RESULTS_CAPABILITY, resultPages: "題目（含草稿與正解，只能看）、統計（每週統計、週趨勢、逐日明細）、得獎與兌換"
   },
   { id: "plans", area: "plans", label: "計畫設定", capability: "operations.manage" },
   // 計畫區最後一個分頁（#569）；隊伍清單與除錯是計畫區的「團隊」（#566），這頁留著是為了隊伍與成員名單的 CSV 匯出

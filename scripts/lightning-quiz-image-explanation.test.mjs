@@ -24,7 +24,8 @@ describe("migration 20261005124326", () => {
     expect(history).toContain("q.status = 'published'");
     expect(history).toContain("_lightning_quiz_window_ended(q.rise_date, q.rise_time_end)");
     expect(fnBlock("admin_list_lightning_quiz_questions")).toContain("'explanation', q.explanation");
-    expect(fnBlock("admin_list_lightning_quiz_questions")).toContain("_lightning_quiz_actor_is_admin(actor_id)");
+    // #747 起題目清單也放行後台唯讀名單（_quiz_results_reader：系統管理員或唯讀名單）
+    expect(fnBlock("admin_list_lightning_quiz_questions")).toContain("_quiz_results_reader(actor_id)");
   });
 
   it("upsert takes p_explanation (NULL keeps the old one) and still refuses locked questions", () => {
