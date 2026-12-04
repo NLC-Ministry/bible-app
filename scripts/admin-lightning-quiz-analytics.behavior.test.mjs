@@ -6,6 +6,7 @@ import { readLegacyIndexHtml } from "./lib/legacy-markup.mjs";
 let dom;
 let renderAdminLightningQuizStats;
 let renderAdminLightningQuizAwards;
+let renderAdminLightningQuizQuestions;
 let downloads;
 
 const days = [
@@ -64,6 +65,18 @@ const rankingData = {
   publication: null
 };
 
+// #747 題目清單：一題已結束（有更正過的正解）、一題草稿
+const lqQuestions = [
+  { id: "lq-ended", riseDate: "2026-09-21", riseTimeStart: "07:00:00", riseTimeEnd: "10:00:00", questionType: "single", payload: { stem: "已結束的題目", options: ["甲", "乙"] }, answerKey: 1, explanation: "因為是乙", status: "published", locked: true },
+  { id: "lq-draft", riseDate: "2099-01-05", riseTimeStart: "07:00:00", riseTimeEnd: "10:00:00", questionType: "single", payload: { stem: "還沒排程的草稿", options: ["甲", "乙"] }, answerKey: 0, explanation: "", status: "draft", locked: false }
+];
+
+// 有人在唯讀名單上的答對名單（#747）：u1、u3 在名單上
+const rankingWithViewers = () => ({
+  ...rankingData,
+  days: rankingData.days.map(day => ({ ...day, candidates: day.candidates.map(c => ({ ...c, isViewer: c.userId === "u1" || c.userId === "u3" })) }))
+});
+
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 // 用 index.html 裡真正的雲柱測驗區塊（作答明細是它裡面的完整頁面，#317）
@@ -72,10 +85,15 @@ const sectionHtml = indexHtml.slice(
   indexHtml.indexOf('<div id="admin-section-lightning-quiz"'),
   indexHtml.indexOf('<div id="admin-section-settings"')
 );
+// 題目面板（#747 唯讀名單看題目）在雲柱區塊外面
+const sheetsHtml = indexHtml.slice(
+  indexHtml.indexOf("<!-- lightning-quiz-sheets:start -->"),
+  indexHtml.indexOf("<!-- lightning-quiz-sheets:end -->")
+);
 
 beforeEach(async () => {
   vi.resetModules();
-  dom = new JSDOM(`<!doctype html><body><section class="view-pane active">${sectionHtml}</section></body>`, { url: "https://example.test" });
+  dom = new JSDOM(`<!doctype html><body><section class="view-pane active">${sectionHtml}</section>${sheetsHtml}</body>`, { url: "https://example.test" });
   downloads = [];
   vi.stubGlobal("window", dom.window);
   vi.stubGlobal("document", dom.window.document);
@@ -94,7 +112,8 @@ beforeEach(async () => {
     adminRevokeLightningQuizWeekRanking: vi.fn(async () => ({ success: true, data: { revoked: true } })),
     adminListLightningQuizVouchers: vi.fn(async () => ({ success: true, data: { vouchers: [] } })),
     adminSetLightningQuizVoucherRedeemed: vi.fn(async () => ({ success: true, data: {} })),
-    adminSetLightningQuizVouchersExpiry: vi.fn(async (ids) => ({ success: true, data: { updated: ids.length, skipped: 0 } }))
+    adminSetLightningQuizVouchersExpiry: vi.fn(async (ids) => ({ success: true, data: { updated: ids.length, skipped: 0 } })),
+    adminListLightningQuizQuestions: vi.fn(async () => ({ success: true, data: lqQuestions }))
   });
   dom.window.showConfirmDialog = vi.fn(async () => true);
   dom.window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -102,7 +121,7 @@ beforeEach(async () => {
   vi.spyOn(URL, "createObjectURL").mockImplementation(blob => { downloads.push({ blob }); return "blob:test"; });
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   dom.window.HTMLAnchorElement.prototype.click = function () { downloads[downloads.length - 1].filename = this.getAttribute("download"); };
-  ({ renderAdminLightningQuizStats, renderAdminLightningQuizAwards } = await import("../js/modules/admin.js?admin-lightning-quiz-analytics"));
+  ({ renderAdminLightningQuizStats, renderAdminLightningQuizAwards, renderAdminLightningQuizQuestions } = await import("../js/modules/admin.js?admin-lightning-quiz-analytics"));
 });
 
 afterEach(() => {
@@ -612,6 +631,43 @@ describe("雲柱測驗 得獎與兌換（#614）", () => {
   });
 });
 
+describe("雲柱測驗 唯讀名單預設排除（#747）", () => {
+  const rowsOf = (index) => [...document.querySelectorAll("[data-lq-week-ranking] .admin-lq-ranking__day")[index].querySelectorAll(".admin-lq-ranking__row")];
+  const winners = index => rowsOf(index).map(row => `${row.querySelector(".admin-lq-ranking__rank").textContent}|${row.querySelector(".admin-lq-ranking__name").firstChild.textContent}`);
+
+  it("還沒公布：唯讀名單上的人預設排除並標示，管理員可以取消排除，公布時送出最後的名單", async () => {
+    db.adminGetLightningQuizWeekRanking.mockResolvedValue({ success: true, data: rankingWithViewers() });
+    await renderAdminLightningQuizAwards({ weekStart: "2026-09-21" });
+    await flush();
+    expect(winners(0)).toEqual(["已排除|甲", "第一名|乙", "已排除|丙", "第二名|丁", "第三名|戊"]);
+    expect(winners(1)).toEqual(["已排除|甲"]);
+    expect(rowsOf(0)[0].querySelector("[data-lq-ranking-viewer]").textContent).toBe("唯讀名單（自動排除）");
+    expect(rowsOf(0)[1].querySelector("[data-lq-ranking-viewer]")).toBeNull();
+
+    // 管理員保留最後決定權：把 9/23 的甲算回來
+    const section = document.querySelector("[data-lq-week-ranking]");
+    section.querySelector('[data-lq-ranking-toggle][data-question="q2"][data-user="u1"]').click();
+    expect(winners(1)).toEqual(["第一名|甲"]);
+    section.querySelector("[data-lq-ranking-publish]").click();
+    await flush();
+    await flush();
+    const sent = db.adminPublishLightningQuizWeekRanking.mock.calls[0][1];
+    expect(sent.q1.sort()).toEqual(["u1", "u3"]);
+    expect(sent.q2).toEqual([]);
+  });
+
+  it("重新公布：照上次存的排除名單，不再套預設", async () => {
+    db.adminGetLightningQuizWeekRanking.mockResolvedValue({ success: true, data: {
+      ...rankingWithViewers(),
+      publication: { displayDays: 1, displayUntil: "2026-09-29", excluded: { q1: ["u3"], q2: [] }, revoked: false }
+    } });
+    await renderAdminLightningQuizAwards({ weekStart: "2026-09-21" });
+    await flush();
+    expect(winners(0)).toEqual(["第一名|甲", "第二名|乙", "已排除|丙", "第三名|丁", "|戊"]);
+    expect(winners(1)).toEqual(["第一名|甲"]);
+  });
+});
+
 describe("雲柱測驗 後台唯讀名單（#743）：只看結果，沒有寫入與匯出", () => {
   const vouchers = [
     { id: "r1", userId: "u1", code: "RRR111", amount: 100, weekStart: "2026-09-21", riseDate: "2026-09-21", rank: 1, name: "甲", pastoralZone: "中永和", expiresOn: "2099-10-30", status: "available" },
@@ -657,5 +713,46 @@ describe("雲柱測驗 後台唯讀名單（#743）：只看結果，沒有寫�
     expect(db.adminPublishLightningQuizWeekRanking).not.toHaveBeenCalled();
     expect(db.adminSetLightningQuizVoucherRedeemed).not.toHaveBeenCalled();
     expect(db.adminSetLightningQuizVouchersExpiry).not.toHaveBeenCalled();
+  });
+
+  it("題目（#747）：清單看得到接下來的草稿與已結束的題目，詳情只有試作", async () => {
+    await renderAdminLightningQuizQuestions();
+    await flush();
+    const tabs = [...document.querySelectorAll("[data-lq-tab]")].filter(button => !button.classList.contains("hidden")).map(button => button.dataset.lqTab);
+    expect(tabs).toEqual(["list", "stats", "awards"]);
+    expect(document.querySelector(".admin-lq__header-actions").classList.contains("hidden")).toBe(true);
+    const list = document.getElementById("admin-lightning-quiz-list");
+    expect(list.textContent).toContain("還沒排程的草稿");
+    list.querySelector('[data-lq-list-filter="ended"]').click();
+    expect(list.textContent).toContain("已結束的題目");
+    list.querySelector('[data-admin-lightning-quiz-id="lq-ended"]').click();
+    const sheet = document.getElementById("admin-lightning-quiz-question-sheet-body");
+    expect(sheet.textContent).toContain("正解：");
+    expect(sheet.textContent).toContain("因為是乙");
+    expect([...sheet.querySelectorAll("[data-lq-detail-action]")].map(button => button.dataset.lqDetailAction)).toEqual(["try"]);
+    expect(sheet.textContent).not.toContain("題目已鎖定");
+  });
+
+  it("題目（#747）：草稿也只有試作；清單空白時不叫人新增", async () => {
+    await renderAdminLightningQuizQuestions();
+    await flush();
+    const list = document.getElementById("admin-lightning-quiz-list");
+    list.querySelector('[data-admin-lightning-quiz-id="lq-draft"]').click();
+    const sheet = document.getElementById("admin-lightning-quiz-question-sheet-body");
+    expect([...sheet.querySelectorAll("[data-lq-detail-action]")].map(button => button.dataset.lqDetailAction)).toEqual(["try"]);
+    db.adminListLightningQuizQuestions.mockResolvedValueOnce({ success: true, data: [] });
+    await renderAdminLightningQuizQuestions();
+    await flush();
+    expect(list.textContent).toContain("接下來沒有題目。");
+    expect(list.textContent).not.toContain("新增題目");
+  });
+
+  it("得獎與兌換：不顯示誰在唯讀名單上，也不套預設排除", async () => {
+    db.adminGetLightningQuizWeekRanking.mockResolvedValue({ success: true, data: rankingWithViewers() });
+    await renderAdminLightningQuizAwards({ weekStart: "2026-09-21" });
+    await flush();
+    const host = document.getElementById("admin-lightning-quiz-awards-body");
+    expect(host.querySelector("[data-lq-ranking-viewer]")).toBeNull();
+    expect(host.textContent).not.toContain("已排除");
   });
 });

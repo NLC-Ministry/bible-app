@@ -5809,7 +5809,9 @@ describe("後台唯讀名單看測驗結果（#743）", () => {
     [`SELECT public.admin_get_lightning_quiz_weeks(NULL, NULL, $1) AS r`, "週清單"],
     [`SELECT public.admin_get_lightning_quiz_week('2026-09-21', $1) AS r`, "每週統計"],
     [`SELECT public.admin_get_lightning_quiz_week_ranking('2026-09-21', $1) AS r`, "答對名單"],
-    [`SELECT public.admin_list_lightning_quiz_vouchers(NULL, $1) AS r`, "兌換券"]
+    [`SELECT public.admin_list_lightning_quiz_vouchers(NULL, $1) AS r`, "兌換券"],
+    // #747：題目清單（含草稿與正解）也放行唯讀名單
+    [`SELECT public.admin_list_lightning_quiz_questions(NULL, NULL, $1) AS r`, "題目清單"]
   ];
   const NO_QUESTION = "20000000-0000-4000-8000-0000000007f3";
 
@@ -5835,9 +5837,8 @@ describe("後台唯讀名單看測驗結果（#743）", () => {
     })).rejects.toThrow(/lightning_quiz_admin_required/);
   });
 
-  it("雲柱：會改資料的仍只給系統管理員（出題、題目清單、公布、撤下、兌換、改期限）", async () => {
+  it("雲柱：會改資料的仍只給系統管理員（出題、排程、刪除、匯入、更正、公布、撤下、兌換、改期限）", async () => {
     const writes = [
-      [`SELECT public.admin_list_lightning_quiz_questions(NULL, NULL, $1)`, []],
       [`SELECT public.admin_upsert_lightning_quiz_question(NULL, CURRENT_DATE, '09:00', '10:00', 'single', '{}'::jsonb, '0'::jsonb, NULL, $1)`, []],
       [`SELECT public.admin_publish_lightning_quiz_week_ranking('2026-09-21', '{}'::jsonb, 1, $1)`, []],
       [`SELECT public.admin_revoke_lightning_quiz_week_ranking('2026-09-21', $1)`, []],
@@ -5847,6 +5848,41 @@ describe("後台唯讀名單看測驗結果（#743）", () => {
     for (const [sql, extra] of writes) {
       await expect(withViewer(tx => tx.query(sql, [ids.member, ...extra])), sql).rejects.toThrow(/lightning_quiz_admin_required/);
     }
+  });
+
+  it("雲柱題目（#747）：唯讀名單看得到草稿與正解；答對名單只有系統管理員看得到誰在唯讀名單上", async () => {
+    const out = await withViewer(async tx => {
+      const questionId = (await tx.query(
+        `INSERT INTO public.lightning_quiz_questions (rise_date, rise_time_start, rise_time_end, question_type, payload, answer_key, status)
+         VALUES ('2026-09-28', '07:00', '10:00', 'single', $1::jsonb, '1'::jsonb, 'published') RETURNING id`,
+        [JSON.stringify({ stem: "題目", options: ["甲", "乙"] })]
+      )).rows[0].id;
+      const draftId = (await tx.query(
+        `INSERT INTO public.lightning_quiz_questions (rise_date, rise_time_start, rise_time_end, question_type, payload, answer_key)
+         VALUES ('2099-01-05', '07:00', '10:00', 'single', $1::jsonb, '0'::jsonb) RETURNING id`,
+        [JSON.stringify({ stem: "草稿", options: ["甲", "乙"] })]
+      )).rows[0].id;
+      for (const [userId, ms] of [[ids.member, 3000], [ids.other, 3500]]) {
+        await tx.query(
+          `INSERT INTO public.lightning_quiz_attempts (question_id, user_id, completed_at, elapsed_ms, response, is_correct)
+           VALUES ($1, $2, now(), $3, '1'::jsonb, TRUE)`, [questionId, userId, ms]
+        );
+      }
+      const flags = async actor => Object.fromEntries(
+        (await value(tx, `SELECT public.admin_get_lightning_quiz_week_ranking('2026-09-28', $1) AS r`, [actor]))
+          .days.flatMap(day => day.candidates).map(c => [c.userId, c.isViewer])
+      );
+      return {
+        questions: await value(tx, `SELECT public.admin_list_lightning_quiz_questions(NULL, NULL, $1) AS r`, [ids.member]),
+        draftId,
+        asAdmin: await flags(ids.admin),
+        asViewer: await flags(ids.member)
+      };
+    });
+    const draft = out.questions.find(question => question.id === out.draftId);
+    expect(draft).toMatchObject({ status: "draft", answerKey: 0 });
+    expect(out.asAdmin).toEqual({ [ids.member]: true, [ids.other]: false });
+    expect(out.asViewer).toEqual({ [ids.member]: false, [ids.other]: false });
   });
 
   it("大測驗：唯讀名單看全教會統計；試卷清單只有標題與狀態、不列準備中的卷", async () => {
