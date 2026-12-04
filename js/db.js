@@ -6569,28 +6569,8 @@ const db = {
     return true;
   },
 
-  // #412 截止後寬限天數：只改 global_plans 這一欄。正式階段／大區梯次的日期由階段規則
-  // 同步、不能走 saveGlobalPlan 的整列編輯，所以寬限天數獨立存。
-  async saveGlobalPlanGraceDays(planId, graceDays) {
-    const days = normalizeGraceDays(graceDays);
-    if (!state.isSupabaseMode || !state.supabase) {
-      return { success: false, error: new Error("只有連線到資料庫時才能設定寬限天數。") };
-    }
-    const { error } = await state.supabase
-      .from("global_plans")
-      .update({ grace_days: days })
-      .eq("id", planId);
-    if (error) return { success: false, error };
-    this._userDataPromise = null;
-    await this.loadGlobalPlans();
-    (state.activePlans || []).forEach(plan => {
-      if (plan.globalPlanId === planId) plan.graceDays = days;
-    });
-    return { success: true, graceDays: days };
-  },
-
   // #748 過期計畫開放補讀第一遍：只改 global_plans.makeup_open。伺服器觸發器只放行
-  // current_round = 1 的報名寫第一遍；跟寬限天數一樣獨立存（階段日期由規則同步）。
+  // current_round = 1 的報名寫第一遍；獨立存，不走 saveGlobalPlan 的整列編輯（階段日期由規則同步）。
   async saveGlobalPlanMakeupOpen(planId, open) {
     const makeupOpen = Boolean(open);
     if (!state.isSupabaseMode || !state.supabase) {
