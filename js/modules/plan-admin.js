@@ -305,7 +305,7 @@ async function renderAdminPlanManagement() {
         timeColHtml = `
           <span style="font-size: 0.875rem; font-weight: 500; display: block; white-space: nowrap;"><span class="nlc-icon" data-icon="calendarThirty" aria-hidden="true"></span> ${plan.startDate}</span>
           <span style="font-size: 0.875rem; font-weight: 500; display: block; white-space: nowrap; margin-left: 0.6rem; color: var(--text-muted);">~ ${plan.endDate}</span>
-          ${!isCampaign && plan.graceDays > 0 ? `<span style="font-size: 0.875rem; display: block; white-space: nowrap; margin-left: 0.6rem; color: var(--text-muted);">截止後寬限 ${plan.graceDays} 天</span>` : ""}
+          ${!isCampaign && plan.makeupOpen ? `<span class="admin-plan-makeup-state" style="font-size: 0.875rem; font-weight: 500; display: block; white-space: nowrap; margin-left: 0.6rem; color: var(--color-success);">補讀開放中</span>` : ""}
         `;
       } else {
         const duration = Math.ceil((new Date(plan.endDate) - new Date(plan.startDate)) / (1000 * 60 * 60 * 24)) + 1;
@@ -329,7 +329,7 @@ async function renderAdminPlanManagement() {
           <div style="display: flex; flex-direction: column; gap: 0.25rem; align-items: center; justify-content: center;">
             ${isCampaignStage || isRegionCohort ? `<span class="admin-plan-visibility-state" style="font-size:0.875rem;font-weight:600;color:${hidden ? 'var(--color-warning)' : 'var(--color-success)'};">${hidden ? '尚未開放' : '已開放'}</span>` : ""}
             ${canToggleVisibility ? `<button class="secondary-btn admin-toggle-hidden-plan-btn" style="font-size:0.875rem;padding:0.25rem 0.45rem;height:auto;">${hidden ? '開放給使用者' : '暫停開放'}</button>` : ""}
-            ${isFixed && !isCampaign ? `<button class="secondary-btn admin-plan-grace-days-btn" style="font-size:0.875rem;padding:0.25rem 0.45rem;height:auto;">寬限天數</button>` : ""}
+            ${isFixed && !isCampaign ? `<button class="secondary-btn admin-plan-makeup-btn" style="font-size:0.875rem;padding:0.25rem 0.45rem;height:auto;">${plan.makeupOpen ? "關閉補讀" : "開放補讀"}</button>` : ""}
             <button class="primary-btn admin-campaign-rules-btn"style="font-size:0.875rem;padding:0.25rem 0.45rem;height:auto;">編輯規則</button>
             <button class="primary-btn admin-edit-plan-btn" style="font-size: 0.875rem; padding: 0.2rem 0.4rem; min-width: 42px; text-align: center; height: auto; cursor: pointer;">編輯</button>
             <button class="danger-btn admin-delete-plan-btn" style="font-size: 0.875rem; padding: 0.2rem 0.4rem; min-width: 42px; text-align: center; height: auto; cursor: pointer;">刪除</button>
@@ -417,31 +417,30 @@ async function renderAdminPlanManagement() {
         };
       }
 
-      // #412 截止後寬限天數：寬限期內仍可補打卡／取消，過了就由伺服器鎖定。
-      const graceDaysBtn = tr.querySelector(".admin-plan-grace-days-btn");
-      if (graceDaysBtn) {
-        graceDaysBtn.onclick = async () => {
-          const value = await window.showPromptDialog({
-            title: `「${plan.name}」截止後寬限天數`,
-            message: `截止日（${plan.endDate}）之後再開放幾天補打卡（0–30）。0 ＝ 截止日隔天起不能打卡。`,
-            defaultValue: String(plan.graceDays || 0),
-            placeholder: "0",
-            confirmText: "儲存"
+      // #748 過期計畫開放補讀第一遍：截止後，還在第一遍的會友可以把第一遍補完。
+      // 寬限天數（#412）的按鈕已拿掉：欄位與伺服器規則保留，所有計畫都是 0 天。
+      const makeupBtn = tr.querySelector(".admin-plan-makeup-btn");
+      if (makeupBtn) {
+        makeupBtn.onclick = async () => {
+          const opening = !plan.makeupOpen;
+          const confirmed = await window.showConfirmDialog({
+            title: opening ? `開放「${plan.name}」補讀？` : `關閉「${plan.name}」補讀？`,
+            message: opening
+              ? `截止日（${plan.endDate}）過後，還在第一遍的會友可以把第一遍補讀完（可打卡、可取消），但不能進入第二遍；已經進到第二遍以後的會友不開放。補讀的打卡會算進排行與統計。`
+              : "關閉後，截止後的打卡紀錄就固定，會友不能再新增或取消打卡。",
+            confirmText: opening ? "開放補讀" : "關閉補讀",
+            cancelText: "取消",
+            isDestructive: !opening
           });
-          if (value === null) return;
-          const days = Number(String(value).trim());
-          if (!Number.isInteger(days) || days < 0 || days > 30) {
-            showToast("請輸入 0 到 30 的整數。");
-            return;
-          }
-          loader.show("正在儲存寬限天數…");
-          const result = await db.saveGlobalPlanGraceDays(plan.id, days);
+          if (!confirmed) return;
+          loader.show(opening ? "正在開放補讀…" : "正在關閉補讀…");
+          const result = await db.saveGlobalPlanMakeupOpen(plan.id, opening);
           loader.hide();
           if (!result.success) {
-            showToast("寬限天數未能儲存：" + ((result.error && result.error.message) || "請稍後再試"));
+            showToast("補讀設定未能儲存：" + ((result.error && result.error.message) || "請稍後再試"));
             return;
           }
-          showToast(days > 0 ? `已設定截止後寬限 ${days} 天。` : "已取消寬限期，截止日隔天起不能打卡。");
+          showToast(opening ? "已開放補讀，還在第一遍的會友可以把第一遍讀完。" : "已關閉補讀。");
           renderAdminPlanManagement();
         };
       }

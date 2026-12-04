@@ -49,6 +49,17 @@ describe("#474 哪些計畫開機要載逐筆紀錄", () => {
     expect(closedPlanIds).toEqual(["p-sep", "p-personal-old", "p-hidden-old"]);
   });
 
+  it("開放補讀（#748）：還在第一遍的報名算還能打卡，第二遍以後照舊關閉", () => {
+    const rows = [{ id: "g-makeup", end_date: "2026-09-30", grace_days: 0, is_fixed: true, makeup_open: true }];
+    const list = [
+      { id: "p-round1", global_plan_id: "g-makeup", end_date: "2026-09-30", current_round: 1 },
+      { id: "p-round2", global_plan_id: "g-makeup", end_date: "2026-09-30", current_round: 2 }
+    ];
+    const { openPlanIds, closedPlanIds } = partitionEnrollmentsByCheckIn(list, rows, TODAY);
+    expect(openPlanIds).toEqual(["p-round1"]);
+    expect(closedPlanIds).toEqual(["p-round2"]);
+  });
+
   it("開機查詢只帶還能打卡的計畫＋無歸屬紀錄", () => {
     const calls = [];
     const query = {
