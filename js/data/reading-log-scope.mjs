@@ -50,7 +50,7 @@ export function isPlanReadingLogsLoaded(scope, planId) {
 
 // ── 哪些計畫開機要載逐筆紀錄 ─────────────────────────────────────────────
 // 跟伺服器觸發器 enforce_reading_log_stage_progress_open 同一條規則：連結的 global_plan
-// 是固定日期、台北今天 > end_date + grace_days 才算關閉。
+// 是固定日期、台北今天 > end_date + grace_days 才算關閉（開放補讀、還在第一遍的除外，#748）。
 //   · 沒連結 global_plan（個人計畫）：用報名列自己的 end_date——前端打卡（logChapterRead
 //     的 isPlanCheckInClosed）也是這樣擋。
 //   · 有 global_plan_id 但這個人看不到那一列（隱藏計畫被 nlc-data 濾掉）：寬限期不知道，
@@ -61,7 +61,10 @@ export function isEnrollmentCheckInClosed(enrollment, globalPlanRow = null, opti
     return isPlanCheckInClosed({
       endDate: globalPlanRow.end_date,
       isFixed: globalPlanRow.is_fixed !== false,
-      graceDays: globalPlanRow.grace_days
+      graceDays: globalPlanRow.grace_days,
+      // #748 開放補讀：還在第一遍的報名算還能打卡
+      makeupOpen: globalPlanRow.makeup_open,
+      currentRound: enrollment.current_round
     }, options);
   }
   return isPlanCheckInClosed({

@@ -20,7 +20,7 @@ import {
   rosterSummaryStats
 } from './data/plan-stats-roster-summary.mjs';
 import { isPlanProgressLocked } from './data/plan-progress-availability.mjs';
-import { PLAN_CHECKIN_CLOSED_CODE, isPlanCheckInClosed, normalizeGraceDays } from './data/plan-checkin-window.mjs';
+import { PLAN_CHECKIN_CLOSED_CODE, isPlanCheckInClosed, isPlanCheckInClosedForEveryone, isPlanMakeupOpen, normalizeGraceDays } from './data/plan-checkin-window.mjs';
 import {
   READING_LOG_DIGEST_RPC,
   READING_LOG_SELECT,
@@ -171,6 +171,16 @@ function getPresetKeyByName(name) {
 }
 
 const OWN_READING_PLAN_COLUMNS = "id, user_id, global_plan_id, name, start_date, end_date, target_books, preset_key, current_round, upgrade_prompt_handled, current_round_started_at, is_fixed, reading_days_per_week, rest_weekdays, created_at";
+
+// #748 makeup_open：正式站前端可能比 migration 早上線，查不到這欄就退回不含它的查詢
+//（計畫清單照常載入，只是還沒有補讀開關）。
+const GLOBAL_PLAN_BASE_COLUMNS = "id, name, description, start_date, end_date, grace_days, target_books, is_hidden, is_fixed, plan_kind, rules, rule_version, published_at, audience_regions";
+const GLOBAL_PLAN_COLUMNS = `${GLOBAL_PLAN_BASE_COLUMNS}, makeup_open`;
+
+function isMissingMakeupOpenColumn(error) {
+  if (!error) return false;
+  return /makeup_open/.test(`${error.message || ""} ${error.details || ""} ${error.hint || ""}`);
+}
 
 function isMissingPersonalPlanColumn(error) {
   if (!error) return false;
@@ -358,6 +368,7 @@ function mapGlobalPlanRecord(dbPlan) {
     isFixed: dbPlan.is_fixed !== false,
     is_fixed: dbPlan.is_fixed !== false,
     graceDays: normalizeGraceDays(dbPlan.grace_days),
+    makeupOpen: dbPlan.makeup_open === true,
     planKind: isCampaignMaster ? "church_campaign"
       : (isCampaignStage ? "church_campaign_stage"
       : (isCohortStage ? "church_campaign_stage_cohort" : (dbPlan.plan_kind || "standard"))),
@@ -2307,6 +2318,7 @@ const db = {
             planObj.is_fixed = isFixed;
             planObj.isHidden = Boolean(linkedGlobalPlan && (linkedGlobalPlan.isHidden || linkedGlobalPlan.is_hidden));
             planObj.graceDays = normalizeGraceDays(linkedGlobalPlan?.graceDays);
+            planObj.makeupOpen = isPlanMakeupOpen(linkedGlobalPlan);
             planObj.planKind = linkedGlobalPlan?.planKind || (campaignStageNo >= 1 ? "church_campaign_stage" : "standard");
             planObj.stageNo = linkedGlobalPlan?.stageNo || campaignStageNo || null;
             // cohort：獎名 / 輪次 / 母 campaign 沿用來源正式階段（發獎 + 詳情頁獎章用）。
@@ -2425,13 +2437,17 @@ const db = {
         // 獎項分組（#639）跟著平行查；失敗只會退回內建分組，不影響開機。
         const [[globalPlansResult, profileResult, firstPlansResult], highlightsResult] = await Promise.all([
           this.batchSelect([
-            state.supabase.from("global_plans").select("id, name, description, start_date, end_date, grace_days, target_books, is_hidden, is_fixed, plan_kind, rules, rule_version, published_at, audience_regions").order("start_date", { ascending: true }),
+            state.supabase.from("global_plans").select(GLOBAL_PLAN_COLUMNS).order("start_date", { ascending: true }),
             state.supabase.from("profiles").select("id, name, email, avatar_url, great_region, pastoral_zone, small_group, role_id, is_active, managed_regions, managed_zones, managed_groups, member_context_synced_at, member_context_sync_attempted_at, member_context_sync_status, member_context_sync_error, member_context_leadership_display_label, member_context_leadership_primary_assignment_id, member_context_leadership_assignments, role_definition:role_definitions!profiles_role_definition_fkey(id, code, label, sort_order, is_assignable, can_manage_plans, can_manage_permissions, scope_type)").eq("id", user.id).maybeSingle(),
             state.supabase.from("reading_plans").select(`${OWN_READING_PLAN_COLUMNS}, is_personal`).eq("user_id", user.id).order("created_at", { ascending: false })
           ]),
           skipReadingLogs ? Promise.resolve({ data: [], error: null }) : this.fetchAllHighlights(),
           this.loadPlanGroups()
         ]);
+        // #748：makeup_open 同理，查不到就退回不含它的 global_plans 查詢。
+        const globalPlans = isMissingMakeupOpenColumn(globalPlansResult.error)
+          ? await state.supabase.from("global_plans").select(GLOBAL_PLAN_BASE_COLUMNS).order("start_date", { ascending: true })
+          : globalPlansResult;
         // #473：is_personal 的 migration 還沒上的環境（前端先部署）查這個欄位會失敗；
         // 退回不含它的查詢，計畫清單照常載入，只是還不會有個人計畫。
         const plansResult = isMissingPersonalPlanColumn(firstPlansResult.error)
@@ -2452,10 +2468,10 @@ const db = {
           : await this.loadBootReadingLogs(
             user,
             plansResult.data || [],
-            globalPlansResult.error ? [] : (globalPlansResult.data || [])
+            globalPlans.error ? [] : (globalPlans.data || [])
           );
         return this._applyLoadedUserData(user, {
-          globalPlansResult, profileResult, plansResult, highlightsResult, bootLogs
+          globalPlansResult: globalPlans, profileResult, plansResult, highlightsResult, bootLogs
         }, { skipReadingLogs });
       } else {
         // Online mode but not logged in: clear state and return early
@@ -5729,8 +5745,8 @@ const db = {
       kind,
       planId,
       userId: state.currentProfileId,
-      // 過了截止＋寬限期就不會再有人打卡，排名不會再變
-      ended: isPlanCheckInClosed(plan),
+      // 過了截止＋寬限期、也沒開放補讀，就不會再有人打卡，排名不會再變（#748：補讀中別人還會打卡）
+      ended: isPlanCheckInClosedForEveryone(plan),
       fetcher
     });
   },
@@ -5995,7 +6011,10 @@ const db = {
       localStorage.setItem("selected_plan_key", presetKey);
     }
 
-    if (newPlanObj) newPlanObj.graceDays = normalizeGraceDays(preset.graceDays);
+    if (newPlanObj) {
+      newPlanObj.graceDays = normalizeGraceDays(preset.graceDays);
+      newPlanObj.makeupOpen = isPlanMakeupOpen(preset);
+    }
 
     if (newPlanObj && preset.planKind) {
       Object.assign(newPlanObj, {
@@ -6293,10 +6312,12 @@ const db = {
     if (state.isSupabaseMode && state.supabase) {
       // ── Supabase 模式：資料完全來自資料庫，不混合硬寫的 CHURCH_PLAN_PRESETS ──
       try {
-        const { data, error } = await fetchAllRows(() => state.supabase
+        const selectGlobalPlans = columns => fetchAllRows(() => state.supabase
           .from("global_plans")
-          .select("id, name, description, start_date, end_date, grace_days, target_books, is_hidden, is_fixed, plan_kind, rules, rule_version, published_at, audience_regions")
+          .select(columns)
           .order("start_date", { ascending: true }));
+        let { data, error } = await selectGlobalPlans(GLOBAL_PLAN_COLUMNS);
+        if (isMissingMakeupOpenColumn(error)) ({ data, error } = await selectGlobalPlans(GLOBAL_PLAN_BASE_COLUMNS));
 
         if (error) {
           console.error("Failed to load global plans from Supabase:", error);
@@ -6566,6 +6587,26 @@ const db = {
       if (plan.globalPlanId === planId) plan.graceDays = days;
     });
     return { success: true, graceDays: days };
+  },
+
+  // #748 過期計畫開放補讀第一遍：只改 global_plans.makeup_open。伺服器觸發器只放行
+  // current_round = 1 的報名寫第一遍；跟寬限天數一樣獨立存（階段日期由規則同步）。
+  async saveGlobalPlanMakeupOpen(planId, open) {
+    const makeupOpen = Boolean(open);
+    if (!state.isSupabaseMode || !state.supabase) {
+      return { success: false, error: new Error("只有連線到資料庫時才能開放補讀。") };
+    }
+    const { error } = await state.supabase
+      .from("global_plans")
+      .update({ makeup_open: makeupOpen })
+      .eq("id", planId);
+    if (error) return { success: false, error };
+    this._userDataPromise = null;
+    await this.loadGlobalPlans();
+    (state.activePlans || []).forEach(plan => {
+      if (plan.globalPlanId === planId) plan.makeupOpen = makeupOpen;
+    });
+    return { success: true, makeupOpen };
   },
 
   // 延後大區梯次：從一張全教會正式階段計畫複製出某大區的梯次（#633：只新增，每次新 id）。
