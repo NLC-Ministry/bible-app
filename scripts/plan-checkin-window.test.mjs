@@ -3,10 +3,13 @@ import {
   getPlanCheckInDeadline,
   isPlanCheckInClosed,
   isPlanCheckInClosedError,
+  isPlanCheckInClosedForEveryone,
   isPlanInGracePeriod,
+  isPlanInMakeupPeriod,
+  isPlanMakeupOpen,
   normalizeGraceDays
 } from "../js/data/plan-checkin-window.mjs";
-import { getPlanGraceNotice } from "../js/data/plan-ended-copy.mjs";
+import { getPlanCheckInStatusNotice, getPlanGraceNotice, getPlanMakeupNotice } from "../js/data/plan-ended-copy.mjs";
 
 const fixedPlan = (graceDays) => ({ isFixed: true, endDate: "2026-09-30", graceDays });
 
@@ -66,5 +69,60 @@ describe("plan check-in window (#412)", () => {
 
   it("tells members the plan ended but they can still catch up until the deadline", () => {
     expect(getPlanGraceNotice("2026-09-30", "2026-10-03")).toBe("計畫已於 9/30 結束，寬限期內（到 10/3）仍可補打卡。");
+  });
+});
+
+describe("過期計畫開放補讀第一遍（#748）", () => {
+  const AFTER = { todayISO: "2026-10-20" };
+  const endedPlan = (extra = {}) => ({ isFixed: true, endDate: "2026-09-30", graceDays: 0, ...extra });
+
+  it("沒開放補讀：照舊關閉", () => {
+    const plan = endedPlan({ currentRound: 1 });
+    expect(isPlanMakeupOpen(plan)).toBe(false);
+    expect(isPlanCheckInClosed(plan, AFTER)).toBe(true);
+    expect(isPlanInMakeupPeriod(plan, AFTER)).toBe(false);
+  });
+
+  it("開放補讀、還在第一遍：可以打卡", () => {
+    const plan = endedPlan({ makeupOpen: true, currentRound: 1 });
+    expect(isPlanCheckInClosed(plan, AFTER)).toBe(false);
+    expect(isPlanInMakeupPeriod(plan, AFTER)).toBe(true);
+  });
+
+  it("已經進到第二遍以後：不開放補讀", () => {
+    const plan = endedPlan({ makeupOpen: true, currentRound: 2 });
+    expect(isPlanCheckInClosed(plan, AFTER)).toBe(true);
+    expect(isPlanInMakeupPeriod(plan, AFTER)).toBe(false);
+  });
+
+  it("讀 DB 欄位名稱；沒有遍數當第一遍", () => {
+    expect(isPlanInMakeupPeriod({ is_fixed: true, end_date: "2026-09-30", makeup_open: true, current_round: 1 }, AFTER)).toBe(true);
+    expect(isPlanInMakeupPeriod({ is_fixed: true, end_date: "2026-09-30", makeup_open: true }, AFTER)).toBe(true);
+    expect(isPlanInMakeupPeriod({ is_fixed: true, end_date: "2026-09-30", makeup_open: true, current_round: 3 }, AFTER)).toBe(false);
+  });
+
+  it("截止前、寬限期內不算補讀期（寬限期照 #412）", () => {
+    const plan = endedPlan({ makeupOpen: true, currentRound: 2, graceDays: 30 });
+    expect(isPlanInMakeupPeriod(plan, AFTER)).toBe(false);
+    expect(isPlanCheckInClosed(plan, AFTER)).toBe(false);
+    expect(isPlanInMakeupPeriod(endedPlan({ makeupOpen: true }), { todayISO: "2026-09-30" })).toBe(false);
+  });
+
+  it("彈性計畫不受影響", () => {
+    expect(isPlanInMakeupPeriod({ isFixed: false, endDate: "2020-01-01", makeupOpen: true }, AFTER)).toBe(false);
+  });
+
+  it("排行快取：開放補讀期間別人還會打卡，不能當成已結束；不管自己在第幾遍", () => {
+    expect(isPlanCheckInClosedForEveryone(endedPlan({ makeupOpen: true, currentRound: 2 }), AFTER)).toBe(false);
+    expect(isPlanCheckInClosedForEveryone(endedPlan({ makeupOpen: false, currentRound: 1 }), AFTER)).toBe(true);
+    expect(isPlanCheckInClosedForEveryone(endedPlan({ makeupOpen: true }), { todayISO: "2026-09-30" })).toBe(false);
+  });
+
+  it("進計畫的提示：補讀中 → 補讀提示；第二遍以後 → 已結束", () => {
+    expect(getPlanMakeupNotice("2026-09-30")).toBe("計畫已於 9/30 結束，目前開放補讀，可以把第一遍讀完。");
+    expect(getPlanCheckInStatusNotice(endedPlan({ makeupOpen: true, currentRound: 1 }), AFTER))
+      .toBe("計畫已於 9/30 結束，目前開放補讀，可以把第一遍讀完。");
+    expect(getPlanCheckInStatusNotice(endedPlan({ makeupOpen: true, currentRound: 2 }), AFTER))
+      .toBe("此計畫已於 9/30 結束，紀錄與成績都已保存，可以查看但無法再打卡。");
   });
 });

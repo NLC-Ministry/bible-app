@@ -5929,3 +5929,131 @@ describe("後台唯讀名單看測驗結果（#743）", () => {
       .rejects.toThrow(/permission denied/);
   });
 });
+
+describe("過期計畫開放補讀第一遍（global_plans.makeup_open，#748）", () => {
+  const ENDED_PLAN = "40000000-0000-4000-8000-000000000748";
+  const ENROLLMENT = "41000000-0000-4000-8000-000000000748";
+
+  /**
+   * 以資料庫擁有者身分執行，結束後一律 rollback。
+   * 準備一個早已截止（寬限期也過了）的固定日期計畫，會友已報名、第一遍讀了創世記 1 章。
+   */
+  async function withEndedPlan({ makeupOpen = false, currentRound = 1, graceDays = 0, endDate = "2026-01-31" } = {}, fn) {
+    let result;
+    let failure;
+    try {
+      await db.transaction(async tx => {
+        try {
+          await tx.exec(`SET LOCAL session_replication_role = replica`);
+          await tx.query(
+            `INSERT INTO public.global_plans (id, name, start_date, end_date, grace_days, target_books)
+             VALUES ($1, '已截止計畫', '2026-01-01', $2, $3, ARRAY['GEN'])`,
+            [ENDED_PLAN, endDate, graceDays]
+          );
+          await tx.query(
+            `INSERT INTO public.reading_plans (id, user_id, global_plan_id, name, start_date, end_date, target_books, current_round)
+             VALUES ($1, $2, $3, '已截止計畫', '2026-01-01', $4, ARRAY['GEN'], $5)`,
+            [ENROLLMENT, ids.member, ENDED_PLAN, endDate, currentRound]
+          );
+          await tx.query(
+            `INSERT INTO public.reading_logs (user_id, plan_id, book, chapter, round) VALUES ($1, $2, '創世記', 1, 1)`,
+            [ids.member, ENROLLMENT]
+          );
+          await tx.exec(`SET LOCAL session_replication_role = DEFAULT`);
+          await tx.query(`UPDATE public.global_plans SET makeup_open = $2 WHERE id = $1`, [ENDED_PLAN, makeupOpen]);
+          result = await fn(tx);
+        } catch (error) {
+          failure = error;
+        }
+        await tx.rollback();
+      });
+    } catch (error) {
+      if (!failure && !/rollback|aborted/i.test(String(error?.message))) throw error;
+    }
+    if (failure) throw failure;
+    return result;
+  }
+
+  /** 在 savepoint 裡執行，回傳錯誤訊息（成功回 null），交易不會因為一次失敗就中止。 */
+  async function attempt(tx, sql, params = []) {
+    await tx.exec(`SAVEPOINT makeup_attempt`);
+    try {
+      await tx.query(sql, params);
+      await tx.exec(`RELEASE SAVEPOINT makeup_attempt`);
+      return null;
+    } catch (error) {
+      await tx.exec(`ROLLBACK TO SAVEPOINT makeup_attempt`);
+      return String(error?.message || error);
+    }
+  }
+
+  const insertLog = (tx, chapter, round) => attempt(tx,
+    `INSERT INTO public.reading_logs (user_id, plan_id, book, chapter, round) VALUES ($1, $2, '創世記', $3, $4)`,
+    [ids.member, ENROLLMENT, chapter, round]);
+  const deleteLog = (tx, chapter, round) => attempt(tx,
+    `DELETE FROM public.reading_logs WHERE plan_id = $1 AND book = '創世記' AND chapter = $2 AND round = $3`,
+    [ENROLLMENT, chapter, round]);
+
+  it("新欄位預設關閉", async () => {
+    const { rows } = await db.query(
+      `SELECT column_default, is_nullable FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'global_plans' AND column_name = 'makeup_open'`
+    );
+    expect(rows[0]).toMatchObject({ column_default: "false", is_nullable: "NO" });
+  });
+
+  it("沒開放補讀：截止＋寬限期過後照舊不能打卡、不能取消", async () => {
+    await withEndedPlan({ makeupOpen: false }, async tx => {
+      expect(await insertLog(tx, 2, 1)).toMatch(/reading_log_plan_closed/);
+      expect(await deleteLog(tx, 1, 1)).toMatch(/reading_log_plan_closed/);
+    });
+  });
+
+  it("開放補讀、還在第一遍：第一遍可以補打卡，也可以取消", async () => {
+    await withEndedPlan({ makeupOpen: true }, async tx => {
+      expect(await insertLog(tx, 2, 1)).toBeNull();
+      expect(await deleteLog(tx, 1, 1)).toBeNull();
+      const { rows } = await tx.query(`SELECT chapter FROM public.reading_logs WHERE plan_id = $1 ORDER BY chapter`, [ENROLLMENT]);
+      expect(rows.map(row => row.chapter)).toEqual([2]);
+    });
+  });
+
+  it("開放補讀也不能寫進第二遍（只補讀第一遍）", async () => {
+    await withEndedPlan({ makeupOpen: true }, async tx => {
+      expect(await insertLog(tx, 2, 2)).toMatch(/reading_log_plan_closed/);
+    });
+  });
+
+  it("已經進到第二遍的會友不開放補讀：第二遍新增、第一遍取消都擋", async () => {
+    await withEndedPlan({ makeupOpen: true, currentRound: 2 }, async tx => {
+      expect(await insertLog(tx, 2, 2)).toMatch(/reading_log_plan_closed/);
+      expect(await insertLog(tx, 2, 1)).toMatch(/reading_log_plan_closed/);
+      expect(await deleteLog(tx, 1, 1)).toMatch(/reading_log_plan_closed/);
+    });
+  });
+
+  it("補讀中把 current_round 改成 2 也拿不到第二遍：之後所有打卡都被擋", async () => {
+    await withEndedPlan({ makeupOpen: true }, async tx => {
+      await tx.query(`UPDATE public.reading_plans SET current_round = 2 WHERE id = $1`, [ENROLLMENT]);
+      expect(await insertLog(tx, 1, 2)).toMatch(/reading_log_plan_closed/);
+      expect(await insertLog(tx, 2, 1)).toMatch(/reading_log_plan_closed/);
+    });
+  });
+
+  it("關閉補讀後紀錄固定：新增、取消都擋", async () => {
+    await withEndedPlan({ makeupOpen: true }, async tx => {
+      expect(await insertLog(tx, 2, 1)).toBeNull();
+      await tx.query(`UPDATE public.global_plans SET makeup_open = FALSE WHERE id = $1`, [ENDED_PLAN]);
+      expect(await insertLog(tx, 3, 1)).toMatch(/reading_log_plan_closed/);
+      expect(await deleteLog(tx, 2, 1)).toMatch(/reading_log_plan_closed/);
+    });
+  });
+
+  it("寬限期內行為不變：任何一遍都照 #412 可以打卡", async () => {
+    // 截止日在昨天以前、寬限 30 天 → 還在寬限期內
+    const endDate = (await db.query(`SELECT ((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Taipei')::DATE - 1)::TEXT AS d`)).rows[0].d;
+    await withEndedPlan({ makeupOpen: false, currentRound: 2, graceDays: 30, endDate }, async tx => {
+      expect(await insertLog(tx, 2, 2)).toBeNull();
+    });
+  });
+});

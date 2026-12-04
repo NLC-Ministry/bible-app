@@ -50,9 +50,42 @@ function resolveToday(options) {
   return String(options.todayISO || taiwanTodayISO(options.now)).slice(0, 10);
 }
 
-export function isPlanCheckInClosed(plan, options = {}) {
+// 截止＋寬限期都過了（不看補讀）。
+function isPastCheckInDeadline(plan, options = {}) {
   const deadline = getPlanCheckInDeadline(plan);
   return Boolean(deadline) && resolveToday(options) > deadline;
+}
+
+// ── 過期計畫開放補讀第一遍（#748）────────────────────────────────────────
+// 管理者在後台開放（global_plans.makeup_open）後，截止＋寬限期過了，還在第一遍的人
+// 仍可把第一遍補完（打卡、取消都行）；已經進到第二遍以後的人不開放。
+// 伺服器觸發器同一條規則：makeup_open AND current_round = 1 AND round = 1。
+export const MAKEUP_ROUND = 1;
+
+export function isPlanMakeupOpen(plan) {
+  return Boolean(plan && (plan.makeupOpen ?? plan.makeup_open));
+}
+
+function getEnrollmentRound(plan) {
+  const round = Math.floor(Number(plan.currentRound ?? plan.current_round));
+  return Number.isFinite(round) && round >= 1 ? round : 1;
+}
+
+// 已過截止＋寬限期、開放補讀中、而且自己還在第一遍。
+export function isPlanInMakeupPeriod(plan, options = {}) {
+  return isPastCheckInDeadline(plan, options)
+    && isPlanMakeupOpen(plan)
+    && getEnrollmentRound(plan) === MAKEUP_ROUND;
+}
+
+// 這個人還能不能打卡／取消打卡（看自己的遍數）。
+export function isPlanCheckInClosed(plan, options = {}) {
+  return isPastCheckInDeadline(plan, options) && !isPlanInMakeupPeriod(plan, options);
+}
+
+// 全計畫都不會再有人打卡（排行可以當成定案快取）：開放補讀期間別人還會補，不算。
+export function isPlanCheckInClosedForEveryone(plan, options = {}) {
+  return isPastCheckInDeadline(plan, options) && !isPlanMakeupOpen(plan);
 }
 
 // 已過原截止日、但還在寬限期內。
