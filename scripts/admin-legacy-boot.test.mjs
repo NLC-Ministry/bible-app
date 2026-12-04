@@ -218,9 +218,10 @@ describe("legacy iframe boots in a browser-like environment", () => {
       expect(doc.body.classList.contains("admin-results-readonly")).toBe(true);
       expect(doc.getElementById("admin-section-lightning-quiz").classList.contains("hidden")).toBe(false);
       const visibleTabs = [...doc.querySelectorAll("[data-lq-tab]")].filter((tab) => !tab.classList.contains("hidden")).map((tab) => tab.textContent);
-      expect(visibleTabs).toEqual(["統計", "得獎與兌換"]);
+      // #747 起也看題目（排在最前面，預設打開）
+      expect(visibleTabs).toEqual(["題目", "統計", "得獎與兌換"]);
       expect(doc.querySelector(".admin-lq__header-actions").classList.contains("hidden")).toBe(true);
-      expect(doc.querySelector('[data-lq-tab-panel="stats"]').classList.contains("hidden")).toBe(false);
+      expect(doc.querySelector('[data-lq-tab-panel="list"]').classList.contains("hidden")).toBe(false);
       // 舊管理清單只剩雲柱、大測驗
       expect([...doc.querySelectorAll("[data-admin-section]")].map((button) => button.dataset.adminSection)).toEqual(["exam", "lightning-quiz"]);
 
@@ -241,11 +242,12 @@ describe("legacy iframe boots in a browser-like environment", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(messages.some((m) => m.type === "export")).toBe(false);
 
-      // 只讀結果頁要的資料：不載報名統計、公告、題目清單
+      // 只讀結果頁與題目清單（#747）要的資料：不載報名統計、公告、排程規則
       // （讀取會合併成 batch，所以看整包請求）
       const sent = JSON.stringify(requests);
       expect(sent).toContain("admin_get_lightning_quiz_trend");
-      expect(sent).not.toContain("admin_list_lightning_quiz_questions");
+      expect(sent).toContain("admin_list_lightning_quiz_questions");
+      expect(sent).not.toContain("admin_get_lightning_quiz_settings");
       expect(sent).not.toContain("get_admin_registration_statistics");
       expect(errors.filter((line) => !line.includes("[campaign]"))).toEqual([]);
     } finally {

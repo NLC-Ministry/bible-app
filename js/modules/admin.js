@@ -2195,6 +2195,8 @@ function openAdminLightningQuizDetail(question) {
   const locked = question.locked === true;
   const correctable = locked && question.status === 'published';
   const correctionNote = lightningAnswerCorrectionNote(question);
+  // 唯讀名單（#747）：只看內容與試作，沒有排程、編輯、更正、複製、刪除
+  const readOnly = isResultsReadOnly();
   const payload = question.payload || {};
   const options = Array.isArray(payload.options) ? payload.options : [];
   const optionImages = getOptionImages(payload);
@@ -2217,20 +2219,16 @@ function openAdminLightningQuizDetail(question) {
     <p class="admin-lq-detail__answer">正解：<strong>${escapeHTML(formatResponseForDisplay(question.questionType, payload, question.answerKey))}</strong></p>
     ${correctionNote ? `<p class="admin-daily-quiz-note" data-lq-answer-corrected>${escapeHTML(correctionNote)}</p>` : ''}
     ${question.explanation ? `<p class="admin-lq-detail__explanation">詳解：${escapeHTML(question.explanation)}</p>` : ''}
-    ${locked ? `<p class="admin-daily-quiz-note">已經開始或有人作答，題目已鎖定；${correctable ? '正解或詳解有誤請按「更正答案」，' : ''}要沿用請按「複製成新題」。</p>` : ''}
+    ${locked && !readOnly ? `<p class="admin-daily-quiz-note">已經開始或有人作答，題目已鎖定；${correctable ? '正解或詳解有誤請按「更正答案」，' : ''}要沿用請按「複製成新題」。</p>` : ''}
     <div class="admin-lq-detail__actions">
       <button type="button" class="secondary-btn" data-lq-detail-action="try">試作</button>
-      ${stage === 'draft' ? '<button type="button" class="primary-btn" data-lq-detail-action="schedule" data-lightning-quiz-status="published">排程</button>' : ''}
-      ${stage !== 'draft' && !locked ? '<button type="button" class="secondary-btn" data-lq-detail-action="unschedule" data-lightning-quiz-status="draft">取消排程</button>' : ''}
-      ${locked ? '' : '<button type="button" class="secondary-btn" data-lq-detail-action="edit" data-lightning-quiz-edit>編輯</button>'}
-      ${correctable ? '<button type="button" class="secondary-btn" data-lq-detail-action="correct" data-lightning-quiz-correct>更正答案</button>' : ''}
-      <button type="button" class="secondary-btn" data-lq-detail-action="copy" data-lightning-quiz-copy>複製成新題</button>
-      ${locked ? '' : '<button type="button" class="secondary-btn admin-lq-detail__delete" data-lq-detail-action="delete" data-lightning-quiz-delete>刪除</button>'}
+      ${readOnly ? '' : adminLightningQuizDetailActionsHtml(stage, locked, correctable)}
     </div>`;
   body.querySelectorAll('[data-lq-detail-action]').forEach(button => {
     button.addEventListener('click', () => {
       const action = button.dataset.lqDetailAction;
       if (action === 'try') openAdminLightningQuizPreviewPanel(question);
+      else if (readOnly) return;
       else if (action === 'schedule') void changeAdminLightningQuizStatus(question, 'published');
       else if (action === 'unschedule') void changeAdminLightningQuizStatus(question, 'draft');
       else if (action === 'edit') openAdminLightningQuizEditor(question);
@@ -2240,6 +2238,16 @@ function openAdminLightningQuizDetail(question) {
     });
   });
   openAdminLightningQuizSheet('admin-lightning-quiz-question-sheet');
+}
+
+// 題目面板上只給系統管理員的按鈕
+function adminLightningQuizDetailActionsHtml(stage, locked, correctable) {
+  return `${stage === 'draft' ? '<button type="button" class="primary-btn" data-lq-detail-action="schedule" data-lightning-quiz-status="published">排程</button>' : ''}
+      ${stage !== 'draft' && !locked ? '<button type="button" class="secondary-btn" data-lq-detail-action="unschedule" data-lightning-quiz-status="draft">取消排程</button>' : ''}
+      ${locked ? '' : '<button type="button" class="secondary-btn" data-lq-detail-action="edit" data-lightning-quiz-edit>編輯</button>'}
+      ${correctable ? '<button type="button" class="secondary-btn" data-lq-detail-action="correct" data-lightning-quiz-correct>更正答案</button>' : ''}
+      <button type="button" class="secondary-btn" data-lq-detail-action="copy" data-lightning-quiz-copy>複製成新題</button>
+      ${locked ? '' : '<button type="button" class="secondary-btn admin-lq-detail__delete" data-lq-detail-action="delete" data-lightning-quiz-delete>刪除</button>'}`;
 }
 
 // ── 排程規則（#310）─────────────────────────────────────────────────────────
@@ -2456,7 +2464,9 @@ function renderAdminLightningQuizList(host, questions) {
   const ended = withStage.filter(item => item.stage === 'ended')
     .sort((a, b) => String(b.question.riseDate).localeCompare(String(a.question.riseDate)));
   const showing = adminLightningQuizListFilter === 'ended' ? ended.slice(0, adminLightningQuizEndedLimit) : upcoming;
-  const emptyText = adminLightningQuizListFilter === 'ended' ? '還沒有已結束的題目。' : '接下來沒有題目，按「＋ 新增題目」或「匯入題目」加入。';
+  const emptyText = adminLightningQuizListFilter === 'ended'
+    ? '還沒有已結束的題目。'
+    : isResultsReadOnly() ? '接下來沒有題目。' : '接下來沒有題目，按「＋ 新增題目」或「匯入題目」加入。';
   host.innerHTML = `
     <div class="capsule-segmented-control segment-track admin-lq-list__filter" role="tablist" aria-label="題目清單">
       <button type="button" class="segment-toggle-btn${adminLightningQuizListFilter === 'upcoming' ? ' active' : ''}" role="tab" aria-selected="${adminLightningQuizListFilter === 'upcoming'}" data-lq-list-filter="upcoming">接下來（${upcoming.length}）</button>
@@ -2496,8 +2506,8 @@ function renderAdminLightningQuizList(host, questions) {
 // #620：排程｜題目｜統計（只看數字）｜得獎與兌換（公布前三名、兌換券）｜規則設定
 const ADMIN_LIGHTNING_QUIZ_TAB_KEY = 'adminLightningQuizTab';
 const ADMIN_LIGHTNING_QUIZ_TABS = ['schedule', 'list', 'stats', 'awards', 'rules'];
-// 唯讀名單（#743）只看結果：統計、得獎與兌換
-const ADMIN_LIGHTNING_QUIZ_RESULT_TABS = ['stats', 'awards'];
+// 唯讀名單（#743）只看結果：統計、得獎與兌換；#747 起也看題目（含草稿與正解，不能改）
+const ADMIN_LIGHTNING_QUIZ_RESULT_TABS = ['list', 'stats', 'awards'];
 
 function adminLightningQuizTabs() {
   return isResultsReadOnly() ? ADMIN_LIGHTNING_QUIZ_RESULT_TABS : ADMIN_LIGHTNING_QUIZ_TABS;
@@ -2526,7 +2536,7 @@ function bindAdminLightningQuizChrome() {
   const tabs = document.querySelector('.admin-lq__tabs');
   const readOnly = isResultsReadOnly();
   const allowed = adminLightningQuizTabs();
-  // 唯讀名單（#743）：排程、題目、規則設定的分頁鈕與新增／匯入題目都拿掉
+  // 唯讀名單（#743、#747）：排程、規則設定的分頁鈕與新增／匯入題目都拿掉
   document.querySelector('.admin-lq__header-actions')?.classList.toggle('hidden', readOnly);
   tabs?.querySelectorAll('[data-lq-tab]').forEach(button => {
     button.classList.toggle('hidden', !allowed.includes(button.dataset.lqTab));
@@ -2549,9 +2559,21 @@ function bindAdminLightningQuizChrome() {
 
 export async function renderAdminLightningQuizQuestions() {
   const host = document.getElementById('admin-lightning-quiz-list');
+  if (!host) return;
+  if (isResultsReadOnly()) {
+    // 唯讀名單（#747）：只載題目清單，不綁編輯器、不載排程規則與日曆
+    bindAdminLightningQuizChrome();
+    const result = await db.adminListLightningQuizQuestions();
+    if (!result.success) {
+      host.innerHTML = `<div class="admin-user-directory__empty">${escapeHTML(result.message || '載入失敗，請稍後再試。')}</div>`;
+      return;
+    }
+    renderAdminLightningQuizList(host, Array.isArray(result.data) ? result.data : []);
+    return;
+  }
   const cancelButton = document.getElementById('admin-lightning-quiz-cancel');
   const saveButton = document.getElementById('admin-lightning-quiz-save');
-  if (!host || !cancelButton || !saveButton) return;
+  if (!cancelButton || !saveButton) return;
 
   bindAdminLightningQuizChrome();
   cancelButton.onclick = () => { void closeAdminLightningQuizSubpage(); };
@@ -2945,9 +2967,13 @@ function adminLightningQuizRankingDayHtml(day, dayExcluded, expanded) {
     const rank = winnerRank.get(id);
     // 這週以前得過幾次獎（#614，未作廢的券數），給人工排除參考
     const priorWins = Number(candidate.priorWins) || 0;
+    // #747：唯讀名單上的人（多半是出題者）公布前預設排除；只有系統管理員拿得到 isViewer
+    const viewerTag = candidate.isViewer === true && !isResultsReadOnly()
+      ? '<span class="admin-lq-ranking__prior" data-lq-ranking-viewer>唯讀名單（自動排除）</span>'
+      : '';
     return `<li class="admin-lq-ranking__row${rank ? ' is-winner' : ''}${isExcluded ? ' is-excluded' : ''}">
       <span class="admin-lq-ranking__rank">${isExcluded ? '已排除' : rank ? escapeHTML(formatRankLabel(rank)) : ''}</span>
-      <span class="admin-lq-ranking__name">${escapeHTML(candidate.name || '（未命名）')}${priorWins > 0 ? `<span class="admin-lq-ranking__prior">之前得過 ${escapeHTML(String(priorWins))} 次</span>` : ''}</span>
+      <span class="admin-lq-ranking__name">${escapeHTML(candidate.name || '（未命名）')}${priorWins > 0 ? `<span class="admin-lq-ranking__prior">之前得過 ${escapeHTML(String(priorWins))} 次</span>` : ''}${viewerTag}</span>
       <span class="admin-lq-ranking__zone">${escapeHTML(candidate.pastoralZone || UNASSIGNED_ZONE_LABEL)}</span>
       <span class="admin-lq-ranking__time">${escapeHTML(formatElapsedSeconds(candidate.elapsedMs))} 秒</span>
       ${isResultsReadOnly() ? '' : `<button type="button" class="pill-btn" data-lq-ranking-toggle data-question="${escapeHTML(rankingDayKey(day))}" data-user="${escapeHTML(id)}">${isExcluded ? '取消排除' : '排除'}</button>`}
@@ -2958,6 +2984,13 @@ function adminLightningQuizRankingDayHtml(day, dayExcluded, expanded) {
     ${candidates.length ? `<ol class="admin-lq-ranking__list">${rows}</ol>` : '<div class="admin-user-directory__empty">這天沒有人答對。</div>'}
     ${candidates.length > shownCount ? `<button type="button" class="pill-btn" data-lq-ranking-more="${escapeHTML(rankingDayKey(day))}">顯示全部（${escapeHTML(String(candidates.length))} 人）</button>` : ''}
   </div>`;
+}
+
+// 還沒公布過的題目：唯讀名單上的人（isViewer）預設排除（#747）
+export function defaultRankingExcludedIds(candidates) {
+  return (Array.isArray(candidates) ? candidates : [])
+    .filter(candidate => candidate?.isViewer === true)
+    .map(candidate => String(candidate.userId));
 }
 
 // onPublished：公布／重新公布後通知得獎與兌換重畫這週的券與跨週總覽（#445、#620）。
@@ -2978,12 +3011,15 @@ async function renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, o
     host.innerHTML = '<div class="admin-user-directory__empty">這週沒有已排程的雲柱測驗。</div>';
     return;
   }
-  // 重新公布時從上次的排除名單接著調。
+  // 重新公布時從上次的排除名單接著調；還沒存過的題目，唯讀名單上的人預設排除（#747），
+  // 管理員可以按「取消排除」算回來——最後以公布時送出的排除名單為準。
   const excluded = {};
   days.forEach(day => {
     // #718 以後存的是題目 id；更早公布的週存的是日期
     const saved = publication?.excluded?.[rankingDayKey(day)] ?? publication?.excluded?.[day.riseDate];
-    excluded[rankingDayKey(day)] = new Set(Array.isArray(saved) ? saved.map(String) : []);
+    excluded[rankingDayKey(day)] = new Set(Array.isArray(saved)
+      ? saved.map(String)
+      : isResultsReadOnly() ? [] : defaultRankingExcludedIds(day.candidates));
   });
   const expanded = new Set();
 
@@ -3003,7 +3039,7 @@ async function renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, o
     }
     host.innerHTML = `
       <p class="admin-lq-ranking__status">${escapeHTML(formatAdminLightningQuizRankingStatus(publication))}</p>
-      <p class="admin-daily-quiz-note">依作答秒數由快到慢列出答對的人。按「排除」把人移出名單，下面的人會遞補。名字照會員資料顯示；首頁不顯示個人名次。「之前得過 N 次」只算這週以前、沒有作廢的兌換券。</p>
+      <p class="admin-daily-quiz-note">依作答秒數由快到慢列出答對的人。按「排除」把人移出名單，下面的人會遞補；標「唯讀名單（自動排除）」的人預設已排除，要算回來請按「取消排除」。名字照會員資料顯示；首頁不顯示個人名次。「之前得過 N 次」只算這週以前、沒有作廢的兌換券。</p>
       <div class="admin-lq-ranking__days">
         ${daysHtml}
       </div>
@@ -3850,8 +3886,8 @@ export function init() {
   // 使用者基本資料、權限管理第一次進入子頁才載（loadAdminSectionDataOnce，#395）。
   renderAdminSectionNav();
   if (isResultsReadOnly()) {
-    // 唯讀名單（#743）：不載報名統計、公告、題目清單（只給系統管理員），雲柱只畫分頁與統計
-    bindAdminLightningQuizChrome();
+    // 唯讀名單（#743）：不載報名統計、公告（只給系統管理員）；雲柱畫分頁、題目清單（#747）與統計
+    void renderAdminLightningQuizQuestions();
     void renderAdminLightningQuizStats();
   } else {
     void renderAdminRegistrationStatistics();
