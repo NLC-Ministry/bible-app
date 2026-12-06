@@ -2335,7 +2335,7 @@ function openAdminLightningQuizImport() {
   if (!body.querySelector('[data-lq-import-text]')) {
     body.innerHTML = `
       <p class="admin-daily-quiz-note">格式跟小測驗的文字匯入一樣，每題之間空一行；另外可以用 [選單]，每行寫「項目｜正確數量」，干擾項寫 0。沒寫日期的題目會依序排進接下來還空著的規則日；想指定日期或時段，就在那一題上方加一行「日期：10/9」或「時段：12:00-13:00」。同一天要出好幾題（一天最多 5 題），可以單獨寫一段「日期：10/9」當標題，下面的題目都排在那天，直到下一個標題。</p>
-      <p class="admin-daily-quiz-note">也可以直接貼出題同工的寫法：每題開頭一行「▶️11/30」，到下一個 ▶️ 之前都是同一題，題幹可以分段；在正確的選項後面加 👈，不用寫題型——1 個 👈 是單選，2 個以上是多選。按「解析」後請對一下「正解」欄。</p>
+      <p class="admin-daily-quiz-note">也可以直接貼出題同工的寫法：每題開頭一行「▶️11/30」，到下一個 ▶️ 之前都是同一題，題幹可以分段；選項用 A. B. 或 1. 2. 編號都可以，在正確的選項後面加 👈，不用寫題型——1 個 👈 是單選，2 個以上是多選。按「解析」後請對一下「正解」欄。</p>
       <textarea class="form-control" rows="10" data-lq-import-text placeholder="[單選] 亞伯拉罕原本住在哪座城市？&#10;A. 哈蘭&#10;B. 吾珥&#10;答案：B&#10;&#10;日期：10/9&#10;[是非] 摩西在米甸住了四十年。&#10;答案：對"></textarea>
       <div><button type="button" class="secondary-btn" data-lq-import-parse>解析</button></div>
       <div data-lq-import-preview aria-live="polite"></div>`;
