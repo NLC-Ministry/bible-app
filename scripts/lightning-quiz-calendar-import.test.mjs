@@ -186,6 +186,78 @@ describe("parseLightningImportText", () => {
     });
   });
 
+  // #751：出題同工常用 1. 2. 3. 編號選項
+  describe("numbered options (#751)", () => {
+    it("reads 1. 2. 3. options with 👈 the same way as A. B. C.", () => {
+      const { items, errors } = parseLightningImportText([
+        "▶️12/7",
+        "當以色列即將進迦南地時，耶和華特別吩咐避開西珥與亞捫人的地，因為耶和華已經將這兩塊地分別賜給亞伯拉罕的哪一位後裔與亞伯拉罕的哪一位親戚？",
+        "",
+        "1. 以掃與羅得👈",
+        "2. 以掃與以實瑪利",
+        "3. 羅得與雅各",
+        "4. 以實瑪利與雅各",
+        "",
+        "▶️12/9",
+        "老闆描述了這個石板的特點如下：",
+        "小明聽了以後非常的興奮，請問下列四樣線索哪些根本是胡說八道？",
+        "1. 這 1 塊石板上面刻著10條誡命👈",
+        "2. 上面的文字是希臘文👈",
+        "3. 第一條誡命是「要愛人如己」👈",
+        "4. 用碳-14定年法確認是主前1000年的物品👈",
+        "",
+        "▶️12/11",
+        "請問是哪幾項：",
+        "1、縫補衣服👈",
+        "2）修鞋子👈",
+        "３．早餐店👈",
+        "4: 搬家打包與帳棚拆裝",
+        "5. 日常潔淨法規諮詢所"
+      ].join("\n"), { today: "2026-12-06" });
+      expect(errors).toEqual([]);
+      expect(items.map(i => [i.date, i.question.type, i.question.answerKey])).toEqual([
+        ["2026-12-07", "single", 0],
+        ["2026-12-09", "multiple", [0, 1, 2, 3]],
+        ["2026-12-11", "multiple", [0, 1, 2]]
+      ]);
+      expect(items[0].question.payload.options).toEqual(["以掃與羅得", "以掃與以實瑪利", "羅得與雅各", "以實瑪利與雅各"]);
+      expect(items[1].question.payload.options[0]).toBe("這 1 塊石板上面刻著10條誡命");
+      expect(items[2].question.payload.options).toEqual(["縫補衣服", "修鞋子", "早餐店", "搬家打包與帳棚拆裝", "日常潔淨法規諮詢所"]);
+    });
+
+    it("keeps stem lines that start with a number, and reads a numbered 答案 line", () => {
+      const { items, errors } = parseLightningImportText([
+        "▶️12/7",
+        "10條誡命刻在兩塊石版上。",
+        "1,000 萬是假的價錢。",
+        "1.5 倍的錢也買不到。",
+        "3：16 節說了什麼？",
+        "1. 甲",
+        "2. 乙",
+        "答案：２"
+      ].join("\n"), { today: "2026-12-06" });
+      expect(errors).toEqual([]);
+      expect(items[0].question).toMatchObject({
+        type: "single",
+        payload: { stem: "10條誡命刻在兩塊石版上。\n1,000 萬是假的價錢。\n1.5 倍的錢也買不到。\n3：16 節說了什麼？", options: ["甲", "乙"] },
+        answerKey: 1
+      });
+    });
+
+    it("reports mixed numbering, skipped numbers, and a missing option list", () => {
+      const { items, errors } = parseLightningImportText([
+        "▶️12/7", "混用", "1. 甲👈", "B. 乙",
+        "▶️12/9", "跳號", "1. 甲👈", "3. 乙",
+        "▶️12/11", "沒有選項", "1甲👈", "2乙"
+      ].join("\n"), { today: "2026-12-06" });
+      expect(items).toEqual([]);
+      expect(errors.map(e => e.number)).toEqual([1, 2, 3]);
+      expect(errors[0].message).toContain("混用");
+      expect(errors[1].message).toContain("3. 乙");
+      expect(errors[2].message).toBe("找不到選項（格式須為「A. 選項文字」或「1. 選項文字」）");
+    });
+  });
+
   it("accepts the lightning-only menu question (#612)", () => {
     const { items, errors } = parseLightningImportText(
       "[選單] 每種潔淨的動物帶幾隻？\n牛｜7\n豬｜0",

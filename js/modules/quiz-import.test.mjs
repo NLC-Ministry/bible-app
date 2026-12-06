@@ -33,6 +33,13 @@ D. 示劍
     expect(errors[0].message).toMatch(/找不到題型標籤/);
   });
 
+  // #751：數字編號的選項只開給雲柱（allowArrowMarks），小測驗維持只收「A. 選項文字」
+  it("does not read numbered options in the daily quiz", () => {
+    const { questions, errors } = parseQuizImportText(`[單選] 題目\n1. 甲\n2. 乙\n答案：1`);
+    expect(questions).toEqual([]);
+    expect(errors[0].message).toBe("找不到選項（格式須為「A. 選項文字」）");
+  });
+
   it("parses a true/false block accepting 對/錯", () => {
     const { questions, errors } = parseQuizImportText(`[是非] 挪亞方舟載了七種潔淨的動物各七隻。\n答案：對`);
     expect(errors).toEqual([]);

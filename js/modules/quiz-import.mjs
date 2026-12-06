@@ -33,6 +33,7 @@
 //   A亞倫👈
 //   B約書亞
 //   C摩西👈
+// 雲柱也接受數字編號的選項（#751）：「1. 選項」「1、選項」「１．選項」，數字後面一定要有標點。
 
 import { MENU_MAX_QUANTITY } from "./quiz-question-types.mjs";
 
@@ -65,11 +66,23 @@ function parseOptionLine(line) {
   return match ? { letter: match[1].toUpperCase(), text: match[2].trim() } : null;
 }
 
+function toHalfWidthDigits(value) {
+  return String(value).replace(/[０-９]/g, digit => String.fromCharCode(digit.charCodeAt(0) - 0xFEE0));
+}
+
 // 出題同工的寫法（#728）：字母後面可以是全形標點、空白，或直接接文字（「A亞倫」）。
 // 沒標點時只認大寫、而且下一個字不是英文字母，免得把英文單字的開頭當成選項。
+// 數字編號（#751）一定要接標點、標點後面不能又是數字，免得「10條誡命」「1.5 倍」「3：16 節」被當成選項。
+// seq 是選項的順位（A／1 都是 0），用來檢查連號；letter 是「答案：」要對的編號。
 function parseLooseOptionLine(line) {
   const match = line.match(/^([A-Za-z])\s*[.、．)）:：]\s*(.+)$/) || line.match(/^([A-Z])(?![A-Za-z])\s*(.+)$/);
-  return match ? { letter: match[1].toUpperCase(), text: match[2].trim() } : null;
+  if (match) {
+    const letter = match[1].toUpperCase();
+    return { letter, text: match[2].trim(), kind: "letter", seq: letter.charCodeAt(0) - 65 };
+  }
+  const numbered = line.match(/^([0-9０-９]{1,2})\s*[.、．)）:：](?![0-9０-９])\s*(.+)$/);
+  const number = numbered ? Number(toHalfWidthDigits(numbered[1])) : 0;
+  return number > 0 ? { letter: String(number), text: numbered[2].trim(), kind: "number", seq: number - 1 } : null;
 }
 
 // 選項後面的 👈（可帶膚色）＝正解
@@ -80,20 +93,17 @@ function parseAnswerLine(line) {
   return match ? match[1].trim() : null;
 }
 
-function nextLetter(letter) {
-  return String.fromCharCode(letter.charCodeAt(0) + 1);
-}
-
-// 第一行一定是題幹；選項從第一個選項行開始。寬鬆寫法優先找「A 後面接著 B」，
-// 題幹裡剛好有一行以 A 開頭時不會被切走；找不到才退回第一個 A（之後的跳號會被報出來）。
+// 第一行一定是題幹；選項從第一個選項行開始。寬鬆寫法優先找「A 後面接著 B」（或「1 後面接著 2」），
+// 題幹裡剛好有一行以 A／1 開頭時不會被切走；找不到才退回第一個 A／1（之後的跳號會被報出來）。
 function findOptionsStart(lines, parseOption, loose) {
   let firstA = -1;
   for (let index = 1; index < lines.length; index += 1) {
     const option = parseOption(lines[index]);
     if (!option) continue;
     if (!loose) return index;
-    if (option.letter !== "A") continue;
-    if (parseOption(lines[index + 1] || "")?.letter === "B") return index;
+    if (option.seq !== 0) continue;
+    const next = parseOption(lines[index + 1] || "");
+    if (next?.kind === option.kind && next.seq === 1) return index;
     if (firstA === -1) firstA = index;
   }
   return firstA;
@@ -102,8 +112,11 @@ function findOptionsStart(lines, parseOption, loose) {
 // type 是 null（沒寫題型標籤，只有 allowArrowMarks 時才會發生）：看正解有幾個決定單選或多選
 function parseSingleOrMultiple(lines, type, { arrowMarks = false } = {}) {
   const parseOption = arrowMarks ? parseLooseOptionLine : parseOptionLine;
+  const noOptionsMessage = arrowMarks
+    ? "找不到選項（格式須為「A. 選項文字」或「1. 選項文字」）"
+    : "找不到選項（格式須為「A. 選項文字」）";
   const start = findOptionsStart(lines, parseOption, arrowMarks);
-  if (start === -1) throw new Error("找不到選項（格式須為「A. 選項文字」）");
+  if (start === -1) throw new Error(noOptionsMessage);
   // #728：選項之前的行全部是題幹，分行保留
   const stem = lines.slice(0, start).join("\n");
   const options = [];
@@ -111,7 +124,10 @@ function parseSingleOrMultiple(lines, type, { arrowMarks = false } = {}) {
   let answerRaw = null;
   for (const line of lines.slice(start)) {
     const option = parseOption(line);
-    if (option && (!arrowMarks || option.letter === nextLetter(options[options.length - 1]?.letter || "@"))) {
+    if (option && arrowMarks && options.length && option.kind !== options[0].kind) {
+      throw new Error(`同一題的選項不要混用字母（A. B.）和數字（1. 2.）編號：${line}`);
+    }
+    if (option && (!arrowMarks || option.seq === options.length)) {
       if (arrowMarks && ANSWER_MARK.test(option.text)) {
         option.text = option.text.replace(ANSWER_MARK, "");
         marked.push(options.length);
@@ -124,7 +140,7 @@ function parseSingleOrMultiple(lines, type, { arrowMarks = false } = {}) {
     // 寬鬆寫法不悄悄丟掉看不懂的行（選項跳號、選項換行……）
     if (arrowMarks) throw new Error(`選項之後有看不懂的一行：${line}`);
   }
-  if (!options.length) throw new Error("找不到選項（格式須為「A. 選項文字」）");
+  if (!options.length) throw new Error(noOptionsMessage);
   if (marked.length && answerRaw) throw new Error("同一題不要同時用 👈 和「答案：」標正解");
   if (marked.some(index => !options[index].text)) throw new Error("👈 前面少了選項文字");
 
@@ -138,6 +154,8 @@ function parseSingleOrMultiple(lines, type, { arrowMarks = false } = {}) {
     throw new Error(arrowMarks ? "找不到正解：在正確的選項後面加 👈，或寫一行「答案：B」" : "找不到答案（格式須為「答案：B」）");
   }
 
+  // 數字編號的題目（#751）答案寫數字，全形也接受
+  if (arrowMarks) answerRaw = toHalfWidthDigits(answerRaw);
   const letters = options.map(option => option.letter);
   const answerLetters = answerRaw.split(/[,、，\s]+/).filter(Boolean).map(value => value.toUpperCase());
   const resolvedType = type || (answerLetters.length > 1 ? "multiple" : "single");
