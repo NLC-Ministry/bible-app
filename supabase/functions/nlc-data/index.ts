@@ -556,6 +556,9 @@ const COMMENTARY_REVIEW_RPC_FUNCTIONS = new Set([
   "get_commentary_review_notifications",
   "mark_commentary_review_notifications_read"
 ]);
+// 個人分頁「開啟管理後台」（#753）：呼叫者自己在不在後台唯讀名單上。參數只有 p_actor_id，一律由這裡注入
+// （前端傳的都丟掉），所以只查得到自己。
+const CONSOLE_VIEWER_STATUS_RPC = "get_my_console_viewer_status";
 // 管理頁「使用者基本資料」「權限管理」共用的名單（#395）。全教會範圍才放行；
 // 報名／隊伍明細只給 admin（使用者基本資料是 admin 限定）。參數一律由這裡注入。
 const ADMIN_USER_DIRECTORY_RPC = "get_admin_user_directory";
@@ -573,6 +576,7 @@ const RPC_FUNCTIONS = new Set([
   ...READING_STATS_RPC_FUNCTIONS,
   ...READING_ACTIVITY_RPC_FUNCTIONS,
   ...COMMENTARY_REVIEW_RPC_FUNCTIONS,
+  CONSOLE_VIEWER_STATUS_RPC,
   PLAN_READING_LOG_DIGEST_RPC,
   PLAN_STATS_ROSTER_RPC,
   PLAN_STATS_ROSTER_SUMMARY_RPC,
@@ -1230,6 +1234,8 @@ async function runRpcRequest(
     rpcArgs = buildPastoralOverviewArgs(body.args, visibleIds, profile.id);
   } else if (functionName === ADMIN_USER_DIRECTORY_RPC) {
     rpcArgs = { p_include_plan_details: isAdmin(profile), p_actor_id: profile.id };
+  } else if (functionName === CONSOLE_VIEWER_STATUS_RPC) {
+    rpcArgs = { p_actor_id: profile.id };
   } else if (functionName === "publish_global_plan_rules"
     || TEAM_RPC_FUNCTIONS.has(functionName)
     || QUIZ_RPC_FUNCTIONS.has(functionName)
