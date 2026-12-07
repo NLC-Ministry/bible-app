@@ -11,6 +11,7 @@ import { bindVoucherMerchantPage, refreshVoucherMerchantEntry, refreshVoucherMer
 import { createCommentaryReviewPage } from "./commentary-review.mjs";
 import { ensureOfflineBiblePack } from "../pwa/OfflineBibleControls.js";
 import { adminConsoleBase } from "../admin-console-link.mjs";
+import { createAdminConsoleEntry } from "./admin-console-entry.mjs";
 
 export const APP_SHARE_URL = "https://bible.newlife.org.tw/";
 
@@ -400,15 +401,24 @@ export function wireCheckAppUpdate({
   });
 }
 
-// 系統管理員：個人頁一列「開啟管理後台」（#551，系統管理功能都在後台）
+// 個人頁一列「開啟管理後台」（#551，系統管理功能都在後台）：系統管理員，或後台唯讀名單上的人（#753）
+const adminConsoleEntry = createAdminConsoleEntry({
+  getUser: () => state.currentUser || null,
+  isAdmin: user => typeof getUserRoleCode === "function" && getUserRoleCode(user) === "admin",
+  fetchViewerStatus: () => (typeof db !== "undefined" && typeof db.getMyConsoleViewerStatus === "function"
+    ? db.getMyConsoleViewerStatus()
+    : Promise.resolve({ success: false, isViewer: false })),
+  setVisible: visible => {
+    const group = document.getElementById("profile-admin-console-group");
+    const link = document.getElementById("profile-admin-console-entry");
+    if (!group || !link) return;
+    group.classList.toggle("hidden", !visible);
+    if (visible) link.href = `${adminConsoleBase(window.location.hostname)}/`;
+  }
+});
+
 function renderAdminConsoleEntry() {
-  const group = document.getElementById("profile-admin-console-group");
-  const link = document.getElementById("profile-admin-console-entry");
-  if (!group || !link) return;
-  const isAdmin = Boolean(state.currentUser) && typeof getUserRoleCode === "function"
-    && getUserRoleCode(state.currentUser) === "admin";
-  group.classList.toggle("hidden", !isAdmin);
-  if (isAdmin) link.href = `${adminConsoleBase(window.location.hostname)}/`;
+  void adminConsoleEntry.refresh();
 }
 
 export async function renderProfileView() {

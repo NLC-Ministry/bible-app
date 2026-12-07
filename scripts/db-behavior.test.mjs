@@ -5792,6 +5792,21 @@ describe("後台唯讀名單（admin_console_viewers，#742）", () => {
     await expect(asService(tx => tx.query(`SELECT * FROM public.admin_console_viewers`))).rejects.toThrow(/permission denied/);
     await expect(asService(tx => tx.query(`SELECT public.admin_api_assert_console_reader($1)`, [ids.admin]))).rejects.toThrow(/permission denied/);
   });
+
+  it("App 個人分頁的入口（#753）：回這個人在不在名單上，停用的帳號算不在；只給 service_role（nlc-data 注入本人）", async () => {
+    const status = (tx, actor) => tx.query(`SELECT public.get_my_console_viewer_status($1) AS v`, [actor]).then(({ rows: [row] }) => row.v);
+    expect(await asService(tx => status(tx, ids.member))).toBe(false);
+    expect(await withViewer(tx => status(tx, ids.member))).toBe(true);
+    expect(await withViewer(async tx => {
+      await asPostgres(tx, `UPDATE public.profiles SET is_active = FALSE WHERE id = $1`, [ids.member]);
+      return status(tx, ids.member);
+    })).toBe(false);
+    // 系統管理員的入口看角色，不看名單
+    expect(await asService(tx => status(tx, ids.admin))).toBe(false);
+    expect(await asService(tx => status(tx, null))).toBe(false);
+    await expect(as("authenticated", { sub: ids.memberAuth }, tx => status(tx, ids.member))).rejects.toThrow(/permission denied/);
+    await expect(as("anon", {}, tx => status(tx, null))).rejects.toThrow(/permission denied/);
+  });
 });
 
 describe("後台唯讀名單看測驗結果（#743）", () => {
