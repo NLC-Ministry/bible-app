@@ -7804,6 +7804,18 @@ db.getVoucherMerchantAccess = async function() {
   }
 };
 
+// 個人分頁「開啟管理後台」（#753）：我在不在後台唯讀名單上。nlc-data 注入本人 id，前端不傳參數。
+db.getMyConsoleViewerStatus = async function() {
+  if (!state.isSupabaseMode || !state.supabase) return { success: false, isViewer: false };
+  try {
+    const { data, error } = await state.supabase.rpc("get_my_console_viewer_status", {});
+    if (error) return { success: false, isViewer: false };
+    return { success: true, isViewer: data === true };
+  } catch (_error) {
+    return { success: false, isViewer: false };
+  }
+};
+
 db.getVoucherMerchantVouchers = async function(month) {
   return this._callLightningQuizRpc("get_voucher_merchant_vouchers", { p_month: month || null });
 };
