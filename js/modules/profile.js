@@ -12,6 +12,7 @@ import { createCommentaryReviewPage } from "./commentary-review.mjs";
 import { ensureOfflineBiblePack } from "../pwa/OfflineBibleControls.js";
 import { adminConsoleBase } from "../admin-console-link.mjs";
 import { createAdminConsoleEntry } from "./admin-console-entry.mjs";
+import { orgForDisplay } from "../data/profile-org-display.mjs";
 
 export const APP_SHARE_URL = "https://bible.newlife.org.tw/";
 
@@ -121,10 +122,8 @@ function isMemberHubManagedProfile() {
 }
 
 function userNeedsOrgSetup() {
-  const user = state.currentUser || {};
-  return !String(user.great_region || "").trim() &&
-    !String(user.pastoral_zone || "").trim() &&
-    !String(user.small_group || "").trim();
+  const org = orgForDisplay(state.currentUser);
+  return !org.great_region && !org.pastoral_zone && !org.small_group;
 }
 
 function applyProfileIdentitySkeletons() {
@@ -207,9 +206,7 @@ function paintProfileIdentityChrome() {
         ComponentSkeletonLoader.fill("profile-org", summaryOrg);
       }
     } else {
-      const region = user.great_region || "";
-      const zone = user.pastoral_zone || "";
-      const group = user.small_group || "";
+      const { great_region: region, pastoral_zone: zone, small_group: group } = orgForDisplay(user);
       summaryOrg.textContent = [region, zone, group].filter(Boolean).join(" / ") || orgUnset;
     }
   }
@@ -825,9 +822,10 @@ function renderPersonalInfoSubpage() {
     const el = document.getElementById(id);
     if (el) el.textContent = String(value || "").trim() || unset;
   };
-  setField("personal-info-great-region", user.great_region);
-  setField("personal-info-pastoral-zone", user.pastoral_zone);
-  setField("personal-info-small-group", user.small_group);
+  const org = orgForDisplay(user);
+  setField("personal-info-great-region", org.great_region);
+  setField("personal-info-pastoral-zone", org.pastoral_zone);
+  setField("personal-info-small-group", org.small_group);
   setField("personal-info-email", user.email);
   setField("personal-info-phone", user.phone);
 

@@ -251,11 +251,13 @@ function pickNameByLevelName(segments: any[], hints: string[]) {
 }
 
 /** Keep in sync with scripts/lib/nlc-profile-sync.mjs */
+// careChain is ordered bottom-up (index 0 is the member's own small group), so
+// match the level name first; depth is only a fallback (#711).
 function orgFromCareChain(careChain: any[]) {
   return {
-    great_region: pickNameByDepth(careChain, LEVEL_DEPTH.great_region),
-    pastoral_zone: pickNameByDepth(careChain, LEVEL_DEPTH.pastoral_zone),
-    small_group: pickNameByDepth(careChain, LEVEL_DEPTH.small_group)
+    great_region: pickNameByLevelName(careChain, LEVEL_NAME_HINTS.great_region) || pickNameByDepth(careChain, LEVEL_DEPTH.great_region),
+    pastoral_zone: pickNameByLevelName(careChain, LEVEL_NAME_HINTS.pastoral_zone) || pickNameByDepth(careChain, LEVEL_DEPTH.pastoral_zone),
+    small_group: pickNameByLevelName(careChain, LEVEL_NAME_HINTS.small_group) || pickNameByDepth(careChain, LEVEL_DEPTH.small_group)
   };
 }
 
