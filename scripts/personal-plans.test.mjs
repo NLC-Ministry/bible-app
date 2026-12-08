@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  currentMigrationSql,
   functionStatements,
   latestFunctionDefinition,
   migrationFiles,
@@ -15,8 +16,8 @@ import { isRetiredPlanRecord } from "../js/production-cleanup.mjs";
 // 規則本身的行為測試在 js/data/personal-plans.test.mjs。
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = path => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "\n");
-const migrationFile = readdirSync(join(root, "supabase/migrations")).find(name => name.endsWith("_personal_reading_plans.sql"));
-const migration = migrationFile ? read(`supabase/migrations/${migrationFile}`) : "";
+// 函式換成現在的定義（#756 改寫了讀經活動三支）；欄位、約束、授權照原檔
+const migration = currentMigrationSql("20261010153702_personal_reading_plans.sql").replace(/\r\n/g, "\n");
 const db = read("js/db.js");
 const plan = read("js/modules/plan.js");
 const html = read("index.html");
