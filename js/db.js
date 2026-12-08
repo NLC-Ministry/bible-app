@@ -11,6 +11,7 @@ import {
   isUsableBootSnapshot
 } from './data/boot-snapshot.mjs';
 import { DEFAULT_PAGE_SIZE, isLastPage, normalizePageSize } from './data/pagination.mjs';
+import { serverOrgFromProfile } from './data/profile-org-display.mjs';
 import { filterLogsToPlanBooks, getConfirmedReadingRound, getCurrentRoundChapterProgress } from './data/current-round-progress.mjs';
 import {
   buildMergedUserFromRosterSummary,
@@ -1274,6 +1275,8 @@ const db = {
     state.currentUser.great_region = profile.great_region || state.currentUser.great_region || "";
     state.currentUser.pastoral_zone = profile.pastoral_zone || state.currentUser.pastoral_zone || "";
     state.currentUser.small_group = profile.small_group || state.currentUser.small_group || "";
+    // 個人頁顯示用的伺服器原值（#711）：空值也要記，加入計畫／團隊的檢查看的就是這份。
+    state.currentUser.server_org = serverOrgFromProfile(profile) || state.currentUser.server_org || null;
     const roleCode = profile.role_definition?.code || (typeof getRoleDefinition === "function" ? getRoleDefinition(profile.role_id)?.code : "") || "";
     state.currentUser.managed_regions = profile.managed_regions || (roleCode === "great_zone_leader" ? (profile.great_region || "") : "") || state.currentUser.managed_regions || "";
     state.currentUser.managed_zones = profile.managed_zones || (roleCode === "zone_leader" ? (profile.pastoral_zone || "") : "") || state.currentUser.managed_zones || "";
@@ -2391,6 +2394,7 @@ const db = {
           great_region: state.currentUser.great_region,
           pastoral_zone: state.currentUser.pastoral_zone,
           small_group: state.currentUser.small_group,
+          server_org: state.currentUser.server_org || null,
           role_id: state.currentUser.role_id,
           role_definition: state.currentUser.role_definition
         }));

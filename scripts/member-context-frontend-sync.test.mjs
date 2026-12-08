@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { orgForDisplay, serverOrgFromProfile } from "../js/data/profile-org-display.mjs";
 
 const dbSource = fs.readFileSync("js/db.js", "utf8");
 const authSource = fs.readFileSync("js/auth.js", "utf8");
@@ -35,10 +36,11 @@ function extractConst(source, signature) {
 function loadApplyNlcProfile(state) {
   const method = extractFunction(dbSource, "applyNlcProfile(profile, lockedFields = null) {")
     .replace("applyNlcProfile(profile, lockedFields = null)", "function applyNlcProfile(profile, lockedFields = null)");
-  return new Function("state", "getDisplayName", "getRoleDefinition", `return (${method});`)(
+  return new Function("state", "getDisplayName", "getRoleDefinition", "serverOrgFromProfile", `return (${method});`)(
     state,
     profile => String(profile.name || "").trim(),
-    roleId => roleId ? { id: roleId, code: "member", label: "一般組員" } : null
+    roleId => roleId ? { id: roleId, code: "member", label: "一般組員" } : null,
+    serverOrgFromProfile
   );
 }
 
@@ -132,6 +134,25 @@ describe("member context frontend sync metadata", () => {
     expect(state.currentUser.role_definition.code).toBe("member");
     expect(state.currentUser.member_context_leadership_display_label).toBe("教會牧者");
     expect(state.currentUser.member_context_leadership_assignments).toBe(assignments);
+  });
+
+  it("keeps the remembered org on currentUser but shows the server's blank pastoral zone (#711)", () => {
+    const state = { currentUser: {} };
+    const apply = loadApplyNlcProfile(state);
+    const ctx = { refreshRoleDependentUI() {} };
+    apply.call(ctx, { id: "profile-1", great_region: "北區", pastoral_zone: "士林", small_group: "喜樂小組" });
+    apply.call(ctx, { id: "profile-1", great_region: "", pastoral_zone: "", small_group: "" });
+    expect(state.currentUser.pastoral_zone).toBe("士林");
+    expect(orgForDisplay(state.currentUser)).toEqual({ great_region: "", pastoral_zone: "", small_group: "" });
+  });
+
+  it("keeps the last server org when a payload carries no org fields (#711)", () => {
+    const state = { currentUser: {} };
+    const apply = loadApplyNlcProfile(state);
+    const ctx = { refreshRoleDependentUI() {} };
+    apply.call(ctx, { id: "profile-1", great_region: "北區", pastoral_zone: "士林", small_group: "" });
+    apply.call(ctx, { id: "profile-1", name: "小明" });
+    expect(orgForDisplay(state.currentUser).pastoral_zone).toBe("士林");
   });
 
   it("renders the authoritative Hub display label first", () => {
