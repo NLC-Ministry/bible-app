@@ -5738,6 +5738,75 @@ describe("後台唯讀名單（admin_console_viewers，#742）", () => {
     ]);
   });
 
+  // #756：外層檢查放行名單，但裡面呼叫的函式只認系統管理員 → 唯讀的人被擋（首頁、報表出錯）。
+  // 每一支用 admin_api_assert_console_reader 的函式都要在這裡用唯讀身分實際跑一次（含裡面呼叫的函式）。
+  const VIEWER_TEAM = "40000000-0000-4000-8000-000000000756";
+  const VIEWER_READ_CALLS = {
+    "admin_api_home_counts(p_actor_id uuid, p_global_plan_id uuid)": [`SELECT public.admin_api_home_counts($1, $2) AS r`, "plan"],
+    "admin_api_plan_info(p_actor_id uuid, p_global_plan_id uuid)": [`SELECT public.admin_api_plan_info($1, $2) AS r`, "plan"],
+    "admin_api_plan_options(p_actor_id uuid)": [`SELECT public.admin_api_plan_options($1) AS r`],
+    "admin_api_plan_people(p_actor_id uuid, p_actor_role text, p_global_plan_id uuid, p_preset_key text, p_audit boolean, p_request_id text)":
+      [`SELECT public.admin_api_plan_people($1, 'member', $2, NULL, TRUE, 'req-756') AS r`, "plan"],
+    "admin_api_plan_quiz(p_actor_id uuid, p_global_plan_id uuid, p_preset_key text)": [`SELECT public.admin_api_plan_quiz($1, $2, NULL) AS r`, "plan"],
+    "admin_api_reading_usage(p_actor_id uuid, p_from date, p_to date)": [`SELECT public.admin_api_reading_usage($1, CURRENT_DATE - 6, CURRENT_DATE) AS r`],
+    "admin_api_registration_stats(p_actor_id uuid, p_global_plan_id uuid)": [`SELECT public.admin_api_registration_stats($1, $2) AS r`, "plan"],
+    "admin_api_team_detail(p_actor_id uuid, p_actor_role text, p_team_id uuid, p_preset_key text, p_request_id text)":
+      [`SELECT public.admin_api_team_detail($1, 'member', $2, NULL, 'req-756') AS r`, "team"],
+    "admin_api_team_history(p_actor_id uuid, p_team_id uuid)": [`SELECT public.admin_api_team_history($1, $2) AS r`, "team"],
+    "admin_api_team_info(p_actor_id uuid, p_team_id uuid)": [`SELECT public.admin_api_team_info($1, $2) AS r`, "team"],
+    "admin_api_team_lineage(p_actor_id uuid, p_team_id uuid)": [`SELECT public.admin_api_team_lineage($1, $2) AS r`, "team"],
+    "admin_api_team_list(p_actor_id uuid, p_actor_role text, p_global_plan_id uuid, p_preset_key text, p_request_id text)":
+      [`SELECT public.admin_api_team_list($1, 'member', $2, NULL, 'req-756') AS r`, "plan"],
+    "admin_api_team_search(p_actor_id uuid, p_query text)": [`SELECT public.admin_api_team_search($1, '測試') AS r`]
+  };
+  const runViewerReads = actor => asService(async tx => {
+    await setViewer(tx, ids.admin, ids.member, true);
+    await asPostgres(tx,
+      `INSERT INTO public.reading_teams (id, global_plan_id, division, name, captain_id, invite_code) VALUES ($1, $2, 3, '唯讀測試隊', $3, 'VIEW75601')`,
+      [VIEWER_TEAM, ids.plan, ids.other]);
+    const out = {};
+    for (const [fn, [sql, extra]] of Object.entries(VIEWER_READ_CALLS)) {
+      const params = [actor, ...(extra === "plan" ? [ids.plan] : extra === "team" ? [VIEWER_TEAM] : [])];
+      await tx.exec(`SAVEPOINT viewer_read`);
+      try {
+        const { rows: [row] } = await tx.query(sql, params);
+        out[fn] = { ok: true, result: row.r };
+        await tx.exec(`RELEASE SAVEPOINT viewer_read`);
+      } catch (error) {
+        out[fn] = { ok: false, error: String(error.message) };
+        await tx.exec(`ROLLBACK TO SAVEPOINT viewer_read`);
+      }
+    }
+    return out;
+  });
+
+  it("每一支唯讀名單能讀的函式，唯讀的人實際呼叫都成功（含裡面呼叫的函式，#756）", async () => {
+    const { rows } = await asService(tx => asPostgres(tx,
+      `SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS f
+       FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.prosrc LIKE '%admin_api_assert_console_reader(%' ORDER BY 1`));
+    // 新增用 admin_api_assert_console_reader 的函式要加進 VIEWER_READ_CALLS
+    expect(rows.map(row => row.f)).toEqual(Object.keys(VIEWER_READ_CALLS).sort());
+    const out = await runViewerReads(ids.member);
+    const failed = Object.entries(out).filter(([, value]) => !value.ok).map(([fn, value]) => `${fn}: ${value.error}`);
+    expect(failed).toEqual([]);
+    // 首頁：唯讀的人不算小測驗那一格
+    expect(out["admin_api_home_counts(p_actor_id uuid, p_global_plan_id uuid)"].result.quiz).toBeNull();
+  });
+
+  it("系統管理員的首頁照舊有小測驗那一格；不在名單上的人呼叫統計函式仍被擋（#756）", async () => {
+    const home = await asService(tx => tx.query(`SELECT public.admin_api_home_counts($1, $2) AS r`, [ids.admin, ids.plan]));
+    expect(home.rows[0].r.quiz).toEqual(expect.objectContaining({ date: expect.any(String) }));
+    await expect(asService(tx => tx.query(`SELECT public.admin_get_reading_activity(CURRENT_DATE - 6, CURRENT_DATE, $1)`, [ids.other])))
+      .rejects.toThrow(/reading_activity_admin_required/);
+    await expect(asService(tx => tx.query(`SELECT public.admin_get_reading_activity_l7(CURRENT_DATE, $1)`, [ids.other])))
+      .rejects.toThrow(/reading_activity_admin_required/);
+    await expect(asService(tx => tx.query(`SELECT public.admin_get_reading_hour_heatmap(CURRENT_DATE - 6, CURRENT_DATE, $1)`, [ids.other])))
+      .rejects.toThrow(/reading_activity_admin_required/);
+    await expect(asService(tx => tx.query(`SELECT public.get_admin_registration_statistics($1, $2)`, [ids.plan, ids.other])))
+      .rejects.toThrow(/registration_statistics_admin_required/);
+  });
+
   it("名單上的人：讀的函式放行；會改資料的、名單本身都擋（forbidden）", async () => {
     const options = await withViewer(tx => planOptions(tx, ids.member));
     expect(options.rows[0].result).toBeTruthy();

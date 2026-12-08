@@ -194,14 +194,14 @@ describe("reading activity wiring", () => {
     expect(nlcData).toContain("|| READING_ACTIVITY_RPC_FUNCTIONS.has(functionName)");
   });
 
-  it("checks role = admin in SQL, revokes anon, and counts only plan reading logs in Taiwan time", () => {
-    // 三支後來被 #473（排除個人計畫）改寫過：驗現在的定義（#458）。
+  it("checks admin or the read-only list in SQL, revokes anon, and counts only plan reading logs in Taiwan time", () => {
+    // 三支後來被 #473（排除個人計畫）、#756（唯讀名單也能看）改寫過：驗現在的定義（#458）。
     for (const [sql, signature] of [
       [currentMigrationSql("20261007110629_reading_activity_dau_wau_mau.sql"), "admin_get_reading_activity(date, date, uuid)"],
       [currentMigrationSql("20261007110640_reading_activity_l7.sql"), "admin_get_reading_activity_l7(date, uuid)"],
       [currentMigrationSql("20261007110649_reading_hour_heatmap.sql"), "admin_get_reading_hour_heatmap(date, date, uuid)"]
     ]) {
-      expect(sql).toContain("IS DISTINCT FROM 'admin'");
+      expect(sql).toContain("IF NOT public._quiz_results_reader(actor_id) THEN");
       expect(sql).toContain(`REVOKE ALL ON FUNCTION public.${signature} FROM PUBLIC, anon, authenticated;`);
       expect(sql).toContain(`GRANT EXECUTE ON FUNCTION public.${signature} TO authenticated, service_role;`);
       expect(sql).toContain("l.plan_id IS NOT NULL");

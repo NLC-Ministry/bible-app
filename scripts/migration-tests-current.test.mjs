@@ -30,6 +30,9 @@ const ALLOWED_RAW_READS = {
   },
   "scripts/admin-api-stats.test.mjs": {
     "20261015021009_admin_api_stats.sql": "檔名只用來比對相依順序；授權與內容走 latestFunctionDefinition",
+    // #756 改寫了讀經活動三支與 get_admin_registration_statistics
+    "20261010153702_personal_reading_plans.sql": "檔名只用來比對相依順序，不讀內容",
+    "20260929093001_drop_profiles_is_demo.sql": "檔名只用來比對相依順序，不讀內容",
   },
   "scripts/team-debug.test.mjs": {
     "20261014041833_admin_api_team_debug.sql": "只驗這支檔案自己的函式清單與 helper 的授權；六個 action 的內容與授權走 latestFunctionDefinition",

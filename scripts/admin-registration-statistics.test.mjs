@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { currentMigrationSql } from "./migration-sql.mjs";
+import { currentMigrationSql, latestFunctionDefinition } from "./migration-sql.mjs";
 import { readLegacyIndexHtml } from "./lib/legacy-markup.mjs";
 
 const migration = currentMigrationSql("0052_admin_registration_statistics.sql");
 const summaryMigration = currentMigrationSql("0055_admin_registration_summary.sql");
 const teamCountsMigration = currentMigrationSql("0080_admin_registration_team_counts.sql");
-// 最新定義：#263 刪掉示範帳號欄位時改寫的版本
-const latestMigration = readFileSync("supabase/migrations/20260929093001_drop_profiles_is_demo.sql", "utf8");
 const orgSortOrderMigration = readFileSync("supabase/migrations/0133_org_display_sort_order.sql", "utf8");
 const edge = readFileSync("supabase/functions/nlc-data/index.ts", "utf8");
 const db = readFileSync("js/db.js", "utf8");
@@ -28,10 +26,7 @@ describe("admin registration statistics", () => {
   });
 
   it("latest definition (#263) counts active accounts without the removed demo filter", () => {
-    const text = latestMigration.replace(/\r\n/g, "\n");
-    const start = text.indexOf("CREATE OR REPLACE FUNCTION public.get_admin_registration_statistics(");
-    const block = text.slice(start, text.indexOf("-- ──", start + 1));
-    expect(start).toBeGreaterThanOrEqual(0);
+    const block = latestFunctionDefinition("get_admin_registration_statistics").text.replace(/\r\n/g, "\n");
     // 三個統計 CTE（總計／牧區／大區）的母體都只剩 is_active = TRUE
     expect(block.match(/WHERE profile\.is_active = TRUE\n {2}\), signed_up_profiles AS/g)).toHaveLength(3);
     expect(block).toContain("reading_plan.global_plan_id = p_global_plan_id");
@@ -39,7 +34,8 @@ describe("admin registration statistics", () => {
   });
 
   it("keeps the report admin-only across direct and Member Hub auth paths", () => {
-    expect(migration).toContain("actor_role IS DISTINCT FROM 'admin'");
+    // SQL 放行系統管理員與後台唯讀名單（#756，後台報表）；App 經 nlc-data 仍只給系統管理員（下面的 ADMIN_RPC_FUNCTIONS）
+    expect(migration).toContain("IF NOT public._quiz_results_reader(actor_id) THEN");
     expect(migration).toContain("registration_statistics_admin_required");
     expect(edge).toContain('"get_admin_registration_statistics"');
     expect(edge).toContain("ADMIN_RPC_FUNCTIONS.has(functionName) && !isAdmin(profile)");
