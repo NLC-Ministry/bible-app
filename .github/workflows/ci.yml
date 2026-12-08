@@ -100,7 +100,7 @@ jobs:
             echo "找不到 ${HEAD_SHA} 通過的 CI，照常測試"
           fi
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # 版本只寫在 .node-version（#597）：本機、CI、正式站建置（vercel build 用 runner 的 Node）一致
           node-version-file: .node-version
