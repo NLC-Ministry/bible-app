@@ -26,6 +26,20 @@ describe("plan-join error messages (js/db.js)", () => {
     expect(fn).toContain('"加入讀經計畫失敗："');
   });
 
+  it("#754: pastoral-zone blocks re-sync Member Hub once and word the message by Member Hub's next step", () => {
+    const planMapper = db.slice(db.indexOf("_planJoinErrorMessage(error)"), db.indexOf("async joinPresetPlan("));
+    const teamMapper = db.slice(db.indexOf("_readingTeamErrorMessage(error)"), db.indexOf("READING_TEAM_MUTATING_RPCS"));
+    expect(planMapper).toContain("plan_requires_pastoral_zone: pastoralZoneRequiredMessage(state.currentUser)");
+    expect(teamMapper).toContain("plan_requires_pastoral_zone: pastoralZoneRequiredMessage(state.currentUser)");
+
+    const rpc = db.slice(db.indexOf("async _callReadingTeamRpc("), db.indexOf("_isReadingTeamAuthError(error) {"));
+    expect(rpc).toContain("await this._retryAfterMemberHubSync(callOnce)");
+    expect(rpc).toContain("sync: () => this.syncNlcSessionWithSupabase(true)");
+
+    const joinFn = db.slice(db.indexOf("async joinPresetPlan("), db.indexOf("async joinPlan("));
+    expect(joinFn).toMatch(/await this\._retryAfterMemberHubSync\(\(\) => state\.supabase\s*\.from\("reading_plans"\)\s*\.insert\(insertPayload\)/);
+  });
+
   it("routes both plan-insert failure paths through the mapper, not a raw concat", () => {
     const joinFn = db.slice(db.indexOf("async joinPresetPlan("), db.indexOf("async joinPlan("));
     expect(joinFn).toContain("showToast(this._planJoinErrorMessage(error))");
@@ -69,6 +83,15 @@ describe("explore list: region-cohort plans and a member with no region (js/modu
     expect(presetList).toMatch(/if \(isJoinBlocked\) \{\s*\n\s*openPlanDetailsDialog\(plan\);/);
     // no join action listener wiring beyond what an empty actions string yields
     expect(presetList).toContain('data-plan-card-action="solo-join"'); // still present for non-blocked cards
+  });
+
+  it("#754: a member awaiting Member Hub review gets a re-sync button instead of the Member Hub CTA", () => {
+    expect(presetList).toContain("const viewerAwaitingReview = isAwaitingMemberHubReview(state.currentUser)");
+    expect(presetList).toMatch(/viewerAwaitingReview\s*\n\s*\? \{ kind: "secondary", icon: "refresh", label: "同步會員資料"/);
+    expect(presetList).toMatch(/if \(viewerAwaitingReview\) \{\s*\n\s*void resyncMemberHubForPastoralZone\(\);/);
+    const resync = plan.slice(plan.indexOf("function resyncMemberHubForPastoralZone"), plan.indexOf("function isChapterReadForRound"));
+    expect(resync).toContain("db.syncNlcSessionWithSupabase(true)");
+    expect(resync).toContain("renderPresetPlansList()");
   });
 
   it("a missing-pastoral-zone card gets an actionable CTA to Member Hub, not a dialog", () => {

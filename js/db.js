@@ -20,6 +20,7 @@ import {
   rosterSummaryStats
 } from './data/plan-stats-roster-summary.mjs';
 import { isPlanProgressLocked } from './data/plan-progress-availability.mjs';
+import { pastoralZoneRequiredMessage, retryAfterMemberHubSync } from './data/pastoral-zone-gate.mjs';
 import { PLAN_CHECKIN_CLOSED_CODE, isPlanCheckInClosed, isPlanCheckInClosedForEveryone, isPlanMakeupOpen, normalizeGraceDays } from './data/plan-checkin-window.mjs';
 import {
   READING_LOG_DIGEST_RPC,
@@ -4270,7 +4271,8 @@ const db = {
       profile_required: "找不到你的帳號資料，請登出後再登入一次。",
       profile_identity_not_found: "找不到你的帳號資料，請登出後再登入一次。",
       plan_audience_restricted: "這個計畫只開放特定大區參加。如果你的牧區／大區資料還沒設定，請先到會員中心補齊，再回來加入。",
-      plan_requires_pastoral_zone: "這個階段開放前，請先到會員中心完成牧區設定，才能加入。",
+      // #754：正在等會員中心審核的人，不叫他「去完成牧區設定」。
+      plan_requires_pastoral_zone: pastoralZoneRequiredMessage(state.currentUser),
       campaign_stage_not_open: "這個計畫階段尚未開放報名，請稍後再試。",
       team_plan_not_found: "這個計畫目前未開放團隊報名。",
       team_statistics_admin_required: "目前無法查看這項團隊資料。",
@@ -4340,17 +4342,28 @@ const db = {
     if (!state.isSupabaseMode || !state.supabase) {
       return { success: false, message: "登入後才能使用團隊報名。" };
     }
-    try {
-      const { data, error } = await state.supabase.rpc(functionName, args);
-      if (error) return { success: false, error, authExpired: this._isReadingTeamAuthError(error), message: this._readingTeamErrorMessage(error) };
-      if (this.READING_TEAM_MUTATING_RPCS.has(functionName)) {
-        this.invalidateLeaderboards();
-        window.dispatchEvent(new CustomEvent("reading-team:changed", { detail: { rpc: functionName } }));
+    const callOnce = async () => {
+      try {
+        return await state.supabase.rpc(functionName, args);
+      } catch (error) {
+        return { data: null, error };
       }
-      return { success: true, data };
-    } catch (error) {
-      return { success: false, error, authExpired: this._isReadingTeamAuthError(error), message: this._readingTeamErrorMessage(error) };
+    };
+    // #754：被牧區擋時，會員中心可能早就核准了、只是 App 的副本還沒同步——先同步再試一次。
+    const { data, error } = await this._retryAfterMemberHubSync(callOnce);
+    if (error) return { success: false, error, authExpired: this._isReadingTeamAuthError(error), message: this._readingTeamErrorMessage(error) };
+    if (this.READING_TEAM_MUTATING_RPCS.has(functionName)) {
+      this.invalidateLeaderboards();
+      window.dispatchEvent(new CustomEvent("reading-team:changed", { detail: { rpc: functionName } }));
     }
+    return { success: true, data };
+  },
+
+  _retryAfterMemberHubSync(run) {
+    return retryAfterMemberHubSync(run, {
+      sync: () => this.syncNlcSessionWithSupabase(true),
+      getUser: () => state.currentUser
+    });
   },
 
   // 團隊對話框靠這個決定按鈕是「重新登入」還是「重新載入」（#648：看代碼，不比對訊息文字）。
@@ -5837,7 +5850,8 @@ const db = {
     const raw = String(error && (error.message || error.error || error.details) || error || "");
     const messages = {
       plan_audience_restricted: "這個計畫只開放特定大區參加。如果你的牧區／大區資料還沒設定，請先到會員中心補齊，再回來加入。",
-      plan_requires_pastoral_zone: "這個階段開放前，請先到會員中心完成牧區設定，才能加入。",
+      // #754：正在等會員中心審核的人，不叫他「去完成牧區設定」。
+      plan_requires_pastoral_zone: pastoralZoneRequiredMessage(state.currentUser),
       campaign_stage_not_open: "這個計畫階段尚未開放報名，請稍後再試。",
       campaign_stage_progress_not_open: "這個計畫階段尚未開放，暫時無法加入或記錄進度。",
       profile_required: "找不到你的帳號資料，請登出後再登入一次。",
@@ -5964,11 +5978,12 @@ const db = {
             state.activePlan = newPlanObj;
             localStorage.setItem("selected_plan_key", presetKey);
           } else {
-            const { data: dbPlan, error } = await state.supabase
+            // #754：被牧區擋時先同步會員中心再試一次（核准了、副本還沒更新的人就直接加入）。
+            const { data: dbPlan, error } = await this._retryAfterMemberHubSync(() => state.supabase
               .from("reading_plans")
               .insert(insertPayload)
               .select("id, user_id, global_plan_id, name, start_date, end_date, target_books, preset_key, current_round, is_fixed, reading_days_per_week, rest_weekdays")
-              .single();
+              .single());
 
             if (error) {
               console.error("Failed to insert plan in Supabase:", error);

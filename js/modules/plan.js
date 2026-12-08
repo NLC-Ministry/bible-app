@@ -22,6 +22,7 @@ import {
 import { checkPlanRecoveryEligibility, planRecoveryOffer, startPlanRecovery } from "../plan-recovery.mjs";
 import { createReaderBottomDwellController, observeReaderEndSentinel } from "./reader-bottom-dwell.mjs";
 import { isPlanProgressLocked } from "../data/plan-progress-availability.mjs";
+import { hasPastoralZone, isAwaitingMemberHubReview } from "../data/pastoral-zone-gate.mjs";
 import { canCreatePersonalPlan, isPersonalPlan, personalPlanErrorMessage } from "../data/personal-plans.mjs";
 import { openPersonalPlanDialog } from "./personal-plan-dialog.mjs";
 import { applyDeletePlanButtonKind } from "./plan-options-menu.mjs";
@@ -2552,7 +2553,10 @@ function renderPresetPlansList() {
   const markPastoralZoneSetup = plan => {
     [plan.id, plan.globalPlanId, plan.presetKey, plan.name].filter(Boolean).forEach(v => pastoralZoneSetupPlanKeys.add(String(v)));
   };
-  const viewerPastoralZoneMissing = !String((state.currentUser && state.currentUser.pastoral_zone) || "").trim();
+  const viewerPastoralZoneMissing = !hasPastoralZone(state.currentUser);
+  // #754：會籍還在會員中心審核的人，不叫他「去會員中心設定」，改給同步按鈕
+  // （核准後 App 的副本要同步才會更新）。
+  const viewerAwaitingReview = isAwaitingMemberHubReview(state.currentUser);
 
   const visiblePlans = sourcePlans.filter(plan => {
     if (!plan) return false;
@@ -2693,7 +2697,9 @@ function renderPresetPlansList() {
         needsPastoralZoneSetup && {
           icon: "personBox",
           label: "\u5831\u540d\u689d\u4ef6",
-          value: "\u9019\u500b\u968e\u6bb5\u9700\u8981\u5148\u8a2d\u5b9a\u7267\u5340\u624d\u80fd\u52a0\u5165\uff0c\u8acb\u5230\u6703\u54e1\u4e2d\u5fc3\u88dc\u9f4a\u8cc7\u6599\u3002",
+          value: viewerAwaitingReview
+            ? "你的會籍申請正在由教會審核。審核通過後，按下方「同步會員資料」就能加入。"
+            : "\u9019\u500b\u968e\u6bb5\u9700\u8981\u5148\u8a2d\u5b9a\u7267\u5340\u624d\u80fd\u52a0\u5165\uff0c\u8acb\u5230\u6703\u54e1\u4e2d\u5fc3\u88dc\u9f4a\u8cc7\u6599\u3002",
           tone: "warning"
         },
         isManagerOnly && {
@@ -2711,7 +2717,9 @@ function renderPresetPlansList() {
       ]),
       actions: showPastoralZoneCta
         ? renderPlanCardActions([
-            { kind: "secondary", icon: "signpost", label: "前往會員中心設定牧區", action: "member-hub-pastoral-zone" }
+            viewerAwaitingReview
+              ? { kind: "secondary", icon: "refresh", label: "同步會員資料", action: "member-hub-pastoral-zone" }
+              : { kind: "secondary", icon: "signpost", label: "前往會員中心設定牧區", action: "member-hub-pastoral-zone" }
           ])
         : isJoinBlocked
         ? ""
@@ -2721,7 +2729,12 @@ function renderPresetPlansList() {
     });
 
     // 缺牧區這種「補資料就能繼續」的狀況，直接開會員中心，不彈計畫詳情視窗。
+    // 等審核的人：同步一次會員中心再重畫清單（核准了就直接變成可加入）。
     const goSetPastoralZone = () => {
+      if (viewerAwaitingReview) {
+        void resyncMemberHubForPastoralZone();
+        return;
+      }
       if (typeof auth !== "undefined" && typeof auth.openMemberHub === "function") {
         auth.openMemberHub("onboarding");
       }
@@ -2763,6 +2776,30 @@ function renderPresetPlansList() {
   });
 
   if (typeof hydrateIcons === "function") hydrateIcons(container);
+}
+
+// #754：探索卡片「同步會員資料」。核准後 App 的牧區副本要同步才會更新。
+let memberHubResyncInFlight = null;
+function resyncMemberHubForPastoralZone() {
+  if (memberHubResyncInFlight) return memberHubResyncInFlight;
+  if (typeof db === "undefined" || typeof db.syncNlcSessionWithSupabase !== "function") return Promise.resolve();
+  loader.show("正在同步會員資料...");
+  memberHubResyncInFlight = db.syncNlcSessionWithSupabase(true)
+    .then(() => {
+      renderPresetPlansList();
+      showToast(hasPastoralZone(state.currentUser)
+        ? "已同步會員資料，現在可以加入了。"
+        : "已同步會員資料，教會還在審核你的會籍申請，通過後再按一次同步。");
+    })
+    .catch(err => {
+      console.error("Member Hub resync failed:", err);
+      showToast("同步會員中心失敗，請稍後再試。");
+    })
+    .finally(() => {
+      loader.hide();
+      memberHubResyncInFlight = null;
+    });
+  return memberHubResyncInFlight;
 }
 
 function isChapterReadForRound(ch, round) {
