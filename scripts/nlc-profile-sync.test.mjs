@@ -52,6 +52,34 @@ describe("orgFromCareChain", () => {
   });
 });
 
+describe("orgFromCareChain level names first (#711)", () => {
+  it("maps a bottom-up careChain (small group first) by levelName, not by array position", () => {
+    const careChain = [
+      { nodeId: "3", name: "喜樂小組", levelName: "小組" },
+      { nodeId: "2", name: "士林牧區", levelName: "牧區" },
+      { nodeId: "1", name: "北大區", levelName: "大區" }
+    ];
+    expect(orgFromCareChain(careChain)).toEqual({
+      great_region: "北大區",
+      pastoral_zone: "士林牧區",
+      small_group: "喜樂小組"
+    });
+  });
+
+  it("prefers levelName over a levelDepth counted from the member's own node", () => {
+    const careChain = [
+      { nodeId: "3", name: "喜樂小組", levelDepth: 0, levelName: "小組" },
+      { nodeId: "2", name: "士林牧區", levelDepth: 1, levelName: "牧區" },
+      { nodeId: "1", name: "北大區", levelDepth: 2, levelName: "大區" }
+    ];
+    expect(orgFromCareChain(careChain)).toEqual({
+      great_region: "北大區",
+      pastoral_zone: "士林牧區",
+      small_group: "喜樂小組"
+    });
+  });
+});
+
 describe("orgFromHomePath", () => {
   it("maps path segments by levelName", () => {
     const path = [
