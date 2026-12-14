@@ -2,6 +2,7 @@
 // 不是新題型——任何題型的 payload 都可以帶；目前只有雲柱測驗會用到。
 // 選項圖片（#709）：單選／多選的 payload.optionImages = [{ src } | null, …]，和 options 一樣長；
 // options 仍是文字（給檢討、統計、正解文字用，舊版 App 也照樣能顯示）。
+// 圖上區塊（#761）：payload.optionRegions，會友直接點題目附圖上的物件作答（見 getOptionRegions）。
 // 圖片來源只接受兩種：站內 assets/ 底下的靜態檔，或後台上傳到本站 Supabase 公開 bucket
 // quiz-images 的檔案（#585，檔名是隨機 UUID）。題目內容是管理員寫的，但仍不讓它變成
 // 任意外部網址或 javascript: 連結。
@@ -72,6 +73,82 @@ export function getOptionImages(payload) {
     return src ? { src } : null;
   });
   return images.some(Boolean) ? images : null;
+}
+
+// 圖上區塊（#761）：單選／多選的 payload.optionRegions = [{ x, y, w, h } | null, …]，和 options
+// 一樣長；座標是相對題目附圖寬高的 0–1 比例，所以圖怎麼縮放都對得上。每個選項都有合法區塊
+// （而且題目有合法附圖）才算圖上點選題，會友直接點圖作答；作答格式和計分完全沿用單選／多選。
+const REGION_MIN_SIZE = 0.01;
+
+/** 一個區塊 → 四捨五入到小數 4 位的 { x, y, w, h }；超出圖片、太小、不是數字回傳 null。 */
+export function normalizeOptionRegion(region) {
+  if (!region || typeof region !== "object") return null;
+  const values = ["x", "y", "w", "h"].map(key => Number(region[key]));
+  if (!values.every(Number.isFinite)) return null;
+  const [x, y, w, h] = values.map(value => Math.round(value * 10000) / 10000);
+  if (x < 0 || y < 0 || w < REGION_MIN_SIZE || h < REGION_MIN_SIZE) return null;
+  if (x + w > 1.0001 || y + h > 1.0001) return null;
+  return { x, y, w, h };
+}
+
+/**
+ * payload.optionRegions → 和 options 一樣長的區塊陣列；題目沒有合法附圖、或有任何選項
+ * 沒有合法區塊，就回傳 null（照一般選項顯示，不會出現點不到的選項）。
+ */
+export function getOptionRegions(payload) {
+  if (!payload || typeof payload !== "object" || !Array.isArray(payload.optionRegions)) return null;
+  if (!getQuestionImage(payload)) return null;
+  const options = Array.isArray(payload.options) ? payload.options : [];
+  if (options.length < 2) return null;
+  const regions = options.map((_, index) => normalizeOptionRegion(payload.optionRegions[index]));
+  return regions.every(Boolean) ? regions : null;
+}
+
+function regionStyle(region) {
+  const pct = value => `${Math.round(value * 1000000) / 10000}%`;
+  return `left:${pct(region.x)};top:${pct(region.y)};width:${pct(region.w)};height:${pct(region.h)}`;
+}
+
+/**
+ * 作答用的圖上區塊（#761）：區塊是蓋在圖上的 <label>，裡面包著隱藏的 radio/checkbox，
+ * 所以既有的作答讀取（input:checked）和事件綁定不用改。order：要畫的選項索引順序
+ * （影響鍵盤 Tab 順序；位置由區塊座標決定，打亂與否看不出來）。
+ */
+export function optionRegionsAnswerHtml(payload, { name, multiple, order }) {
+  const image = getQuestionImage(payload);
+  const regions = getOptionRegions(payload);
+  if (!image || !regions) return "";
+  const options = payload.options || [];
+  const inputType = multiple ? "checkbox" : "radio";
+  const indices = Array.isArray(order) && order.length ? order : options.map((_, index) => index);
+  return `<div class="quiz-image-regions" data-quiz-image-regions>
+    <div class="quiz-image-regions__stage">
+      <img src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt)}" decoding="async" draggable="false">
+      ${indices.map((optionIndex, position) => `<label class="quiz-image-region" style="${regionStyle(regions[optionIndex])}">
+        <input type="${inputType}" name="${escapeHtml(name)}" value="${optionIndex}" class="quiz-image-region__input" aria-label="圖上第 ${position + 1} 個可選的地方">
+        <span class="quiz-image-region__box" aria-hidden="true"></span>
+      </label>`).join("")}
+    </div>
+    <p class="quiz-image-regions__hint">${multiple ? "直接點圖上的物件選取，可以選好幾個；再點一次取消。" : "直接點圖上的物件選取；點別的會換成那一個。"}</p>
+    <button type="button" class="quiz-image-regions__zoom" data-quiz-image-open data-quiz-image-src="${escapeHtml(image.src)}" data-quiz-image-alt="${escapeHtml(image.alt)}">放大看圖</button>
+  </div>`;
+}
+
+/** 檢討／後台用：同一張圖上標出每個區塊，mine／right 是選項索引陣列，labels 是區塊上的字。 */
+export function optionRegionsReviewHtml(payload, { mine = [], right = [], labels = null } = {}) {
+  const image = getQuestionImage(payload);
+  const regions = getOptionRegions(payload);
+  if (!image || !regions) return "";
+  return `<div class="quiz-image-regions quiz-image-regions--review">
+    <div class="quiz-image-regions__stage">
+      <img src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt)}" loading="lazy" decoding="async">
+      ${regions.map((region, index) => {
+        const cls = [mine.includes(index) ? "is-mine" : "", right.includes(index) ? "is-right" : ""].filter(Boolean).join(" ");
+        const label = labels ? labels[index] : "";
+        return `<span class="quiz-image-region quiz-image-region--static${cls ? ` ${cls}` : ""}" style="${regionStyle(region)}">${label ? `<span class="quiz-image-region__tag">${escapeHtml(label)}</span>` : ""}</span>`;
+      }).join("")}
+    </div>
+  </div>`;
 }
 
 /** 題幹下方的圖片；沒有圖或網址不合法時回傳空字串。 */
