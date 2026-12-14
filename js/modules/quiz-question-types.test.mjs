@@ -13,8 +13,13 @@ import {
   shuffleItems,
   createSeededRandom,
   arrangeOrderingItems,
-  arrangeMatchingColumns
+  arrangeMatchingColumns,
+  isFillAnswerCorrect,
+  normalizeFillAnswer,
+  fillAnswerList,
+  FILL_MAX_LENGTH
 } from "./quiz-question-types.mjs";
+import { renderQuestionReviewHtml } from "./quiz-review.mjs";
 
 describe("normalizeQuestion", () => {
   it("passes through an already type-aware question", () => {
@@ -498,5 +503,78 @@ describe("menu question (#612)", () => {
     for (let i = 0; i < 25; i += 1) plus.click();
     expect(lastResponse).toEqual({ I3: 20 });
     expect(plus.disabled).toBe(true);
+  });
+});
+
+// #762：雲柱填空題——會友自己輸入，判分規則和 SQL 的 _lightning_quiz_fill_matches 一致
+describe("fill question (#762)", () => {
+  const question = () => normalizeQuestion({ id: "f1", type: "fill", payload: { stem: "這 7 年小明的資產累積為多少？" }, answerKey: ["630"] });
+
+  it("is a supported type labelled 填空", () => {
+    expect(isSupportedQuestionType("fill")).toBe(true);
+  });
+
+  it("grades like the SQL side: spaces, full-width, thousands commas and a unit after a number are fine", () => {
+    for (const response of ["630", " 630 ", "６３０", "630舍克勒", "630 舍克勒", "６３０　舍克勒", "630元"]) {
+      expect(isAnswerCorrect("fill", ["630"], response), response).toBe(true);
+      expect(isFillAnswerCorrect(["630"], response), response).toBe(true);
+    }
+    expect(isFillAnswerCorrect(["1120"], "1,120")).toBe(true);
+    for (const response of ["6300", "63", "630.5", "770", "約630", "", "   "]) {
+      expect(isFillAnswerCorrect(["630"], response), response).toBe(false);
+    }
+    expect(isFillAnswerCorrect(["摩西", "梅瑟"], "梅 瑟")).toBe(true);
+    expect(isFillAnswerCorrect(["Moses"], "ｍｏｓｅｓ")).toBe(true);
+    expect(isFillAnswerCorrect(["摩西"], "摩西五經")).toBe(false);
+    expect(isFillAnswerCorrect(["630"], 630)).toBe(false);
+    expect(isFillAnswerCorrect(["630"], "630" + "字".repeat(300))).toBe(false);
+  });
+
+  it("normalizeFillAnswer and fillAnswerList", () => {
+    expect(normalizeFillAnswer(" ６３０　舍克勒 ")).toBe("630舍克勒");
+    expect(normalizeFillAnswer("1,120,000")).toBe("1120000");
+    expect(fillAnswerList(" 630 \n\n630\r\n630舍克勒")).toEqual(["630", "630舍克勒"]);
+  });
+
+  it("renders one text input; typing reports the trimmed text; Enter does not submit", () => {
+    document.body.innerHTML = `<form>${renderQuestionFieldsetHtml(question(), 0)}</form>`;
+    const fieldset = document.querySelector("fieldset");
+    const input = fieldset.querySelector("[data-fill-input]");
+    expect(fieldset.querySelectorAll("input")).toHaveLength(1);
+    expect(input.type).toBe("text");
+    expect(input.getAttribute("maxlength")).toBe(String(FILL_MAX_LENGTH));
+
+    let response = "untouched";
+    bindQuestionFieldset(fieldset, "fill", value => { response = value; });
+    input.value = "  630舍克勒 ";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(response).toBe("630舍克勒");
+    expect(readResponseFromFieldset(fieldset, "fill")).toBe("630舍克勒");
+
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    input.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+
+    input.value = "   ";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(response).toBeNull();
+  });
+
+  it("counts as complete only with some text, and displays the answer / accepted answers", () => {
+    expect(isResponseComplete("fill", "630")).toBe(true);
+    expect(isResponseComplete("fill", "  ")).toBe(false);
+    expect(isResponseComplete("fill", null)).toBe(false);
+    expect(formatResponseForDisplay("fill", {}, " 630舍克勒 ")).toBe("630舍克勒");
+    expect(formatResponseForDisplay("fill", {}, ["630", "630舍克勒"])).toBe("630、630舍克勒");
+    expect(formatResponseForDisplay("fill", {}, null)).toBe("未作答");
+  });
+
+  it("the review shows my answer and the accepted answers", () => {
+    document.body.innerHTML = renderQuestionReviewHtml(question(), { response: "770", result: "wrong" });
+    const text = document.querySelector(".exam-result__fill").textContent;
+    expect(text).toContain("你的答案：770");
+    expect(text).toContain("正確答案：630");
+    document.body.innerHTML = renderQuestionReviewHtml(question(), { response: "630舍克勒", result: "correct" });
+    expect(document.querySelector(".exam-result__fill .is-mine").classList.contains("is-right")).toBe(true);
   });
 });
