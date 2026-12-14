@@ -1666,18 +1666,23 @@ function openAdminQuizRegionEditor(fieldset, row) {
   editor.setAttribute('role', 'dialog');
   editor.setAttribute('aria-modal', 'true');
   editor.setAttribute('aria-label', `框選「${label}」的區塊`);
+  // 選項文字、圖片網址都是編輯器裡打的字：用 textContent／屬性放進去，不經過 innerHTML（CodeQL js/xss-through-dom）
   editor.innerHTML = `
     <div class="admin-region-editor__bar">
-      <span>在圖上拖曳，框出第 ${activeIndex + 1} 個選項「${adminQuizEscape(label)}」</span>
+      <span data-region-title></span>
       <button type="button" data-region-cancel>取消</button>
       <button type="button" data-region-save ${draft ? '' : 'disabled'}>完成</button>
     </div>
     <div class="admin-region-editor__scroll">
       <div class="admin-region-editor__stage" data-region-stage>
-        <img src="${adminQuizEscape(image.src)}" alt="${adminQuizEscape(image.alt)}" draggable="false">
+        <img draggable="false">
         <div data-region-layer></div>
       </div>
     </div>`;
+  editor.querySelector('[data-region-title]').textContent = `在圖上拖曳，框出第 ${activeIndex + 1} 個選項「${label}」`;
+  const stageImage = editor.querySelector('[data-region-stage] img');
+  stageImage.src = image.src;
+  stageImage.alt = image.alt;
   const stage = editor.querySelector('[data-region-stage]');
   const layer = editor.querySelector('[data-region-layer]');
   const saveButton = editor.querySelector('[data-region-save]');
