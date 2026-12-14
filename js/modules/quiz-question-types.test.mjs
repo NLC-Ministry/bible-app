@@ -13,8 +13,16 @@ import {
   shuffleItems,
   createSeededRandom,
   arrangeOrderingItems,
-  arrangeMatchingColumns
+  arrangeMatchingColumns,
+  isFillAnswerCorrect,
+  normalizeFillAnswer,
+  fillAnswerList,
+  FILL_MAX_LENGTH,
+  FILL_UNIT_MAX_LENGTH,
+  fillPayloadExtras,
+  sanitizeFillNumericInput
 } from "./quiz-question-types.mjs";
+import { renderQuestionReviewHtml } from "./quiz-review.mjs";
 
 describe("normalizeQuestion", () => {
   it("passes through an already type-aware question", () => {
@@ -498,5 +506,156 @@ describe("menu question (#612)", () => {
     for (let i = 0; i < 25; i += 1) plus.click();
     expect(lastResponse).toEqual({ I3: 20 });
     expect(plus.disabled).toBe(true);
+  });
+});
+
+// #762：雲柱填空題——會友自己輸入，判分規則和 SQL 的 _lightning_quiz_fill_matches 一致
+describe("fill question (#762)", () => {
+  const question = () => normalizeQuestion({ id: "f1", type: "fill", payload: { stem: "這 7 年小明的資產累積為多少？" }, answerKey: ["630"] });
+
+  it("is a supported type labelled 填空", () => {
+    expect(isSupportedQuestionType("fill")).toBe(true);
+  });
+
+  it("grades like the SQL side: spaces, full-width, thousands commas and a unit after a number are fine", () => {
+    for (const response of ["630", " 630 ", "６３０", "630舍克勒", "630 舍克勒", "６３０　舍克勒", "630元"]) {
+      expect(isAnswerCorrect("fill", ["630"], response), response).toBe(true);
+      expect(isFillAnswerCorrect(["630"], response), response).toBe(true);
+    }
+    expect(isFillAnswerCorrect(["1120"], "1,120")).toBe(true);
+    for (const response of ["6300", "63", "630.5", "770", "約630", "", "   "]) {
+      expect(isFillAnswerCorrect(["630"], response), response).toBe(false);
+    }
+    expect(isFillAnswerCorrect(["摩西", "梅瑟"], "梅 瑟")).toBe(true);
+    expect(isFillAnswerCorrect(["Moses"], "ｍｏｓｅｓ")).toBe(true);
+    expect(isFillAnswerCorrect(["摩西"], "摩西五經")).toBe(false);
+    expect(isFillAnswerCorrect(["630"], 630)).toBe(false);
+    expect(isFillAnswerCorrect(["630"], "630" + "字".repeat(300))).toBe(false);
+  });
+
+  it("normalizeFillAnswer and fillAnswerList", () => {
+    expect(normalizeFillAnswer(" ６３０　舍克勒 ")).toBe("630舍克勒");
+    expect(normalizeFillAnswer("1,120,000")).toBe("1120000");
+    expect(fillAnswerList(" 630 \n\n630\r\n630舍克勒")).toEqual(["630", "630舍克勒"]);
+  });
+
+  it("renders one text input; typing reports the trimmed text; Enter does not submit", () => {
+    document.body.innerHTML = `<form>${renderQuestionFieldsetHtml(question(), 0)}</form>`;
+    const fieldset = document.querySelector("fieldset");
+    const input = fieldset.querySelector("[data-fill-input]");
+    expect(fieldset.querySelectorAll("input")).toHaveLength(1);
+    expect(input.type).toBe("text");
+    expect(input.getAttribute("maxlength")).toBe(String(FILL_MAX_LENGTH));
+
+    let response = "untouched";
+    bindQuestionFieldset(fieldset, "fill", value => { response = value; });
+    input.value = "  630舍克勒 ";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(response).toBe("630舍克勒");
+    expect(readResponseFromFieldset(fieldset, "fill")).toBe("630舍克勒");
+
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    input.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+
+    input.value = "   ";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(response).toBeNull();
+  });
+
+  it("counts as complete only with some text, and displays the answer / accepted answers", () => {
+    expect(isResponseComplete("fill", "630")).toBe(true);
+    expect(isResponseComplete("fill", "  ")).toBe(false);
+    expect(isResponseComplete("fill", null)).toBe(false);
+    expect(formatResponseForDisplay("fill", {}, " 630舍克勒 ")).toBe("630舍克勒");
+    expect(formatResponseForDisplay("fill", {}, ["630", "630舍克勒"])).toBe("630、630舍克勒");
+    expect(formatResponseForDisplay("fill", {}, null)).toBe("未作答");
+  });
+
+  it("the review shows my answer and the accepted answers", () => {
+    document.body.innerHTML = renderQuestionReviewHtml(question(), { response: "770", result: "wrong" });
+    const text = document.querySelector(".exam-result__fill").textContent;
+    expect(text).toContain("你的答案：770");
+    expect(text).toContain("正確答案：630");
+    document.body.innerHTML = renderQuestionReviewHtml(question(), { response: "630舍克勒", result: "correct" });
+    expect(document.querySelector(".exam-result__fill .is-mine").classList.contains("is-right")).toBe(true);
+  });
+});
+
+describe("fill question: numbers only and a unit after the box (#764)", () => {
+  const numeric = (extra = {}) => normalizeQuestion({ id: "f2", type: "fill", payload: { stem: "這 7 年小明的資產累積為多少？", ...extra }, answerKey: ["630"] });
+
+  it("fillPayloadExtras marks numericOnly only when every accepted answer is a whole number, and keeps a trimmed unit", () => {
+    expect(fillPayloadExtras(["630"], "")).toEqual({ numericOnly: true });
+    expect(fillPayloadExtras(["630", "１,１２０"], " 舍克勒 ")).toEqual({ numericOnly: true, unit: "舍克勒" });
+    expect(fillPayloadExtras(["630舍克勒"], "")).toEqual({});
+    expect(fillPayloadExtras(["630", "六百三十"], "")).toEqual({});
+    expect(fillPayloadExtras(["63.5"], "")).toEqual({});
+    expect(fillPayloadExtras(["摩西"], "  ")).toEqual({});
+    expect(fillPayloadExtras([], "")).toEqual({});
+    expect(fillPayloadExtras(["摩西"], "人")).toEqual({ unit: "人" });
+    expect(fillPayloadExtras(["630"], "字".repeat(30)).unit).toHaveLength(FILL_UNIT_MAX_LENGTH);
+  });
+
+  it("sanitizeFillNumericInput keeps only digits and turns full-width digits half-width", () => {
+    expect(sanitizeFillNumericInput("６３０舍克勒")).toBe("630");
+    expect(sanitizeFillNumericInput(" 6,30a.")).toBe("630");
+    expect(sanitizeFillNumericInput("舍克勒")).toBe("");
+  });
+
+  it("a numbers-only question asks for digits, shows the hint and the unit after the box, and drops anything else typed", () => {
+    document.body.innerHTML = `<form>${renderQuestionFieldsetHtml(numeric({ numericOnly: true, unit: "舍克勒" }), 0)}</form>`;
+    const fieldset = document.querySelector("fieldset");
+    const input = fieldset.querySelector("[data-fill-input]");
+    expect(input.getAttribute("inputmode")).toBe("numeric");
+    expect(input.getAttribute("placeholder")).toBe("輸入數字");
+    expect(fieldset.querySelector(".daily-quiz-fill__unit").textContent).toBe("舍克勒");
+    expect(input.nextElementSibling.classList.contains("daily-quiz-fill__unit")).toBe(true);
+    expect(fieldset.querySelector(".daily-quiz-fill__hint").textContent).toBe("只能輸入數字");
+
+    let response = "untouched";
+    bindQuestionFieldset(fieldset, "fill", value => { response = value; });
+    input.value = "６３０舍克勒";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(input.value).toBe("630");
+    expect(response).toBe("630");
+
+    // 中文輸入法組字中先不動，組完再濾
+    input.value = "630ㄕ";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    expect(input.value).toBe("630ㄕ");
+    input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    expect(input.value).toBe("630");
+    expect(response).toBe("630");
+
+    input.value = "舍克勒";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(input.value).toBe("");
+    expect(response).toBeNull();
+  });
+
+  it("a text answer question with no flag stays free text and has no hint or unit", () => {
+    document.body.innerHTML = `<form>${renderQuestionFieldsetHtml(numeric(), 0)}</form>`;
+    const fieldset = document.querySelector("fieldset");
+    const input = fieldset.querySelector("[data-fill-input]");
+    expect(input.hasAttribute("inputmode")).toBe(false);
+    expect(fieldset.querySelector(".daily-quiz-fill__unit")).toBeNull();
+    expect(fieldset.querySelector(".daily-quiz-fill__hint")).toBeNull();
+    bindQuestionFieldset(fieldset, "fill", () => {});
+    input.value = "摩西";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(input.value).toBe("摩西");
+  });
+
+  it("the unit is escaped and also follows my answer and the right answer in the review and the display text", () => {
+    document.body.innerHTML = `<form>${renderQuestionFieldsetHtml(numeric({ unit: "<b>舍克勒</b>" }), 0)}</form>`;
+    expect(document.querySelector(".daily-quiz-fill__unit b")).toBeNull();
+    document.body.innerHTML = renderQuestionReviewHtml(numeric({ numericOnly: true, unit: "舍克勒" }), { response: "770", result: "wrong" });
+    const text = document.querySelector(".exam-result__fill").textContent;
+    expect(text).toContain("你的答案：770 舍克勒");
+    expect(text).toContain("正確答案：630 舍克勒");
+    expect(formatResponseForDisplay("fill", { unit: "舍克勒" }, ["630"])).toBe("630 舍克勒");
+    expect(formatResponseForDisplay("fill", { unit: "舍克勒" }, "630")).toBe("630 舍克勒");
+    expect(formatResponseForDisplay("fill", { unit: "舍克勒" }, null)).toBe("未作答");
   });
 });

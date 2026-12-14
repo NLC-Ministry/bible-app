@@ -29,7 +29,7 @@ import { csvCell } from "./csv-cell.mjs";
 import { renderAdminCommentary } from "./admin-commentary.mjs";
 import { buildManagedScopeChoices, managedScopeErrorMessage } from "./admin-managed-scope-options.mjs";
 import { renderAdminReadingActivity } from "./admin-reading-activity.mjs";
-import { formatResponseForDisplay, normalizeQuestion, QUESTION_TYPE_LABELS, MENU_MAX_QUANTITY, shouldShuffleOptions } from "./quiz-question-types.mjs";
+import { FILL_UNIT_MAX_LENGTH, fillAnswerList, fillPayloadExtras, formatResponseForDisplay, normalizeQuestion, QUESTION_TYPE_LABELS, MENU_MAX_QUANTITY, shouldShuffleOptions } from "./quiz-question-types.mjs";
 import { renderQuizEvidenceHtml } from "./quiz-evidence.mjs";
 import { answerCorrectionNote, canCorrectAnswer, readCorrectionAnswerKey, renderAnswerCorrectionHtml } from "./quiz-answer-correction.mjs";
 import {
@@ -41,7 +41,7 @@ import {
 import {
   QUIZ_GENERATION_STAGES, quizGenerationElapsedSeconds, renderQuizGenerationErrorHtml, renderQuizGenerationProgressHtml
 } from "./quiz-generation-status.mjs";
-import { getOptionImages, getQuestionImage, questionImageHtml, installQuizImageViewer, quizImagePublicUrl } from "./quiz-image.mjs";
+import { getOptionImages, getOptionRegions, getQuestionImage, normalizeOptionRegion, optionRegionsReviewHtml, questionImageHtml, installQuizImageViewer, quizImagePublicUrl } from "./quiz-image.mjs";
 import { canUploadQuizImage, QUIZ_IMAGE_ACCEPT, QUIZ_OPTION_IMAGE_MAX_WIDTH, uploadQuizImageFile } from "./quiz-image-upload.mjs";
 import { mountDailyQuizTrial } from "./daily-quiz-trial.mjs";
 import {
@@ -1626,6 +1626,136 @@ async function uploadAdminQuizOptionImage(row, input) {
   }
 }
 
+// ── 圖上區塊（#761）────────────────────────────────────────────────────
+// 每個選項列在題目附圖上拖曳框出一個區塊（相對圖片寬高的 0–1 比例）。框選畫面是每次打開才
+// 建立的全螢幕層，關掉就移除；其他選項已框的區塊會一起畫出來（標選項編號），方便對齊。
+function readAdminQuizOptionRowRegion(row) {
+  const raw = row?.dataset.optionRegion;
+  if (!raw) return null;
+  try { return normalizeOptionRegion(JSON.parse(raw)); } catch (_) { return null; }
+}
+
+function setAdminQuizOptionRowRegion(row, region) {
+  if (!row) return;
+  if (region) row.dataset.optionRegion = JSON.stringify(region);
+  else delete row.dataset.optionRegion;
+  const slot = row.querySelector('[data-option-region-slot]');
+  if (slot) slot.outerHTML = renderAdminQuizOptionRegionSlotHtml(region);
+}
+
+function adminQuizRegionBoxHtml(region, label, extraClass = '') {
+  const pct = value => `${Math.round(value * 1000000) / 10000}%`;
+  return `<span class="quiz-image-region quiz-image-region--static${extraClass ? ` ${extraClass}` : ''}" style="left:${pct(region.x)};top:${pct(region.y)};width:${pct(region.w)};height:${pct(region.h)}"><span class="quiz-image-region__tag">${adminQuizEscape(label)}</span></span>`;
+}
+
+function openAdminQuizRegionEditor(fieldset, row) {
+  let image = null;
+  try { image = getQuestionImage({ image: JSON.parse(fieldset.dataset.lqImage || 'null') }); } catch (_) { image = null; }
+  if (!image) {
+    showToast('請先加入題目附圖，再在圖上框選。');
+    return;
+  }
+  const rows = Array.from(fieldset.querySelectorAll('[data-option-row]'));
+  const activeIndex = rows.indexOf(row);
+  const label = row.querySelector('[data-option-text]')?.value.trim() || `選項 ${activeIndex + 1}`;
+  let draft = readAdminQuizOptionRowRegion(row);
+
+  document.querySelector('.admin-region-editor')?.remove();
+  const editor = document.createElement('div');
+  editor.className = 'admin-region-editor';
+  editor.setAttribute('role', 'dialog');
+  editor.setAttribute('aria-modal', 'true');
+  editor.setAttribute('aria-label', `框選「${label}」的區塊`);
+  // 選項文字、圖片網址都是編輯器裡打的字：用 textContent／屬性放進去，不經過 innerHTML（CodeQL js/xss-through-dom）
+  editor.innerHTML = `
+    <div class="admin-region-editor__bar">
+      <span data-region-title></span>
+      <button type="button" data-region-cancel>取消</button>
+      <button type="button" data-region-save ${draft ? '' : 'disabled'}>完成</button>
+    </div>
+    <div class="admin-region-editor__scroll">
+      <div class="admin-region-editor__stage" data-region-stage>
+        <img draggable="false">
+        <div data-region-layer></div>
+      </div>
+    </div>`;
+  editor.querySelector('[data-region-title]').textContent = `在圖上拖曳，框出第 ${activeIndex + 1} 個選項「${label}」`;
+  const stageImage = editor.querySelector('[data-region-stage] img');
+  stageImage.src = image.src;
+  stageImage.alt = image.alt;
+  const stage = editor.querySelector('[data-region-stage]');
+  const layer = editor.querySelector('[data-region-layer]');
+  const saveButton = editor.querySelector('[data-region-save]');
+  const paint = () => {
+    layer.innerHTML = rows.map((other, index) => {
+      if (index === activeIndex) return draft ? adminQuizRegionBoxHtml(draft, String(index + 1), 'is-active') : '';
+      const region = readAdminQuizOptionRowRegion(other);
+      return region ? adminQuizRegionBoxHtml(region, String(index + 1)) : '';
+    }).join('');
+    saveButton.disabled = !draft;
+  };
+  const pointAt = event => {
+    const rect = stage.getBoundingClientRect();
+    const clamp = value => Math.min(1, Math.max(0, value));
+    return {
+      x: clamp((event.clientX - rect.left) / (rect.width || 1)),
+      y: clamp((event.clientY - rect.top) / (rect.height || 1))
+    };
+  };
+  let start = null;
+  let before = null;
+  stage.addEventListener('pointerdown', event => {
+    event.preventDefault();
+    start = pointAt(event);
+    before = draft;
+    try { stage.setPointerCapture(event.pointerId); } catch (_) {}
+  });
+  stage.addEventListener('pointermove', event => {
+    if (!start) return;
+    const point = pointAt(event);
+    draft = normalizeOptionRegion({
+      x: Math.min(start.x, point.x), y: Math.min(start.y, point.y),
+      w: Math.abs(point.x - start.x), h: Math.abs(point.y - start.y)
+    }) || before;
+    paint();
+  });
+  const finish = () => {
+    if (!start) return;
+    start = null;
+    paint();
+  };
+  stage.addEventListener('pointerup', finish);
+  stage.addEventListener('pointercancel', () => { draft = before; finish(); });
+
+  const close = () => {
+    editor.remove();
+    row.querySelector('[data-option-region-edit]')?.focus?.({ preventScroll: true });
+  };
+  editor.addEventListener('click', event => {
+    if (event.target.closest('[data-region-cancel]')) close();
+    else if (event.target.closest('[data-region-save]') && draft) {
+      setAdminQuizOptionRowRegion(row, draft);
+      close();
+    }
+  });
+  editor.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.stopPropagation(); close(); }
+  });
+  document.body.appendChild(editor);
+  paint();
+  editor.querySelector('[data-region-cancel]')?.focus?.({ preventScroll: true });
+}
+
+function bindAdminLightningQuizRegionEditor(fieldset) {
+  if (!fieldset) return;
+  fieldset.addEventListener('click', event => {
+    const row = event.target.closest('[data-option-row]');
+    if (!row) return;
+    if (event.target.closest('[data-option-region-edit]')) openAdminQuizRegionEditor(fieldset, row);
+    else if (event.target.closest('[data-option-region-clear]')) setAdminQuizOptionRowRegion(row, null);
+  });
+}
+
 // #687：單選／多選可以關掉「打亂選項順序」（例如有「以上皆是」、選項有先後順序）。
 // 勾選框放在題型內容區外面，切換題型時才不會被重畫洗掉；其他題型一律打亂，所以隱藏。
 const isAdminLightningQuizShuffleType = type => type === 'single' || type === 'multiple';
@@ -1697,6 +1827,9 @@ function collectAdminLightningQuizQuestionContent(fieldset) {
     // 選項圖片（#709）：有任何一張才寫 optionImages，和 options 一樣長
     const images = rows.map(readAdminQuizOptionRowImage);
     const payload = images.some(Boolean) ? { stem, options, optionImages: images } : { stem, options };
+    // 圖上區塊（#761）：有任何一個才寫 optionRegions，和 options 一樣長（沒框的是 null，驗證會擋）
+    const regions = rows.map(readAdminQuizOptionRowRegion);
+    if (regions.some(Boolean)) payload.optionRegions = regions;
     if (type === 'single') {
       const correctIndex = rows.findIndex(row => row.querySelector('[data-option-correct]')?.checked);
       return { type, payload, answerKey: correctIndex };
@@ -1745,11 +1878,25 @@ function collectAdminLightningQuizQuestionContent(fieldset) {
     });
     return { type, payload: { stem, items }, answerKey };
   }
+  if (type === 'fill') {
+    // 填空（#762）：可接受的答案一行一個；答案全是數字 → 只能輸入數字，單位接在作答框後面（#764）
+    const answerKey = fillAnswerList(fieldset.querySelector('[data-fill-answers]')?.value);
+    const extras = fillPayloadExtras(answerKey, fieldset.querySelector('[data-fill-unit]')?.value);
+    return { type, payload: { stem, ...extras }, answerKey };
+  }
   return { type, payload: { stem }, answerKey: null };
+}
+
+// 圖上區塊（#761）框了一部分、或題目附圖被拿掉：會友會有點不到的選項，不能存
+function adminLightningQuizRegionsIncomplete(question) {
+  const payload = question?.payload;
+  return (question?.type === 'single' || question?.type === 'multiple')
+    && Array.isArray(payload?.optionRegions) && !getOptionRegions(payload);
 }
 
 function adminLightningQuizQuestionIsValid(question) {
   if (!question?.payload?.stem) return false;
+  if (adminLightningQuizRegionsIncomplete(question)) return false;
   switch (question.type) {
     case 'truefalse':
       return typeof question.answerKey === 'boolean';
@@ -1783,6 +1930,10 @@ function adminLightningQuizQuestionIsValid(question) {
       const entries = Object.entries(question.answerKey || {});
       return items.length >= 2 && items.every(item => item.text) && entries.length > 0
         && entries.every(([id, quantity]) => itemIds.has(id) && Number.isInteger(quantity) && quantity >= 1 && quantity <= MENU_MAX_QUANTITY);
+    }
+    case 'fill': {
+      const answers = Array.isArray(question.answerKey) ? question.answerKey : [];
+      return answers.length >= 1 && answers.length <= 10 && answers.every(answer => typeof answer === 'string' && answer && answer.length <= 100);
     }
     default:
       return false;
@@ -1971,6 +2122,7 @@ function openAdminLightningQuizEditor(question = null, { copy = false, prefill =
   } : null);
   bindAdminQuizCustomQuestionBlock(body.querySelector('fieldset'), () => {});
   bindAdminLightningQuizImageSection(body.querySelector('fieldset'));
+  bindAdminLightningQuizRegionEditor(body.querySelector('fieldset'));
   bindAdminLightningQuizShuffleToggle(body.querySelector('fieldset'));
   if (typeof hydrateIcons === 'function') hydrateIcons(body);
   if (heading) heading.textContent = copy ? '複製成新題（請選新的日期）' : question ? '編輯題目' : '新增題目';
@@ -2208,7 +2360,12 @@ function openAdminLightningQuizDetail(question) {
       ${adminLightningQuizStageBadge(stage)}
     </div>
     <p class="admin-lq-detail__stem">${escapeHTML(payload.stem || '')}</p>
-    ${questionImageHtml(payload)}
+    ${getOptionRegions(payload) && (question.questionType === 'single' || question.questionType === 'multiple')
+      ? optionRegionsReviewHtml(payload, {
+        right: question.questionType === 'single' ? [question.answerKey] : (Array.isArray(question.answerKey) ? question.answerKey : []),
+        labels: options.map((_, index) => String.fromCharCode(65 + index))
+      })
+      : questionImageHtml(payload)}
     ${options.length ? `<ol class="admin-lq-detail__options" type="A">${options.map((option, index) => {
       const optionImage = optionImages?.[index];
       const thumb = optionImage
@@ -2591,6 +2748,12 @@ export async function renderAdminLightningQuizQuestions() {
       return;
     }
     const question = fieldset ? collectAdminLightningQuizQuestion(fieldset) : null;
+    if (question && adminLightningQuizRegionsIncomplete(question)) {
+      showToast(getQuestionImage(question.payload)
+        ? '圖上區塊還沒框完：每個選項都要在圖上框一個區塊，或把框過的都清除。'
+        : '圖上區塊需要題目附圖：請先加入題目附圖，或把框過的區塊都清除。');
+      return;
+    }
     if (!question || !adminLightningQuizQuestionIsValid(question)) {
       showToast('請完整填寫題目內容（含正確答案）後再儲存。');
       return;
@@ -4299,7 +4462,7 @@ function adminQuizEscape(value) {
 // 匯入面板可以直接把解析結果塞進這裡的區塊，不用另外轉換。
 
 // 這個編輯器只有雲柱在用；選單題（#612）只有雲柱才有
-const ADMIN_QUIZ_CUSTOM_TYPE_LABELS = { truefalse: '是非', single: '單選', multiple: '多選', matching: '配對', ordering: '排序', menu: '選單' };
+const ADMIN_QUIZ_CUSTOM_TYPE_LABELS = { truefalse: '是非', single: '單選', multiple: '多選', matching: '配對', ordering: '排序', menu: '選單', fill: '填空' };
 
 function adminQuizCustomDefaultQuestion(type) {
   switch (type) {
@@ -4308,6 +4471,7 @@ function adminQuizCustomDefaultQuestion(type) {
     case 'matching': return { type, payload: { stem: '', left: [{ text: '' }, { text: '' }], right: [{ text: '' }, { text: '' }] }, answerKey: {}, explanation: '', verseRef: '' };
     case 'ordering': return { type, payload: { stem: '', items: [{ text: '' }, { text: '' }] }, answerKey: [], explanation: '', verseRef: '' };
     case 'menu': return { type, payload: { stem: '', items: [{ text: '' }, { text: '' }] }, answerKey: {}, explanation: '', verseRef: '' };
+    case 'fill': return { type, payload: { stem: '' }, answerKey: [], explanation: '', verseRef: '' };
     default: return { type: 'single', payload: { stem: '', options: ['', '', '', ''] }, answerKey: 0, explanation: '', verseRef: '' };
   }
 }
@@ -4326,10 +4490,21 @@ function renderAdminQuizOptionImageSlotHtml(image) {
   </div>`;
 }
 
-function renderAdminQuizCustomOptionRowHtml(text = '', checked = false, { imageSlot = false, image = null } = {}) {
-  const slot = imageSlot ? renderAdminQuizOptionImageSlotHtml(image) : '';
+// 圖上區塊（#761）：雲柱編輯器的選項列可以在題目附圖上框一個區塊；目前的區塊存在選項列的
+// data-option-region（JSON），存檔時才組成 payload.optionRegions。
+function renderAdminQuizOptionRegionSlotHtml(region) {
+  return `<div class="admin-quiz-option-region" data-option-region-slot>
+    <span>${region ? '圖上區塊：已框選' : '圖上區塊：未框選（要會友直接點圖作答才需要）'}</span>
+    <button type="button" class="secondary-btn" data-option-region-edit>${region ? '重新框選' : '在圖上框選'}</button>
+    ${region ? '<button type="button" class="secondary-btn" data-option-region-clear>清除區塊</button>' : ''}
+  </div>`;
+}
+
+function renderAdminQuizCustomOptionRowHtml(text = '', checked = false, { imageSlot = false, image = null, region = null } = {}) {
+  const slot = imageSlot ? renderAdminQuizOptionImageSlotHtml(image) + renderAdminQuizOptionRegionSlotHtml(region) : '';
   const imageAttr = imageSlot && image ? ` data-option-image="${adminQuizEscape(image.src)}"` : '';
-  return `<div class="admin-quiz-custom-option-row${imageSlot ? ' admin-quiz-custom-option-row--image' : ''}" data-option-row${imageAttr}>
+  const regionAttr = imageSlot && region ? ` data-option-region="${adminQuizEscape(JSON.stringify(region))}"` : '';
+  return `<div class="admin-quiz-custom-option-row${imageSlot ? ' admin-quiz-custom-option-row--image' : ''}" data-option-row${imageAttr}${regionAttr}>
     <input type="checkbox" data-option-correct ${checked ? 'checked' : ''}>
     <input class="form-control" data-option-text value="${adminQuizEscape(text)}" placeholder="選項文字">
     <button type="button" class="icon-button icon-button--subtle" data-option-remove aria-label="移除選項"><span class="nlc-icon" data-icon="close" aria-hidden="true"></span></button>
@@ -4376,14 +4551,18 @@ function renderAdminQuizCustomQuestionBodyHtml(question, { optionImages = false 
       : new Set(Array.isArray(answerKey) ? answerKey : []);
     const options = payload.options && payload.options.length ? payload.options : ['', ''];
     const images = optionImages ? getOptionImages(payload) || [] : [];
+    const regions = optionImages && Array.isArray(payload.optionRegions) ? payload.optionRegions.map(normalizeOptionRegion) : [];
     const imageNote = optionImages && canUploadQuizImage()
       ? '選項可以加圖片，會友直接點圖作答；選項文字仍要填，作答時不顯示，檢討和統計會用。'
       : '';
+    const regionNote = optionImages
+      ? '要會友直接在題目附圖上點物件：先加題目附圖，再替「每個」選項按「在圖上框選」拖出一個框。'
+      : '';
     return `<div class="admin-quiz-custom-options" data-options>
-      ${options.map((text, i) => renderAdminQuizCustomOptionRowHtml(text, correctSet.has(i), { imageSlot: optionImages, image: images[i] || null })).join('')}
+      ${options.map((text, i) => renderAdminQuizCustomOptionRowHtml(text, correctSet.has(i), { imageSlot: optionImages, image: images[i] || null, region: regions[i] || null })).join('')}
     </div>
     <button type="button" class="secondary-btn" data-option-add>新增選項</button>
-    <p class="admin-daily-quiz-note">勾選核取方塊標記正確答案${type === 'single' ? '（只能選一個）' : '（可複選）'}。${imageNote}</p>`;
+    <p class="admin-daily-quiz-note">勾選核取方塊標記正確答案${type === 'single' ? '（只能選一個）' : '（可複選）'}。${imageNote}${regionNote}</p>`;
   }
   if (type === 'matching') {
     const left = payload.left && payload.left.length ? payload.left : [{ text: '' }, { text: '' }];
@@ -4418,6 +4597,14 @@ function renderAdminQuizCustomQuestionBodyHtml(question, { optionImages = false 
     </div>
     <button type="button" class="secondary-btn" data-menu-add>新增項目</button>
     <p class="admin-daily-quiz-note">每列填項目和正確數量（0～${MENU_MAX_QUANTITY}）；干擾項填 0。會友要替每個項目選數量，全部對才算答對，項目順序會被打亂。</p>`;
+  }
+  if (type === 'fill') {
+    // 填空（#762）：可接受的答案一行一個，判分時去空白、全形轉半形、英文不分大小寫
+    const answers = Array.isArray(answerKey) ? answerKey : [];
+    const unit = typeof payload.unit === 'string' ? payload.unit : '';
+    return `<label>正確答案（一行一個，任一個都算對）<textarea class="form-control" rows="3" data-fill-answers placeholder="例如：630">${adminQuizEscape(answers.join('\n'))}</textarea></label>
+    <label>單位（選填，顯示在作答框後面）<input type="text" class="form-control" data-fill-unit maxlength="${FILL_UNIT_MAX_LENGTH}" value="${adminQuizEscape(unit)}" placeholder="例如：舍克勒"></label>
+    <p class="admin-daily-quiz-note">會友自己輸入答案，不提供選項。比對時會忽略空白、全形半形和英文大小寫。正確答案全是數字時，會友只能輸入數字（手機會跳出數字鍵盤），單位請填在上面的欄位。</p>`;
   }
   return '';
 }

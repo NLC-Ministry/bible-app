@@ -1,7 +1,7 @@
 // 小測驗／大測驗共用的「題型一～五」定義：資料形狀、渲染、DOM 綁定、正確性比對。
 // 純函式模組，不依賴 window/state，方便兩邊呼叫也方便單元測試。
 
-import { getOptionImages, questionImageHtml } from "./quiz-image.mjs";
+import { getOptionImages, getOptionRegions, optionRegionsAnswerHtml, questionImageHtml } from "./quiz-image.mjs";
 //
 // 題目正規化後的形狀（跟 exam_questions.payload / answer_key 同一套慣例）：
 //   { id, type, payload: {...}, answerKey, explanation, verseRef }
@@ -12,8 +12,9 @@ import { getOptionImages, questionImageHtml } from "./quiz-image.mjs";
 //   matching   { [leftId]: rightId }
 //   ordering   string[]（item id 依作答排列順序）
 //   menu       { [itemId]: 數量 }（只記數量 > 0 的項目；雲柱才有，#612）
+//   fill       string（會友自己輸入；answerKey 是可接受答案的字串陣列；雲柱才有，#762）
 
-export const QUESTION_TYPES = ["truefalse", "single", "multiple", "matching", "ordering", "menu"];
+export const QUESTION_TYPES = ["truefalse", "single", "multiple", "matching", "ordering", "menu", "fill"];
 
 export const QUESTION_TYPE_LABELS = {
   truefalse: "是非",
@@ -21,8 +22,83 @@ export const QUESTION_TYPE_LABELS = {
   multiple: "多選",
   matching: "配對",
   ordering: "排序",
-  menu: "選單"
+  menu: "選單",
+  fill: "填空"
 };
+
+// 填空題（#762）作答的長度上限（伺服器超過 200 字直接判錯）
+export const FILL_MAX_LENGTH = 100;
+
+// 全形 ＇ 不轉（SQL 端的 translate 也沒轉），兩邊才一致
+const FULLWIDTH = /[\uFF01-\uFF06\uFF08-\uFF5E]/g;
+
+/**
+ * 填空答案的整理，和 SQL 的 public._lightning_quiz_fill_normalize 一致：全形英數符號轉半形、
+ * 去掉所有空白、去掉數字的千分位逗號、英文轉小寫。
+ */
+export function normalizeFillAnswer(value) {
+  return String(value ?? "")
+    .replace(FULLWIDTH, character => String.fromCharCode(character.charCodeAt(0) - 0xFEE0))
+    .replace(/\u3000/g, "")
+    .replace(/\s+/g, "")
+    .toLowerCase()
+    .replace(/(\d),(?=\d{3}(\D|$))/g, "$1");
+}
+
+/** 填空判分（和 SQL 的 public._lightning_quiz_fill_matches 一致）；純數字正解後面接單位也算對。 */
+export function isFillAnswerCorrect(answerKey, response) {
+  if (!Array.isArray(answerKey) || typeof response !== "string" || response.length > 200) return false;
+  const answer = normalizeFillAnswer(response);
+  if (!answer) return false;
+  return answerKey.some(accepted => {
+    if (typeof accepted !== "string") return false;
+    const key = normalizeFillAnswer(accepted);
+    if (!key) return false;
+    if (answer === key) return true;
+    return /^\d+(\.\d+)?$/.test(key) && answer.startsWith(key) && !/^[0-9.]/.test(answer.slice(key.length));
+  });
+}
+
+// 填空的單位（#764）：顯示在作答框後面，例如「舍克勒」
+export const FILL_UNIT_MAX_LENGTH = 10;
+
+/**
+ * 後台存檔時替填空題 payload 加的欄位（#764）：可接受的答案整理後都是整數 → numericOnly
+ * （會友的作答框只能打數字）；有填單位 → unit。會友交卷前拿不到正解，只能靠 payload 判斷。
+ */
+export function fillPayloadExtras(answerKey, unit) {
+  const extras = {};
+  const answers = Array.isArray(answerKey) ? answerKey : [];
+  if (answers.length && answers.every(answer => typeof answer === "string" && /^\d+$/.test(normalizeFillAnswer(answer)))) {
+    extras.numericOnly = true;
+  }
+  const trimmed = String(unit ?? "").trim().slice(0, FILL_UNIT_MAX_LENGTH);
+  if (trimmed) extras.unit = trimmed;
+  return extras;
+}
+
+/** 只能輸入數字的作答框（#764）：全形數字轉半形，其他字元都拿掉。 */
+export function sanitizeFillNumericInput(value) {
+  return String(value ?? "")
+    .replace(/[\uFF10-\uFF19]/g, character => String.fromCharCode(character.charCodeAt(0) - 0xFEE0))
+    .replace(/\D+/g, "");
+}
+
+function fillUnit(payload) {
+  return typeof payload?.unit === "string" ? payload.unit.trim() : "";
+}
+
+/** 填空的答案後面接單位（#764），例如「630 舍克勒」 */
+export function withFillUnit(text, payload) {
+  const unit = fillUnit(payload);
+  return unit ? `${text} ${unit}` : text;
+}
+
+/** 後台填的可接受答案（一行一個）→ 去前後空白、空行和重複。 */
+export function fillAnswerList(value) {
+  const lines = Array.isArray(value) ? value : String(value ?? "").split(/\r?\n/);
+  return [...new Set(lines.map(line => String(line ?? "").trim()).filter(Boolean))];
+}
 
 // 選單題（#612）每個項目的數量上限：所有題目一樣，不讓出題者每題自訂（上限會洩漏答案）
 export const MENU_MAX_QUANTITY = 20;
@@ -65,6 +141,10 @@ export function formatResponseForDisplay(type, payload, response) {
       const order = Array.isArray(response) ? response.map(text) : [];
       return order.length ? order.join(" → ") : "未作答";
     }
+    case "fill":
+      // 作答是字串；正解是可接受答案的陣列（後台顯示正解時也走這裡）
+      if (Array.isArray(response)) return response.length ? response.map(answer => withFillUnit(answer, payload)).join("、") : "未作答";
+      return typeof response === "string" && response.trim() ? withFillUnit(response.trim(), payload) : "未作答";
     case "menu": {
       const chosen = Object.entries(menuQuantities(response));
       const text = id => (payload.items || []).find(item => item.id === id)?.text ?? id;
@@ -246,6 +326,8 @@ export function isResponseComplete(type, response, payload = {}) {
     }
     case "menu":
       return Object.keys(menuQuantities(response)).length > 0;
+    case "fill":
+      return typeof response === "string" && response.trim().length > 0;
     default:
       return false;
   }
@@ -266,6 +348,7 @@ export function isAnswerCorrect(type, answerKey, response) {
     return a.length === b.length && a.every((value, index) => String(value) === String(b[index]));
   }
   if (type === "menu") return deepEqual(menuQuantities(answerKey), menuQuantities(response));
+  if (type === "fill") return isFillAnswerCorrect(answerKey, response);
   return false;
 }
 
@@ -358,7 +441,15 @@ export function renderQuestionFieldsetHtml(question, index, { shuffleSeed } = {}
   const { id, type, payload } = question;
   const random = createSeededRandom(shuffleSeed ? `${shuffleSeed}:${id}` : null);
   const legend = `${index + 1}. ${escapeHtml(payload.stem)}`;
-  const body = (() => {
+  // 圖上區塊（#761）：附圖本身就是作答區，不再另外放一張題目附圖
+  const regionsHtml = (type === "single" || type === "multiple") && getOptionRegions(payload)
+    ? optionRegionsAnswerHtml(payload, {
+      name: type === "multiple" ? `q-${id}[]` : `q-${id}`,
+      multiple: type === "multiple",
+      order: shouldShuffleOptions(payload) ? shuffleItems((payload.options || []).map((_, optionIndex) => optionIndex), random) : null
+    })
+    : "";
+  const body = regionsHtml || (() => {
     switch (type) {
       case "truefalse":
         return `<div class="daily-quiz-options daily-quiz-options--truefalse">
@@ -397,6 +488,20 @@ export function renderQuestionFieldsetHtml(question, index, { shuffleSeed } = {}
           <div class="exam-order-pool" data-order-pool>${orderZoneHtml(pool.map(item => orderChipHtml(item)), ORDER_EMPTY_POOL)}</div>
         </div>`;
       }
+      case "fill":
+      {
+        // 填空（#762）：不提供選項，會友自己輸入；Enter 不送出（由表單的送出鈕負責）
+        // 正解是數字的題目只能打數字（#764），單位接在作答框後面
+        const numericOnly = payload.numericOnly === true;
+        const unit = fillUnit(payload);
+        const label = unit ? `輸入你的答案，單位是${unit}` : "輸入你的答案";
+        return `<div class="daily-quiz-fill">
+          <div class="daily-quiz-fill__row">
+            <input type="text" class="form-control daily-quiz-fill__input" data-fill-input${numericOnly ? ' data-fill-numeric inputmode="numeric" pattern="[0-9]*"' : ""} name="q-${escapeHtml(id)}" maxlength="${FILL_MAX_LENGTH}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" placeholder="${numericOnly ? "輸入數字" : "輸入你的答案"}" aria-label="${escapeHtml(label)}">${unit ? `<span class="daily-quiz-fill__unit" aria-hidden="true">${escapeHtml(unit)}</span>` : ""}
+          </div>${numericOnly ? `
+          <p class="daily-quiz-fill__hint">只能輸入數字</p>` : ""}
+        </div>`;
+      }
       case "menu":
         // 項目順序打亂，免得出題者把正解寫在前面就被看出來
         return `<div class="daily-quiz-menu" data-menu-root>
@@ -410,7 +515,7 @@ export function renderQuestionFieldsetHtml(question, index, { shuffleSeed } = {}
 
   return `<fieldset class="daily-quiz-question" data-question-id="${escapeHtml(id)}" data-question-type="${escapeHtml(type)}">
     <legend>${legend}</legend>
-    ${questionImageHtml(payload)}
+    ${regionsHtml ? "" : questionImageHtml(payload)}
     ${body}
   </fieldset>`;
 }
@@ -442,6 +547,10 @@ export function readResponseFromFieldset(fieldsetEl, type) {
     case "ordering": {
       return Array.from(fieldsetEl.querySelectorAll("[data-order-answer] [data-item-id]")).map(chip => chip.getAttribute("data-item-id"));
     }
+    case "fill": {
+      const value = fieldsetEl.querySelector("[data-fill-input]")?.value ?? "";
+      return value.trim() ? value.trim() : null;
+    }
     case "menu": {
       const quantities = {};
       fieldsetEl.querySelectorAll("[data-menu-item-id]").forEach(row => {
@@ -466,6 +575,36 @@ export function bindQuestionFieldset(fieldsetEl, type, onChange) {
   if (type === "truefalse" || type === "single" || type === "multiple") {
     fieldsetEl.addEventListener("change", emit);
     return () => fieldsetEl.removeEventListener("change", emit);
+  }
+
+  if (type === "fill") {
+    const input = fieldsetEl.querySelector("[data-fill-input]");
+    if (!input) return () => {};
+    // 手機鍵盤按 Enter 只收起鍵盤，不直接送出（避免還沒確認就交卷）
+    const onKeydown = event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        input.blur();
+      }
+    };
+    // 只能打數字（#764）：輸入法組字中先不動，組完（compositionend）再濾掉數字以外的字
+    const numeric = input.hasAttribute("data-fill-numeric");
+    const onInput = event => {
+      if (numeric && !event?.isComposing) {
+        const clean = sanitizeFillNumericInput(input.value);
+        if (clean !== input.value) input.value = clean;
+      }
+      emit();
+    };
+    const onCompositionEnd = () => onInput();
+    input.addEventListener("input", onInput);
+    input.addEventListener("compositionend", onCompositionEnd);
+    input.addEventListener("keydown", onKeydown);
+    return () => {
+      input.removeEventListener("input", onInput);
+      input.removeEventListener("compositionend", onCompositionEnd);
+      input.removeEventListener("keydown", onKeydown);
+    };
   }
 
   if (type === "matching") {
