@@ -86,6 +86,23 @@ describe("雲柱測驗後台：填空題（#762）", () => {
     expect(saved.answerKey).toEqual(["630", "630舍克勒"]);
   });
 
+  it("正確答案全是數字時存成只能輸入數字，單位一起存（#764）", async () => {
+    await setup();
+    document.getElementById("admin-lightning-quiz-create").click();
+    const typeSelect = body().querySelector('[data-field="type"]');
+    typeSelect.value = "fill";
+    typeSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    const unit = body().querySelector("[data-fill-unit]");
+    expect(unit.getAttribute("maxlength")).toBe("10");
+    body().querySelector('[data-field="stem"]').value = "這 7 年小明的資產累積為多少？";
+    body().querySelector("[data-fill-answers]").value = "630";
+    unit.value = " 舍克勒 ";
+    document.getElementById("admin-lightning-quiz-rise-date").value = "2099-01-09";
+    const saved = await save();
+    expect(saved.payload).toEqual({ stem: "這 7 年小明的資產累積為多少？", numericOnly: true, unit: "舍克勒" });
+    expect(saved.answerKey).toEqual(["630"]);
+  });
+
   it("沒有填正確答案不能存", async () => {
     await setup();
     document.getElementById("admin-lightning-quiz-create").click();

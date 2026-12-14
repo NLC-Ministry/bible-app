@@ -6,7 +6,7 @@
 //   選單題：每個項目列出你選的數量（對的標綠、錯的補正確數量，#612）
 // 小測驗、雲柱測驗共用；連連看畫線 paintMatchReviewLines 大測驗 exam.js 也共用。
 
-import { isAnswerCorrect, isFillAnswerCorrect, menuQuantities } from "./quiz-question-types.mjs";
+import { isAnswerCorrect, isFillAnswerCorrect, withFillUnit, menuQuantities } from "./quiz-question-types.mjs";
 import { getOptionImages, getOptionRegions, optionRegionsReviewHtml, questionImageHtml } from "./quiz-image.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -142,20 +142,21 @@ function reviewBodyHtml(type, payload, answerKey, response) {
     case "menu":
       return menuReviewHtml(payload, response, answerKey);
     case "fill":
-      return fillReviewHtml(response, answerKey);
+      return fillReviewHtml(response, answerKey, payload);
     default:
       return "";
   }
 }
 
 // 填空（#762）：你的答案＋正確答案（可接受的答案都列出來）
-function fillReviewHtml(response, answerKey) {
+// 有單位（#764）就接在答案後面，例如「630 舍克勒」
+function fillReviewHtml(response, answerKey, payload) {
   const mine = typeof response === "string" ? response.trim() : "";
   const accepted = Array.isArray(answerKey) ? answerKey.filter(answer => typeof answer === "string" && answer.trim()) : [];
   const right = mine && isFillAnswerCorrect(accepted, mine);
   return `<ol class="exam-result__choices exam-result__choices--marked exam-result__fill">
-    ${mine ? `<li class="${right ? "is-mine is-right" : "is-mine"}">你的答案：${esc(mine)}</li>` : ""}
-    ${accepted.length ? `<li${right ? "" : ' class="is-right"'}>正確答案：${esc(accepted.join("、"))}</li>` : ""}
+    ${mine ? `<li class="${right ? "is-mine is-right" : "is-mine"}">你的答案：${esc(withFillUnit(mine, payload))}</li>` : ""}
+    ${accepted.length ? `<li${right ? "" : ' class="is-right"'}>正確答案：${esc(accepted.map(answer => withFillUnit(answer, payload)).join("、"))}</li>` : ""}
   </ol>`;
 }
 

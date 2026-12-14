@@ -29,7 +29,7 @@ import { csvCell } from "./csv-cell.mjs";
 import { renderAdminCommentary } from "./admin-commentary.mjs";
 import { buildManagedScopeChoices, managedScopeErrorMessage } from "./admin-managed-scope-options.mjs";
 import { renderAdminReadingActivity } from "./admin-reading-activity.mjs";
-import { fillAnswerList, formatResponseForDisplay, normalizeQuestion, QUESTION_TYPE_LABELS, MENU_MAX_QUANTITY, shouldShuffleOptions } from "./quiz-question-types.mjs";
+import { FILL_UNIT_MAX_LENGTH, fillAnswerList, fillPayloadExtras, formatResponseForDisplay, normalizeQuestion, QUESTION_TYPE_LABELS, MENU_MAX_QUANTITY, shouldShuffleOptions } from "./quiz-question-types.mjs";
 import { renderQuizEvidenceHtml } from "./quiz-evidence.mjs";
 import { answerCorrectionNote, canCorrectAnswer, readCorrectionAnswerKey, renderAnswerCorrectionHtml } from "./quiz-answer-correction.mjs";
 import {
@@ -1879,8 +1879,10 @@ function collectAdminLightningQuizQuestionContent(fieldset) {
     return { type, payload: { stem, items }, answerKey };
   }
   if (type === 'fill') {
-    // 填空（#762）：可接受的答案一行一個
-    return { type, payload: { stem }, answerKey: fillAnswerList(fieldset.querySelector('[data-fill-answers]')?.value) };
+    // 填空（#762）：可接受的答案一行一個；答案全是數字 → 只能輸入數字，單位接在作答框後面（#764）
+    const answerKey = fillAnswerList(fieldset.querySelector('[data-fill-answers]')?.value);
+    const extras = fillPayloadExtras(answerKey, fieldset.querySelector('[data-fill-unit]')?.value);
+    return { type, payload: { stem, ...extras }, answerKey };
   }
   return { type, payload: { stem }, answerKey: null };
 }
@@ -4599,8 +4601,10 @@ function renderAdminQuizCustomQuestionBodyHtml(question, { optionImages = false 
   if (type === 'fill') {
     // 填空（#762）：可接受的答案一行一個，判分時去空白、全形轉半形、英文不分大小寫
     const answers = Array.isArray(answerKey) ? answerKey : [];
+    const unit = typeof payload.unit === 'string' ? payload.unit : '';
     return `<label>正確答案（一行一個，任一個都算對）<textarea class="form-control" rows="3" data-fill-answers placeholder="例如：630">${adminQuizEscape(answers.join('\n'))}</textarea></label>
-    <p class="admin-daily-quiz-note">會友自己輸入答案，不提供選項。比對時會忽略空白、全形半形和英文大小寫；正確答案是純數字時，會友多打單位（例如「630舍克勒」）也算對。</p>`;
+    <label>單位（選填，顯示在作答框後面）<input type="text" class="form-control" data-fill-unit maxlength="${FILL_UNIT_MAX_LENGTH}" value="${adminQuizEscape(unit)}" placeholder="例如：舍克勒"></label>
+    <p class="admin-daily-quiz-note">會友自己輸入答案，不提供選項。比對時會忽略空白、全形半形和英文大小寫。正確答案全是數字時，會友只能輸入數字（手機會跳出數字鍵盤），單位請填在上面的欄位。</p>`;
   }
   return '';
 }
