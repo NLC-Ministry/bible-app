@@ -165,6 +165,18 @@ describe("雲柱測驗後台：圖上區塊（#761）", () => {
     expect(rows()[0].hasAttribute("data-option-region")).toBe(false);
   });
 
+  it("框選畫面把選項文字當純文字顯示，不當 HTML 解讀", async () => {
+    await openNewWithImage();
+    rows()[0].querySelector("[data-option-text]").value = '<img src=x onerror="alert(1)">牛';
+    rows()[0].querySelector("[data-option-region-edit]").click();
+    const editor = document.querySelector(".admin-region-editor");
+    const title = editor.querySelector("[data-region-title]");
+    expect(title.textContent).toBe('在圖上拖曳，框出第 1 個選項「<img src=x onerror="alert(1)">牛」');
+    expect(title.querySelector("img")).toBeNull();
+    expect(editor.querySelectorAll("img")).toHaveLength(1);
+    expect(editor.querySelector("[data-region-stage] img").getAttribute("src")).toContain("quiz-images");
+  });
+
   it("只框了一部分選項不能存，提示要框完", async () => {
     await openNewWithImage();
     drawRegion(rows()[0], [0.1, 0.1], [0.3, 0.3]).querySelector("[data-region-save]").click();
