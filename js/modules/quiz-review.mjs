@@ -7,7 +7,7 @@
 // 小測驗、雲柱測驗共用；連連看畫線 paintMatchReviewLines 大測驗 exam.js 也共用。
 
 import { isAnswerCorrect, menuQuantities } from "./quiz-question-types.mjs";
-import { getOptionImages, questionImageHtml } from "./quiz-image.mjs";
+import { getOptionImages, getOptionRegions, optionRegionsReviewHtml, questionImageHtml } from "./quiz-image.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -128,11 +128,13 @@ function reviewBodyHtml(type, payload, answerKey, response) {
         response === true ? [0] : response === false ? [1] : [],
         answerKey === true ? [0] : answerKey === false ? [1] : []);
     case "single":
-    case "multiple":
-      return choiceListHtml(payload.options || [],
-        toIndexList(response, type === "multiple"),
-        toIndexList(answerKey, type === "multiple"),
-        getOptionImages(payload));
+    case "multiple": {
+      const mine = toIndexList(response, type === "multiple");
+      const right = toIndexList(answerKey, type === "multiple");
+      // 圖上區塊（#761）：同一張圖標出你選的和正解，下面再列文字
+      const regions = getOptionRegions(payload) ? optionRegionsReviewHtml(payload, { mine, right }) : "";
+      return regions + choiceListHtml(payload.options || [], mine, right, getOptionImages(payload));
+    }
     case "matching":
       return matchingBoardHtml(payload, response, answerKey);
     case "ordering":
@@ -153,7 +155,7 @@ export function renderQuestionReviewHtml(question, { response = null, result, he
   return `<div class="exam-result__row${rowClass}">
     <p class="exam-result__q">${heading ? `${esc(heading)}：` : ""}<span class="${result === "correct" ? "exam-ok" : "exam-bad"}">${esc(label)}</span></p>
     ${payload.stem ? `<p class="exam-result__stem">${esc(payload.stem)}</p>` : ""}
-    ${questionImageHtml(payload)}
+    ${(question.type === "single" || question.type === "multiple") && getOptionRegions(payload) ? "" : questionImageHtml(payload)}
     ${reviewBodyHtml(question.type, payload, question.answerKey, response)}
     ${extraHtml}
   </div>`;

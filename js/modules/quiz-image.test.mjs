@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { getQuestionImage, getOptionImages, questionImageHtml, installQuizImageViewer, isUploadedQuizImageSrc, quizImagePublicUrl } from "./quiz-image.mjs";
+import { getQuestionImage, getOptionImages, getOptionRegions, normalizeOptionRegion, questionImageHtml, installQuizImageViewer, isUploadedQuizImageSrc, quizImagePublicUrl } from "./quiz-image.mjs";
 import { normalizeQuestion, renderQuestionFieldsetHtml, bindQuestionFieldset, readResponseFromFieldset } from "./quiz-question-types.mjs";
 import { renderQuestionReviewHtml } from "./quiz-review.mjs";
 
@@ -223,5 +223,106 @@ describe("option images (#709)", () => {
     });
     expect(items[1].classList.contains("is-right")).toBe(true);
     expect(items[2].classList.contains("is-mine")).toBe(true);
+  });
+});
+
+// #761：單選／多選的選項可以是題目附圖上的區塊（payload.optionRegions），會友直接點圖作答
+describe("option regions on the question image (#761)", () => {
+  const OPTIONS = ["棚邊吃草的牛", "耕地的牛", "沒剪毛的羊", "剪過毛的羊"];
+  const REGIONS = [
+    { x: 0.3, y: 0.5, w: 0.15, h: 0.2 },
+    { x: 0.65, y: 0.4, w: 0.15, h: 0.2 },
+    { x: 0.4, y: 0.78, w: 0.08, h: 0.1 },
+    { x: 0.45, y: 0.82, w: 0.09, h: 0.12 }
+  ];
+  const FARM = { src: "assets/quiz/farm.webp", alt: "農舍" };
+  const regionQuestion = (type = "multiple", extra = {}) => normalizeQuestion({
+    id: `rg-${type}`, type,
+    payload: { stem: "哪一隻牛和羊是要獻上的？", image: FARM, options: OPTIONS, optionRegions: REGIONS, ...extra },
+    answerKey: type === "single" ? 0 : [0, 2]
+  });
+  beforeEach(() => { document.body.innerHTML = ""; });
+
+  describe("getOptionRegions / normalizeOptionRegion", () => {
+    it("returns one region per option when every option has a valid region and there is an image", () => {
+      expect(getOptionRegions({ image: FARM, options: OPTIONS, optionRegions: REGIONS })).toEqual(REGIONS);
+    });
+
+    it("is null without a valid image, with a missing region, or with a bad region", () => {
+      expect(getOptionRegions({ options: OPTIONS, optionRegions: REGIONS })).toBeNull();
+      expect(getOptionRegions({ image: { src: "https://evil.example/a.webp" }, options: OPTIONS, optionRegions: REGIONS })).toBeNull();
+      expect(getOptionRegions({ image: FARM, options: OPTIONS, optionRegions: [...REGIONS.slice(0, 3), null] })).toBeNull();
+      expect(getOptionRegions({ image: FARM, options: OPTIONS, optionRegions: REGIONS.slice(0, 3) })).toBeNull();
+      expect(getOptionRegions({ image: FARM, options: OPTIONS })).toBeNull();
+      expect(getOptionRegions(null)).toBeNull();
+    });
+
+    it("rejects regions outside the image, too small, or not numbers", () => {
+      expect(normalizeOptionRegion({ x: 0.9, y: 0, w: 0.2, h: 0.1 })).toBeNull();
+      expect(normalizeOptionRegion({ x: -0.1, y: 0, w: 0.2, h: 0.1 })).toBeNull();
+      expect(normalizeOptionRegion({ x: 0, y: 0, w: 0.001, h: 0.1 })).toBeNull();
+      expect(normalizeOptionRegion({ x: "a", y: 0, w: 0.2, h: 0.1 })).toBeNull();
+      expect(normalizeOptionRegion({ x: 0.123456, y: 0.2, w: 0.3, h: 0.4 })).toEqual({ x: 0.1235, y: 0.2, w: 0.3, h: 0.4 });
+    });
+  });
+
+  it("renders the image as the answer area: tappable boxes, no option text, no second image", () => {
+    document.body.innerHTML = renderQuestionFieldsetHtml(regionQuestion(), 0, { shuffleSeed: "member-1" });
+    const fieldset = document.querySelector("fieldset");
+    expect(fieldset.querySelectorAll("img")).toHaveLength(1);
+    expect(fieldset.querySelector(".quiz-question-image")).toBeNull();
+    expect(fieldset.querySelector(".daily-quiz-options")).toBeNull();
+    const boxes = fieldset.querySelectorAll(".quiz-image-region");
+    expect(boxes).toHaveLength(4);
+    boxes.forEach(box => {
+      const input = box.querySelector("input");
+      expect(input.type).toBe("checkbox");
+      const region = REGIONS[Number(input.value)];
+      expect(box.getAttribute("style")).toBe(`left:${region.x * 100}%;top:${region.y * 100}%;width:${region.w * 100}%;height:${region.h * 100}%`);
+    });
+    OPTIONS.forEach(option => expect(fieldset.textContent).not.toContain(option));
+  });
+
+  it("tapping boxes selects and unselects them (multiple) and the response is the option indices", () => {
+    document.body.innerHTML = renderQuestionFieldsetHtml(regionQuestion(), 0);
+    const fieldset = document.querySelector("fieldset");
+    let response;
+    bindQuestionFieldset(fieldset, "multiple", value => { response = value; });
+    const box = value => fieldset.querySelector(`.quiz-image-region input[value="${value}"]`).closest("label");
+    box(0).click();
+    box(2).click();
+    expect([...response].sort()).toEqual([0, 2]);
+    box(2).click();
+    expect(response).toEqual([0]);
+    expect(readResponseFromFieldset(fieldset, "multiple")).toEqual([0]);
+  });
+
+  it("single choice uses radios: tapping another box switches the answer", () => {
+    document.body.innerHTML = renderQuestionFieldsetHtml(regionQuestion("single"), 0);
+    const fieldset = document.querySelector("fieldset");
+    let response;
+    bindQuestionFieldset(fieldset, "single", value => { response = value; });
+    fieldset.querySelector('.quiz-image-region input[value="1"]').closest("label").click();
+    fieldset.querySelector('.quiz-image-region input[value="3"]').closest("label").click();
+    expect(response).toBe(3);
+    expect(fieldset.querySelectorAll("input:checked")).toHaveLength(1);
+  });
+
+  it("falls back to the normal option list when a region is missing", () => {
+    const question = regionQuestion("multiple", { optionRegions: [...REGIONS.slice(0, 3), null] });
+    document.body.innerHTML = renderQuestionFieldsetHtml(question, 0);
+    expect(document.querySelector(".quiz-image-regions")).toBeNull();
+    expect(document.querySelector(".quiz-question-image img").getAttribute("src")).toBe(FARM.src);
+    expect(document.querySelectorAll(".daily-quiz-options input")).toHaveLength(4);
+  });
+
+  it("the review marks my picks and the right answers on the image, and still lists the option text", () => {
+    const html = renderQuestionReviewHtml(regionQuestion(), { response: [0, 3], result: "wrong" });
+    document.body.innerHTML = html;
+    const boxes = Array.from(document.querySelectorAll(".quiz-image-regions--review .quiz-image-region"));
+    expect(boxes.map(box => [box.classList.contains("is-mine"), box.classList.contains("is-right")]))
+      .toEqual([[true, true], [false, false], [false, true], [true, false]]);
+    expect(document.querySelectorAll("img")).toHaveLength(1);
+    expect(document.querySelector(".exam-result__choices").textContent).toContain("沒剪毛的羊");
   });
 });

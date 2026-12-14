@@ -1,7 +1,7 @@
 // 小測驗／大測驗共用的「題型一～五」定義：資料形狀、渲染、DOM 綁定、正確性比對。
 // 純函式模組，不依賴 window/state，方便兩邊呼叫也方便單元測試。
 
-import { getOptionImages, questionImageHtml } from "./quiz-image.mjs";
+import { getOptionImages, getOptionRegions, optionRegionsAnswerHtml, questionImageHtml } from "./quiz-image.mjs";
 //
 // 題目正規化後的形狀（跟 exam_questions.payload / answer_key 同一套慣例）：
 //   { id, type, payload: {...}, answerKey, explanation, verseRef }
@@ -358,7 +358,15 @@ export function renderQuestionFieldsetHtml(question, index, { shuffleSeed } = {}
   const { id, type, payload } = question;
   const random = createSeededRandom(shuffleSeed ? `${shuffleSeed}:${id}` : null);
   const legend = `${index + 1}. ${escapeHtml(payload.stem)}`;
-  const body = (() => {
+  // 圖上區塊（#761）：附圖本身就是作答區，不再另外放一張題目附圖
+  const regionsHtml = (type === "single" || type === "multiple") && getOptionRegions(payload)
+    ? optionRegionsAnswerHtml(payload, {
+      name: type === "multiple" ? `q-${id}[]` : `q-${id}`,
+      multiple: type === "multiple",
+      order: shouldShuffleOptions(payload) ? shuffleItems((payload.options || []).map((_, optionIndex) => optionIndex), random) : null
+    })
+    : "";
+  const body = regionsHtml || (() => {
     switch (type) {
       case "truefalse":
         return `<div class="daily-quiz-options daily-quiz-options--truefalse">
@@ -410,7 +418,7 @@ export function renderQuestionFieldsetHtml(question, index, { shuffleSeed } = {}
 
   return `<fieldset class="daily-quiz-question" data-question-id="${escapeHtml(id)}" data-question-type="${escapeHtml(type)}">
     <legend>${legend}</legend>
-    ${questionImageHtml(payload)}
+    ${regionsHtml ? "" : questionImageHtml(payload)}
     ${body}
   </fieldset>`;
 }
