@@ -59,6 +59,41 @@ export function isFillAnswerCorrect(answerKey, response) {
   });
 }
 
+// 填空的單位（#764）：顯示在作答框後面，例如「舍克勒」
+export const FILL_UNIT_MAX_LENGTH = 10;
+
+/**
+ * 後台存檔時替填空題 payload 加的欄位（#764）：可接受的答案整理後都是整數 → numericOnly
+ * （會友的作答框只能打數字）；有填單位 → unit。會友交卷前拿不到正解，只能靠 payload 判斷。
+ */
+export function fillPayloadExtras(answerKey, unit) {
+  const extras = {};
+  const answers = Array.isArray(answerKey) ? answerKey : [];
+  if (answers.length && answers.every(answer => typeof answer === "string" && /^\d+$/.test(normalizeFillAnswer(answer)))) {
+    extras.numericOnly = true;
+  }
+  const trimmed = String(unit ?? "").trim().slice(0, FILL_UNIT_MAX_LENGTH);
+  if (trimmed) extras.unit = trimmed;
+  return extras;
+}
+
+/** 只能輸入數字的作答框（#764）：全形數字轉半形，其他字元都拿掉。 */
+export function sanitizeFillNumericInput(value) {
+  return String(value ?? "")
+    .replace(/[\uFF10-\uFF19]/g, character => String.fromCharCode(character.charCodeAt(0) - 0xFEE0))
+    .replace(/\D+/g, "");
+}
+
+function fillUnit(payload) {
+  return typeof payload?.unit === "string" ? payload.unit.trim() : "";
+}
+
+/** 填空的答案後面接單位（#764），例如「630 舍克勒」 */
+export function withFillUnit(text, payload) {
+  const unit = fillUnit(payload);
+  return unit ? `${text} ${unit}` : text;
+}
+
 /** 後台填的可接受答案（一行一個）→ 去前後空白、空行和重複。 */
 export function fillAnswerList(value) {
   const lines = Array.isArray(value) ? value : String(value ?? "").split(/\r?\n/);
@@ -108,8 +143,8 @@ export function formatResponseForDisplay(type, payload, response) {
     }
     case "fill":
       // 作答是字串；正解是可接受答案的陣列（後台顯示正解時也走這裡）
-      if (Array.isArray(response)) return response.length ? response.join("、") : "未作答";
-      return typeof response === "string" && response.trim() ? response.trim() : "未作答";
+      if (Array.isArray(response)) return response.length ? response.map(answer => withFillUnit(answer, payload)).join("、") : "未作答";
+      return typeof response === "string" && response.trim() ? withFillUnit(response.trim(), payload) : "未作答";
     case "menu": {
       const chosen = Object.entries(menuQuantities(response));
       const text = id => (payload.items || []).find(item => item.id === id)?.text ?? id;
@@ -454,10 +489,19 @@ export function renderQuestionFieldsetHtml(question, index, { shuffleSeed } = {}
         </div>`;
       }
       case "fill":
+      {
         // 填空（#762）：不提供選項，會友自己輸入；Enter 不送出（由表單的送出鈕負責）
+        // 正解是數字的題目只能打數字（#764），單位接在作答框後面
+        const numericOnly = payload.numericOnly === true;
+        const unit = fillUnit(payload);
+        const label = unit ? `輸入你的答案，單位是${unit}` : "輸入你的答案";
         return `<div class="daily-quiz-fill">
-          <input type="text" class="form-control daily-quiz-fill__input" data-fill-input name="q-${escapeHtml(id)}" maxlength="${FILL_MAX_LENGTH}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" placeholder="輸入你的答案" aria-label="輸入你的答案">
+          <div class="daily-quiz-fill__row">
+            <input type="text" class="form-control daily-quiz-fill__input" data-fill-input${numericOnly ? ' data-fill-numeric inputmode="numeric" pattern="[0-9]*"' : ""} name="q-${escapeHtml(id)}" maxlength="${FILL_MAX_LENGTH}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" placeholder="${numericOnly ? "輸入數字" : "輸入你的答案"}" aria-label="${escapeHtml(label)}">${unit ? `<span class="daily-quiz-fill__unit" aria-hidden="true">${escapeHtml(unit)}</span>` : ""}
+          </div>${numericOnly ? `
+          <p class="daily-quiz-fill__hint">只能輸入數字</p>` : ""}
         </div>`;
+      }
       case "menu":
         // 項目順序打亂，免得出題者把正解寫在前面就被看出來
         return `<div class="daily-quiz-menu" data-menu-root>
@@ -543,10 +587,22 @@ export function bindQuestionFieldset(fieldsetEl, type, onChange) {
         input.blur();
       }
     };
-    input.addEventListener("input", emit);
+    // 只能打數字（#764）：輸入法組字中先不動，組完（compositionend）再濾掉數字以外的字
+    const numeric = input.hasAttribute("data-fill-numeric");
+    const onInput = event => {
+      if (numeric && !event?.isComposing) {
+        const clean = sanitizeFillNumericInput(input.value);
+        if (clean !== input.value) input.value = clean;
+      }
+      emit();
+    };
+    const onCompositionEnd = () => onInput();
+    input.addEventListener("input", onInput);
+    input.addEventListener("compositionend", onCompositionEnd);
     input.addEventListener("keydown", onKeydown);
     return () => {
-      input.removeEventListener("input", emit);
+      input.removeEventListener("input", onInput);
+      input.removeEventListener("compositionend", onCompositionEnd);
       input.removeEventListener("keydown", onKeydown);
     };
   }

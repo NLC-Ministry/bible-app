@@ -17,7 +17,10 @@ import {
   isFillAnswerCorrect,
   normalizeFillAnswer,
   fillAnswerList,
-  FILL_MAX_LENGTH
+  FILL_MAX_LENGTH,
+  FILL_UNIT_MAX_LENGTH,
+  fillPayloadExtras,
+  sanitizeFillNumericInput
 } from "./quiz-question-types.mjs";
 import { renderQuestionReviewHtml } from "./quiz-review.mjs";
 
@@ -576,5 +579,83 @@ describe("fill question (#762)", () => {
     expect(text).toContain("正確答案：630");
     document.body.innerHTML = renderQuestionReviewHtml(question(), { response: "630舍克勒", result: "correct" });
     expect(document.querySelector(".exam-result__fill .is-mine").classList.contains("is-right")).toBe(true);
+  });
+});
+
+describe("fill question: numbers only and a unit after the box (#764)", () => {
+  const numeric = (extra = {}) => normalizeQuestion({ id: "f2", type: "fill", payload: { stem: "這 7 年小明的資產累積為多少？", ...extra }, answerKey: ["630"] });
+
+  it("fillPayloadExtras marks numericOnly only when every accepted answer is a whole number, and keeps a trimmed unit", () => {
+    expect(fillPayloadExtras(["630"], "")).toEqual({ numericOnly: true });
+    expect(fillPayloadExtras(["630", "１,１２０"], " 舍克勒 ")).toEqual({ numericOnly: true, unit: "舍克勒" });
+    expect(fillPayloadExtras(["630舍克勒"], "")).toEqual({});
+    expect(fillPayloadExtras(["630", "六百三十"], "")).toEqual({});
+    expect(fillPayloadExtras(["63.5"], "")).toEqual({});
+    expect(fillPayloadExtras(["摩西"], "  ")).toEqual({});
+    expect(fillPayloadExtras([], "")).toEqual({});
+    expect(fillPayloadExtras(["摩西"], "人")).toEqual({ unit: "人" });
+    expect(fillPayloadExtras(["630"], "字".repeat(30)).unit).toHaveLength(FILL_UNIT_MAX_LENGTH);
+  });
+
+  it("sanitizeFillNumericInput keeps only digits and turns full-width digits half-width", () => {
+    expect(sanitizeFillNumericInput("６３０舍克勒")).toBe("630");
+    expect(sanitizeFillNumericInput(" 6,30a.")).toBe("630");
+    expect(sanitizeFillNumericInput("舍克勒")).toBe("");
+  });
+
+  it("a numbers-only question asks for digits, shows the hint and the unit after the box, and drops anything else typed", () => {
+    document.body.innerHTML = `<form>${renderQuestionFieldsetHtml(numeric({ numericOnly: true, unit: "舍克勒" }), 0)}</form>`;
+    const fieldset = document.querySelector("fieldset");
+    const input = fieldset.querySelector("[data-fill-input]");
+    expect(input.getAttribute("inputmode")).toBe("numeric");
+    expect(input.getAttribute("placeholder")).toBe("輸入數字");
+    expect(fieldset.querySelector(".daily-quiz-fill__unit").textContent).toBe("舍克勒");
+    expect(input.nextElementSibling.classList.contains("daily-quiz-fill__unit")).toBe(true);
+    expect(fieldset.querySelector(".daily-quiz-fill__hint").textContent).toBe("只能輸入數字");
+
+    let response = "untouched";
+    bindQuestionFieldset(fieldset, "fill", value => { response = value; });
+    input.value = "６３０舍克勒";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(input.value).toBe("630");
+    expect(response).toBe("630");
+
+    // 中文輸入法組字中先不動，組完再濾
+    input.value = "630ㄕ";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    expect(input.value).toBe("630ㄕ");
+    input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    expect(input.value).toBe("630");
+    expect(response).toBe("630");
+
+    input.value = "舍克勒";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(input.value).toBe("");
+    expect(response).toBeNull();
+  });
+
+  it("a text answer question with no flag stays free text and has no hint or unit", () => {
+    document.body.innerHTML = `<form>${renderQuestionFieldsetHtml(numeric(), 0)}</form>`;
+    const fieldset = document.querySelector("fieldset");
+    const input = fieldset.querySelector("[data-fill-input]");
+    expect(input.hasAttribute("inputmode")).toBe(false);
+    expect(fieldset.querySelector(".daily-quiz-fill__unit")).toBeNull();
+    expect(fieldset.querySelector(".daily-quiz-fill__hint")).toBeNull();
+    bindQuestionFieldset(fieldset, "fill", () => {});
+    input.value = "摩西";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(input.value).toBe("摩西");
+  });
+
+  it("the unit is escaped and also follows my answer and the right answer in the review and the display text", () => {
+    document.body.innerHTML = `<form>${renderQuestionFieldsetHtml(numeric({ unit: "<b>舍克勒</b>" }), 0)}</form>`;
+    expect(document.querySelector(".daily-quiz-fill__unit b")).toBeNull();
+    document.body.innerHTML = renderQuestionReviewHtml(numeric({ numericOnly: true, unit: "舍克勒" }), { response: "770", result: "wrong" });
+    const text = document.querySelector(".exam-result__fill").textContent;
+    expect(text).toContain("你的答案：770 舍克勒");
+    expect(text).toContain("正確答案：630 舍克勒");
+    expect(formatResponseForDisplay("fill", { unit: "舍克勒" }, ["630"])).toBe("630 舍克勒");
+    expect(formatResponseForDisplay("fill", { unit: "舍克勒" }, "630")).toBe("630 舍克勒");
+    expect(formatResponseForDisplay("fill", { unit: "舍克勒" }, null)).toBe("未作答");
   });
 });

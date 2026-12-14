@@ -13154,10 +13154,27 @@ body.dark-theme .plan-calendar .plan-day-cell.active .day-number, body.dark-them
 .daily-quiz-fill {
   margin: 0.5rem 0 0.25rem;
 }
+/* 作答框＋後面的單位（#764），例如 [ 630 ] 舍克勒 */
+.daily-quiz-fill__row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
 .daily-quiz-fill__input {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   min-height: 48px;
   font-size: 1.125rem;
+}
+.daily-quiz-fill__unit {
+  flex: 0 0 auto;
+  font-size: 1.125rem;
+}
+.daily-quiz-fill__hint {
+  margin: 0.375rem 0 0;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
 }
 /* 同一天好幾題並列（#718）：一題一段，中間細線分隔 */
 .lightning-quiz-multi {
