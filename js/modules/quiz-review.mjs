@@ -6,7 +6,7 @@
 //   選單題：每個項目列出你選的數量（對的標綠、錯的補正確數量，#612）
 // 小測驗、雲柱測驗共用；連連看畫線 paintMatchReviewLines 大測驗 exam.js 也共用。
 
-import { isAnswerCorrect, menuQuantities } from "./quiz-question-types.mjs";
+import { isAnswerCorrect, isFillAnswerCorrect, menuQuantities } from "./quiz-question-types.mjs";
 import { getOptionImages, getOptionRegions, optionRegionsReviewHtml, questionImageHtml } from "./quiz-image.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -141,9 +141,22 @@ function reviewBodyHtml(type, payload, answerKey, response) {
       return orderingHtml(payload, response, answerKey);
     case "menu":
       return menuReviewHtml(payload, response, answerKey);
+    case "fill":
+      return fillReviewHtml(response, answerKey);
     default:
       return "";
   }
+}
+
+// 填空（#762）：你的答案＋正確答案（可接受的答案都列出來）
+function fillReviewHtml(response, answerKey) {
+  const mine = typeof response === "string" ? response.trim() : "";
+  const accepted = Array.isArray(answerKey) ? answerKey.filter(answer => typeof answer === "string" && answer.trim()) : [];
+  const right = mine && isFillAnswerCorrect(accepted, mine);
+  return `<ol class="exam-result__choices exam-result__choices--marked exam-result__fill">
+    ${mine ? `<li class="${right ? "is-mine is-right" : "is-mine"}">你的答案：${esc(mine)}</li>` : ""}
+    ${accepted.length ? `<li${right ? "" : ' class="is-right"'}>正確答案：${esc(accepted.join("、"))}</li>` : ""}
+  </ol>`;
 }
 
 // question：已經過 normalizeQuestion 的 { type, payload, answerKey }。

@@ -29,7 +29,7 @@ import { csvCell } from "./csv-cell.mjs";
 import { renderAdminCommentary } from "./admin-commentary.mjs";
 import { buildManagedScopeChoices, managedScopeErrorMessage } from "./admin-managed-scope-options.mjs";
 import { renderAdminReadingActivity } from "./admin-reading-activity.mjs";
-import { formatResponseForDisplay, normalizeQuestion, QUESTION_TYPE_LABELS, MENU_MAX_QUANTITY, shouldShuffleOptions } from "./quiz-question-types.mjs";
+import { fillAnswerList, formatResponseForDisplay, normalizeQuestion, QUESTION_TYPE_LABELS, MENU_MAX_QUANTITY, shouldShuffleOptions } from "./quiz-question-types.mjs";
 import { renderQuizEvidenceHtml } from "./quiz-evidence.mjs";
 import { answerCorrectionNote, canCorrectAnswer, readCorrectionAnswerKey, renderAnswerCorrectionHtml } from "./quiz-answer-correction.mjs";
 import {
@@ -1873,6 +1873,10 @@ function collectAdminLightningQuizQuestionContent(fieldset) {
     });
     return { type, payload: { stem, items }, answerKey };
   }
+  if (type === 'fill') {
+    // 填空（#762）：可接受的答案一行一個
+    return { type, payload: { stem }, answerKey: fillAnswerList(fieldset.querySelector('[data-fill-answers]')?.value) };
+  }
   return { type, payload: { stem }, answerKey: null };
 }
 
@@ -1919,6 +1923,10 @@ function adminLightningQuizQuestionIsValid(question) {
       const entries = Object.entries(question.answerKey || {});
       return items.length >= 2 && items.every(item => item.text) && entries.length > 0
         && entries.every(([id, quantity]) => itemIds.has(id) && Number.isInteger(quantity) && quantity >= 1 && quantity <= MENU_MAX_QUANTITY);
+    }
+    case 'fill': {
+      const answers = Array.isArray(question.answerKey) ? question.answerKey : [];
+      return answers.length >= 1 && answers.length <= 10 && answers.every(answer => typeof answer === 'string' && answer && answer.length <= 100);
     }
     default:
       return false;
@@ -4447,7 +4455,7 @@ function adminQuizEscape(value) {
 // 匯入面板可以直接把解析結果塞進這裡的區塊，不用另外轉換。
 
 // 這個編輯器只有雲柱在用；選單題（#612）只有雲柱才有
-const ADMIN_QUIZ_CUSTOM_TYPE_LABELS = { truefalse: '是非', single: '單選', multiple: '多選', matching: '配對', ordering: '排序', menu: '選單' };
+const ADMIN_QUIZ_CUSTOM_TYPE_LABELS = { truefalse: '是非', single: '單選', multiple: '多選', matching: '配對', ordering: '排序', menu: '選單', fill: '填空' };
 
 function adminQuizCustomDefaultQuestion(type) {
   switch (type) {
@@ -4456,6 +4464,7 @@ function adminQuizCustomDefaultQuestion(type) {
     case 'matching': return { type, payload: { stem: '', left: [{ text: '' }, { text: '' }], right: [{ text: '' }, { text: '' }] }, answerKey: {}, explanation: '', verseRef: '' };
     case 'ordering': return { type, payload: { stem: '', items: [{ text: '' }, { text: '' }] }, answerKey: [], explanation: '', verseRef: '' };
     case 'menu': return { type, payload: { stem: '', items: [{ text: '' }, { text: '' }] }, answerKey: {}, explanation: '', verseRef: '' };
+    case 'fill': return { type, payload: { stem: '' }, answerKey: [], explanation: '', verseRef: '' };
     default: return { type: 'single', payload: { stem: '', options: ['', '', '', ''] }, answerKey: 0, explanation: '', verseRef: '' };
   }
 }
@@ -4581,6 +4590,12 @@ function renderAdminQuizCustomQuestionBodyHtml(question, { optionImages = false 
     </div>
     <button type="button" class="secondary-btn" data-menu-add>新增項目</button>
     <p class="admin-daily-quiz-note">每列填項目和正確數量（0～${MENU_MAX_QUANTITY}）；干擾項填 0。會友要替每個項目選數量，全部對才算答對，項目順序會被打亂。</p>`;
+  }
+  if (type === 'fill') {
+    // 填空（#762）：可接受的答案一行一個，判分時去空白、全形轉半形、英文不分大小寫
+    const answers = Array.isArray(answerKey) ? answerKey : [];
+    return `<label>正確答案（一行一個，任一個都算對）<textarea class="form-control" rows="3" data-fill-answers placeholder="例如：630">${adminQuizEscape(answers.join('\n'))}</textarea></label>
+    <p class="admin-daily-quiz-note">會友自己輸入答案，不提供選項。比對時會忽略空白、全形半形和英文大小寫；正確答案是純數字時，會友多打單位（例如「630舍克勒」）也算對。</p>`;
   }
   return '';
 }

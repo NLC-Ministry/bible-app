@@ -403,6 +403,68 @@ describe("雲柱選單題（menu，#612）", () => {
   });
 });
 
+describe("雲柱填空題（fill，#762）", () => {
+  const grade = (answerKey, response) => asService(async tx =>
+    (await tx.query(`SELECT public._lightning_quiz_answer_is_correct('fill', $1::jsonb, $2::jsonb) AS ok`,
+      [JSON.stringify(answerKey), JSON.stringify(response)])).rows[0].ok);
+  const normalizeKey = answerKey => asService(async tx =>
+    (await tx.query(`SELECT public._lightning_quiz_normalize_answer_key('fill', '{"stem":"x"}'::jsonb, $1::jsonb) AS key`,
+      [JSON.stringify(answerKey)])).rows[0].key);
+
+  it("數字答案：空白、全形、千分位、後面接單位都算對；多一位數或小數不算", async () => {
+    for (const response of ["630", " 630 ", "６３０", "630舍克勒", "630 舍克勒", "６３０　舍克勒", "630元"]) {
+      expect(await grade(["630"], response), response).toBe(true);
+    }
+    expect(await grade(["1120"], "1,120")).toBe(true);
+    for (const response of ["6300", "63", "630.5", "770", "約630", "", "   "]) {
+      expect(await grade(["630"], response), response).toBe(false);
+    }
+  });
+
+  it("文字答案：去空白、英文不分大小寫，任一個可接受答案都算對", async () => {
+    expect(await grade(["摩西", "梅瑟"], "梅 瑟")).toBe(true);
+    expect(await grade(["Moses"], "ｍｏｓｅｓ")).toBe(true);
+    expect(await grade(["摩西"], "摩西五經")).toBe(false);
+  });
+
+  it("壞掉的作答（不是字串、太長）判錯而不是報錯", async () => {
+    expect(await grade(["630"], 630)).toBe(false);
+    expect(await grade(["630"], ["630"])).toBe(false);
+    expect(await grade(["630"], "630" + "字".repeat(300))).toBe(false);
+    expect(await grade([], "630")).toBe(false);
+  });
+
+  it("更正答案的正解檢查：去前後空白、空字串和重複，至少一個", async () => {
+    expect(await normalizeKey([" 630 ", "", "630", "630舍克勒"])).toEqual(["630", "630舍克勒"]);
+    await expect(normalizeKey([])).rejects.toThrow(/lightning_quiz_invalid_answer_key/);
+    await expect(normalizeKey(["", " "])).rejects.toThrow(/lightning_quiz_invalid_answer_key/);
+    await expect(normalizeKey([630])).rejects.toThrow(/lightning_quiz_invalid_answer_key/);
+    await expect(normalizeKey("630")).rejects.toThrow(/lightning_quiz_invalid_answer_key/);
+  });
+
+  it("題目表接受 fill 題型，其他題型判分照舊", async () => {
+    await asService(async tx => {
+      await tx.query(
+        `INSERT INTO public.lightning_quiz_questions (rise_date, rise_time_start, rise_time_end, question_type, payload, answer_key)
+         VALUES ('2099-01-07', '07:00', '10:00', 'fill', $1::jsonb, $2::jsonb)`,
+        [JSON.stringify({ stem: "這 7 年小明的資產累積為多少？" }), JSON.stringify(["630"])]
+      );
+      const other = async (type, key, response) => (await tx.query(
+        `SELECT public._lightning_quiz_answer_is_correct($1, $2::jsonb, $3::jsonb) AS ok`,
+        [type, JSON.stringify(key), JSON.stringify(response)])).rows[0].ok;
+      expect(await other("multiple", [0, 2], [2, 0])).toBe(true);
+      expect(await other("menu", { I1: 7 }, { I1: 7 })).toBe(true);
+      expect(await other("single", 1, 0)).toBe(false);
+    });
+  });
+
+  it("client 不能直接呼叫填空的比對函式", async () => {
+    await expect(as("authenticated", { sub: ids.memberAuth }, tx =>
+      tx.query(`SELECT public._lightning_quiz_fill_matches('["630"]'::jsonb, '"630"'::jsonb)`)
+    )).rejects.toThrow(/permission denied/);
+  });
+});
+
 describe("雲柱得獎與兌換總覽（#614）", () => {
   // 公布名單（寫 lightning_quiz_week_rankings）時 trigger 自動發券：9/21 那週 member 得 2 次、other 1 次，
   // 9/28 那週 member 1 次。

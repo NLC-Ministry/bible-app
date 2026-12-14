@@ -13150,6 +13150,15 @@ body.dark-theme .plan-calendar .plan-day-cell.active .day-number, body.dark-them
   font-size: 0.9375rem;
   color: var(--text-secondary);
 }
+/* 填空題（#762）：一個輸入框，字大一點方便手機輸入 */
+.daily-quiz-fill {
+  margin: 0.5rem 0 0.25rem;
+}
+.daily-quiz-fill__input {
+  width: 100%;
+  min-height: 48px;
+  font-size: 1.125rem;
+}
 /* 同一天好幾題並列（#718）：一題一段，中間細線分隔 */
 .lightning-quiz-multi {
   display: flex;

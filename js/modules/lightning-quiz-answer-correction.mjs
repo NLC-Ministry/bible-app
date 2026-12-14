@@ -4,7 +4,7 @@
 // 純函式：產生表單 HTML、從表單讀出新正解、組出結果訊息；DOM 綁定留在 admin.js。
 // 小測驗的更正（#590）是 quiz-answer-correction.mjs，只有是非／單選／多選。
 
-import { formatResponseForDisplay, MENU_MAX_QUANTITY } from "./quiz-question-types.mjs";
+import { fillAnswerList, formatResponseForDisplay, MENU_MAX_QUANTITY } from "./quiz-question-types.mjs";
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, character => ({
@@ -79,6 +79,12 @@ function answerFieldsHtml(question) {
       </label>`).join("")}
     </fieldset>`;
   }
+  if (type === "fill") {
+    const answers = Array.isArray(answerKey) ? answerKey : [];
+    return `<label class="admin-lq-correct__row">正解（一行一個，任一個都算對）
+      <textarea class="form-control" rows="3" data-lq-correct-fill>${esc(answers.join("\n"))}</textarea>
+    </label>`;
+  }
   return '<p class="admin-daily-quiz-note">這個題型不能更正正解。</p>';
 }
 
@@ -124,6 +130,10 @@ export function readLightningCorrectionAnswerKey(form, type) {
       if (quantity > 0) key[input.dataset.lqCorrectMenu] = quantity;
     }
     return Object.keys(key).length ? key : null;
+  }
+  if (type === "fill") {
+    const answers = fillAnswerList(form.querySelector("[data-lq-correct-fill]")?.value);
+    return answers.length && answers.length <= 10 && answers.every(answer => answer.length <= 100) ? answers : null;
   }
   return null;
 }
