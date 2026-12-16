@@ -1,6 +1,6 @@
 // js/modules/pastoral.js — App 的「牧養」分頁（#551、#570、#584；原名「管理」，#765 改名）
 //
-// 牧者、大區長、區長、小組長看自己範圍的組員；系統管理員看全教會（系統管理功能在管理後台）。
+// 牧者、大區長、區長、小組長看自己範圍的組員；系統管理員看全教會（管理後台的入口只在個人頁，#770）。
 // 上方一行範圍列（只選計畫，#701）、一行麵包屑（大區 › 牧區 › 小組，#699、#701），下面四個分頁：總覽／名單／團隊／測驗。
 // 資料和後台同一套規則（#570），範圍由 nlc-data 依登入者決定（js/data/pastoral-overview.mjs）：
 //   · 總覽只拿數字（plan_summary）；換範圍就再問一次。
@@ -46,7 +46,6 @@ import {
 import { listManagementPlans, managementPlanKey } from "./management-plans.mjs";
 import { fetchPlanRoster, fetchPlanSummary } from "../data/pastoral-overview.mjs";
 import { sendBulkPlanInvitations } from "./admin-bulk-plan-invite.mjs";
-import { adminConsoleBase } from "../admin-console-link.mjs";
 
 export const MANAGEMENT_ROLES = Object.freeze(["admin", "pastor", "great_zone_leader", "zone_leader", "group_leader"]);
 const PLAN_STORAGE_KEY = "pastoral_plan_key";
@@ -1381,20 +1380,10 @@ async function renderExamStats(host) {
 
 // ── 進入點 ──────────────────────────────────────────────────────────────
 
-function renderConsoleNote(role) {
-  const note = $("pastoral-console-note");
-  if (!note) return;
-  const isAdmin = role === "admin";
-  note.classList.toggle("hidden", !isAdmin);
-  const link = $("pastoral-console-link");
-  if (isAdmin && link) link.href = `${adminConsoleBase(window.location.hostname)}/`;
-}
-
-// app.js 切到管理分頁時呼叫
+// app.js 切到牧養分頁時呼叫
 export async function renderPastoralView({ force = false } = {}) {
   bindOnce();
   const role = roleOf();
-  renderConsoleNote(role);
   if (!canUsePastoralView(role)) {
     renderEmptyAll("您目前沒有管理權限。");
     return;

@@ -151,7 +151,6 @@ describe("管理分頁（#551、#570、#584）", () => {
     expect(document.getElementById("pastoral-refresh").textContent).toBe("剛剛更新");
     expect(document.querySelector("#pastoral-root select")).toBeNull();
     expect(document.getElementById("pastoral-status").textContent).toContain("範圍內 4 人");
-    expect(document.getElementById("pastoral-console-note").classList.contains("hidden")).toBe(true);
     expect(mod.getPastoralRouteTab()).toBeNull();
   });
 
@@ -655,12 +654,12 @@ describe("管理分頁（#551、#570、#584）", () => {
     expect(sheet.textContent).not.toMatch(/答對/);
   });
 
-  it("system administrator: whole church plus a link to the console", async () => {
+  it("system administrator: whole church, no console link on this tab (#770)", async () => {
     setup({ role: "admin" });
     const mod = await load();
     await mod.renderPastoralView();
-    expect(document.getElementById("pastoral-console-note").classList.contains("hidden")).toBe(false);
-    expect(document.getElementById("pastoral-console-link").getAttribute("href")).toBe("https://bible-speed-reading-admin-staging.vercel.app/");
+    expect(document.getElementById("pastoral-root").textContent).not.toContain("管理後台");
+    expect(document.querySelector("#pastoral-root a[href*='bible-speed-reading-admin']")).toBeNull();
     expect(panel("overview").querySelectorAll(".pastoral-funnel__row")).toHaveLength(5);
   });
 

@@ -1706,14 +1706,10 @@
 
       <!-- admin-view:start -->
       <!-- VIEW 6: 牧養分頁（#551；原名「管理」，#765 改名，內部代號仍是 admin-view）：牧者、大區長、區長、小組長看自己範圍的組員；系統管理員看全教會。
-           系統管理功能在管理後台；後台 iframe 建置時整段換成 admin-legacy/admin-view.html。
+           管理後台的入口只在個人頁「職務工具」（#770）；後台 iframe 建置時整段換成 admin-legacy/admin-view.html。
            畫面由 js/modules/pastoral.js 畫；數字由伺服器算（nlc-data plan_summary／plan_roster，#570）。 -->
       <section id="admin-view" class="view-pane hidden pastoral-view">
         <div class="pastoral" id="pastoral-root">
-          <p class="pastoral__console-note hidden" id="pastoral-console-note">
-            <span>使用者、權限、回報、公告與計畫設定等系統管理功能在管理後台。</span>
-            <a class="pastoral__link" id="pastoral-console-link" href="#" target="_blank" rel="noopener">開啟管理後台</a>
-          </p>
           <!-- 範圍列（#584、#701）：只寫計畫名稱，兩個以上計畫才能點（全頁選計畫）；層級在下面的麵包屑；右邊小字點了手動更新 -->
           <div class="pastoral__scopebar">
             <button type="button" class="pastoral__scope" id="pastoral-scope-button" data-pastoral-action="open-scope" aria-haspopup="dialog">
