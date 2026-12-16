@@ -73,7 +73,8 @@ describe("reading competition team schema", () => {
     expect(app).toContain("refreshCareReminderBadge({ force: true })");
     expect(app).toContain('document.addEventListener("visibilitychange"');
     expect(app).toContain('count > 9 ? "9+"');
-    expect(profile).toContain('window.updateCareReminderBadge(reminders || [])');
+    // 個人頁不可以用單一來源的數量蓋掉合計（#766，行為測試在 primary-tabs-order.test.mjs）
+    expect(profile).not.toContain("updateCareReminderBadge");
     expect(indexCss).toContain(".notification-bell-badge[hidden]");
   });
 
@@ -436,9 +437,9 @@ describe("NLC and browser integration", () => {
     expect(edge).toContain("pastoral_reminder_scope_required");
     expect(edge).toContain("const withinScope = hasWholeChurchPlanScope(profile)");
     expect(db).toContain("response.status === 403");
-    expect(profile).toContain("收到的關心提醒");
-    expect(profile).toContain('startsWith("reading-team:")');
-    expect(profile).toContain('isTeamReminder ? "隊友"');
+    // 關心提醒只顯示在右上角鈴鐺的通知清單（#766 移除個人頁的舊卡片）
+    expect(app).toContain('startsWith("reading-team:")');
+    expect(app).toMatch(/isTeamReminder\s*\?\s*"隊友"/);
     expect(profile).not.toContain("收到牧長同工的關心提醒");
   });
 
