@@ -1255,6 +1255,10 @@ const db = {
     this._inflightReads[key] = promise;
     return promise;
   },
+  // 剛寫入完要重新讀：不要再共用寫入前就送出的那一次（#768）
+  forgetInflightReads() {
+    this._inflightReads = {};
+  },
 
   applyNlcProfile(profile, lockedFields = null) {
     if (!profile) return;
