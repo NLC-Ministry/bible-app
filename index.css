@@ -15126,6 +15126,16 @@ body.dark-theme .custom-confirm-overlay {
   margin-bottom: 1.25rem;
 }
 
+/* 職務工具（#765）：沒有任何一列看得到就整組收起來 */
+#profile-duty-group:not(:has(.app-settings-item:not(.hidden))) {
+  display: none;
+}
+
+/* 後面的列都隱藏時，看得到的最後一列不留底線 */
+#profile-duty-group .app-settings-item:not(:has(~ .app-settings-item:not(.hidden))) {
+  border-bottom: none;
+}
+
 .app-settings-group__header {
   display: flex;
   align-items: flex-start;

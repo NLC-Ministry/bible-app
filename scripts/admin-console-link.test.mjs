@@ -95,7 +95,7 @@ describe("個人頁「開啟管理後台」 (#551)", () => {
   const profile = readFileSync(join(root, "js", "modules", "profile.js"), "utf8");
 
   it("is one hidden row that opens the console in a new tab", () => {
-    const start = html.indexOf('id="profile-admin-console-group"');
+    const start = html.indexOf('id="profile-admin-console-entry"');
     expect(start).toBeGreaterThan(-1);
     expect(html.slice(html.lastIndexOf("<", start), start)).toMatch(/hidden/);
     const entry = html.slice(html.indexOf('id="profile-admin-console-entry"') - 200, html.indexOf('id="profile-admin-console-entry"') + 200);

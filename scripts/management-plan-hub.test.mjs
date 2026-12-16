@@ -12,7 +12,6 @@ const managementPlans = readFileSync("js/modules/management-plans.mjs", "utf8");
 const plan = readFileSync("js/modules/plan.js", "utf8");
 // #370：統計、排行、組員狀況搬到 plan-stats.js。
 const planStats = readFileSync("js/modules/plan-stats.js", "utf8");
-const profile = readFileSync("js/modules/profile.js", "utf8");
 const edge = readFileSync("supabase/functions/nlc-data/index.ts", "utf8");
 const css = readFileSync("index.css", "utf8");
 
@@ -54,8 +53,7 @@ describe("management plan hub", () => {
   it("keeps plan management available for management roles down to group_leader", () => {
     const adminRoles = admin.match(/const MANAGEMENT_ROLES = \[(.*?)\];/)?.[1] || "";
     const utilsRoles = utils.match(/const managementRoles = \[(.*?)\];/)?.[1] || "";
-    const profileRoles = profile.match(/const managementRoles = \[(.*?)\];/)?.[1] || "";
-    for (const roles of [adminRoles, utilsRoles, profileRoles]) {
+    for (const roles of [adminRoles, utilsRoles]) {
       expect(roles).toContain("admin");
       expect(roles).toContain("pastor");
       expect(roles).toContain("great_zone_leader");

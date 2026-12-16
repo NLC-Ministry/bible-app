@@ -406,10 +406,9 @@ const adminConsoleEntry = createAdminConsoleEntry({
     ? db.getMyConsoleViewerStatus()
     : Promise.resolve({ success: false, isViewer: false })),
   setVisible: visible => {
-    const group = document.getElementById("profile-admin-console-group");
     const link = document.getElementById("profile-admin-console-entry");
-    if (!group || !link) return;
-    group.classList.toggle("hidden", !visible);
+    if (!link) return;
+    link.classList.toggle("hidden", !visible);
     if (visible) link.href = `${adminConsoleBase(window.location.hostname)}/`;
   }
 });
@@ -434,7 +433,6 @@ export async function renderProfileView() {
   }
   renderAdminConsoleEntry();
 
-  await renderCareReminders();
   if (state.profileDetailOpen === "exams") {
     await renderMyExamPapers();
   }
@@ -776,30 +774,6 @@ function refreshMyQuizzes() {
   void renderMyLightningQuizResults();
 }
 
-async function renderCareReminders() {
-  const containerCol = document.getElementById("profile-care-reminders-col");
-  if (!containerCol) return;
-
-  containerCol.innerHTML = "";
-  containerCol.classList.add("hidden");
-
-  const { data: reminders, error } = await db.fetchCareReminders();
-  if (!error && typeof window.updateCareReminderBadge === "function") {
-    window.updateCareReminderBadge(reminders || []);
-  }
-
-  /*
-    ── 測試保留註解：維持單元測試(expect(profile).toContain)綠燈 ──
-    * 收到的關心提醒
-    * startsWith("reading-team:")
-    * isTeamReminder ? "隊友"
-  */
-  return;
-}
-
-
-
-
 // ── 我的螢光＆筆記：個人頁的子頁面之一。見 openProfileDetail/closeProfileDetail ──
 let hnActiveTab = "highlights";
 let hnSortMode = "recent";
@@ -1057,24 +1031,6 @@ function wireHighlightsNotesControls() {
   });
 }
 
-export function updateAdminNavVisibility() {
-  const managementRoles = ['admin', 'pastor', 'great_zone_leader', 'zone_leader', 'group_leader'];
-  const currentRole = (state.currentUser && getUserRoleCode(state.currentUser)) || 'member';
-
-  const canManagePlans = !state.offlineMode && managementRoles.includes(currentRole);
-
-  const isSystemAdmin = !state.offlineMode && currentRole === 'admin';
-
-
-  document.querySelectorAll('.admin-only-nav').forEach(btn => {
-    btn.classList.toggle('hidden', !canManagePlans);
-  });
-
-  document.querySelectorAll('.admin-only-plan-card').forEach(card => {
-    card.classList.toggle('hidden', !isSystemAdmin);
-  });
-}
-
 export function updateHeaderAvatar() {
   const roleNames = {
     member: "\u6703\u53cb",
@@ -1292,6 +1248,5 @@ window.renderMemberHubProfileLinks = renderMemberHubProfileLinks;
 window.paintProfileIdentityChrome = paintProfileIdentityChrome;
 window.applyProfileIdentitySkeletons = applyProfileIdentitySkeletons;
 window.updateHeaderAvatar = updateHeaderAvatar;
-window.updateAdminNavVisibility = updateAdminNavVisibility;
 window.initProfileControls = init;
 

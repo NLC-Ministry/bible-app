@@ -2422,15 +2422,14 @@ function getVisiblePlans(plans) {
 
 // ── Admin Nav Visibility ─────────────────────────────────────
 // Defined here (in utils.js, which loads early) so db.init() and other
-// early callers don't have to wait for profile.js to lazy-load.
+// early callers don't have to wait for profile.js to lazy-load. The only definition (#765).
 function updateAdminNavVisibility() {
   const managementRoles = ['admin', 'pastor', 'great_zone_leader', 'zone_leader', 'group_leader'];
   const currentRole = (state.currentUser && getUserRoleCode(state.currentUser)) || 'member';
 
-  const canManagePlans = managementRoles.includes(currentRole);
-
-  const isSystemAdmin = currentRole === 'admin';
-
+  // 離線時只能讀經，牧養分頁和系統管理的卡片都不顯示。
+  const canManagePlans = !state.offlineMode && managementRoles.includes(currentRole);
+  const isSystemAdmin = !state.offlineMode && currentRole === 'admin';
 
   document.querySelectorAll('.admin-only-nav').forEach(btn => {
     btn.classList.toggle('hidden', !canManagePlans);
