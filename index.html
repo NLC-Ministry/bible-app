@@ -312,11 +312,11 @@
           <button class="tab-btn" data-target="plan-view">
             <span>&#x8A08;&#x756B;</span>
           </button>
+          <button class="tab-btn admin-only-nav hidden" data-target="admin-view">
+            <span>&#x7267;&#x990A;</span>
+          </button>
           <button class="tab-btn" data-target="profile-view" aria-label="個人">
             <span>&#x500B;&#x4EBA;</span>
-          </button>
-          <button class="tab-btn admin-only-nav hidden" data-target="admin-view">
-            <span>&#x7BA1;&#x7406;</span>
           </button>
         </nav>
 
@@ -1495,20 +1495,6 @@
                 <div class="app-settings-group" id="profile-content-nav-group">
                   <div class="profile-settings-section-label">我的內容</div>
                   <div class="app-settings-list">
-                    <button type="button" class="app-settings-item w-full text-left" data-profile-open="personal-info">
-                      <div class="app-settings-item__leading">
-                        <span class="app-settings-icon-wrap app-settings-icon-wrap--brand">
-                          <span class="nlc-icon nlc-icon--sm" data-icon="user" aria-hidden="true"></span>
-                        </span>
-                        <div class="app-settings-item__meta">
-                          <span class="app-settings-item__title">個人資訊</span>
-                          <span class="app-settings-item__subtitle">角色、所屬機構、Email、手機</span>
-                        </div>
-                      </div>
-                      <span class="app-settings-item__chevron">
-                        <span class="nlc-icon nlc-icon--sm" data-icon="chevronRight" aria-hidden="true"></span>
-                      </span>
-                    </button>
                     <button type="button" class="app-settings-item w-full text-left" data-profile-open="highlights-notes">
                       <div class="app-settings-item__leading">
                         <span class="app-settings-icon-wrap app-settings-icon-wrap--brand">
@@ -1537,15 +1523,14 @@
                         <span class="nlc-icon nlc-icon--sm" data-icon="chevronRight" aria-hidden="true"></span>
                       </span>
                     </button>
-                    <!-- 我的審核（#471）：被指派審核經文注釋的人才顯示，由 js/modules/commentary-review.mjs 控制 -->
-                    <button type="button" class="app-settings-item w-full text-left hidden" id="profile-commentary-review-entry" data-profile-open="commentary-review">
+                    <button type="button" class="app-settings-item w-full text-left" data-profile-open="badges">
                       <div class="app-settings-item__leading">
                         <span class="app-settings-icon-wrap app-settings-icon-wrap--neutral">
-                          <span class="nlc-icon nlc-icon--sm" data-icon="lightbulb" aria-hidden="true"></span>
+                          <span class="nlc-icon nlc-icon--sm" data-icon="trophy" aria-hidden="true"></span>
                         </span>
                         <div class="app-settings-item__meta">
-                          <span class="app-settings-item__title">我的審核</span>
-                          <span class="app-settings-item__subtitle">審核被指派書卷的經文注釋譯文</span>
+                          <span class="app-settings-item__title">我的徽章</span>
+                          <span class="app-settings-item__subtitle">查看已解鎖的榮譽徽章</span>
                         </div>
                       </div>
                       <span class="app-settings-item__chevron">
@@ -1566,29 +1551,20 @@
                         <span class="nlc-icon nlc-icon--sm" data-icon="chevronRight" aria-hidden="true"></span>
                       </span>
                     </button>
-                    <!-- 克勞斯兌換紀錄（#679）：後台指定的店家帳號才顯示，由 js/modules/voucher-merchant.mjs 控制 -->
-                    <button type="button" class="app-settings-item w-full text-left hidden" id="profile-voucher-merchant-entry" data-profile-open="voucher-merchant">
+                  </div>
+                </div>
+
+                <div class="app-settings-group" id="profile-account-group">
+                  <div class="profile-settings-section-label">帳號與設定</div>
+                  <div class="app-settings-list">
+                    <button type="button" class="app-settings-item w-full text-left" data-profile-open="personal-info">
                       <div class="app-settings-item__leading">
-                        <span class="app-settings-icon-wrap app-settings-icon-wrap--neutral">
-                          <span class="nlc-icon nlc-icon--sm" data-icon="ticket" aria-hidden="true"></span>
+                        <span class="app-settings-icon-wrap app-settings-icon-wrap--brand">
+                          <span class="nlc-icon nlc-icon--sm" data-icon="user" aria-hidden="true"></span>
                         </span>
                         <div class="app-settings-item__meta">
-                          <span class="app-settings-item__title">克勞斯兌換紀錄</span>
-                          <span class="app-settings-item__subtitle">查看雲柱測驗抵用券的兌換狀況</span>
-                        </div>
-                      </div>
-                      <span class="app-settings-item__chevron">
-                        <span class="nlc-icon nlc-icon--sm" data-icon="chevronRight" aria-hidden="true"></span>
-                      </span>
-                    </button>
-                    <button type="button" class="app-settings-item w-full text-left" data-profile-open="badges">
-                      <div class="app-settings-item__leading">
-                        <span class="app-settings-icon-wrap app-settings-icon-wrap--neutral">
-                          <span class="nlc-icon nlc-icon--sm" data-icon="trophy" aria-hidden="true"></span>
-                        </span>
-                        <div class="app-settings-item__meta">
-                          <span class="app-settings-item__title">我的徽章</span>
-                          <span class="app-settings-item__subtitle">查看已解鎖的榮譽徽章</span>
+                          <span class="app-settings-item__title">個人資訊</span>
+                          <span class="app-settings-item__subtitle">角色、所屬機構、Email、手機</span>
                         </div>
                       </div>
                       <span class="app-settings-item__chevron">
@@ -1612,11 +1588,43 @@
                   </div>
                 </div>
 
-                <!-- 系統管理員（#551）或後台唯讀名單上的人（#753）才顯示：系統管理功能都在管理後台；連結由 js/modules/profile.js 填 -->
-                <div class="app-settings-group hidden" id="profile-admin-console-group">
-                  <div class="profile-settings-section-label">系統管理</div>
+                <!-- 職務工具（#765）：每一列各自決定要不要顯示（審核指派／店家帳號／後台權限），不看組長身分；
+                     三列都隱藏時整組由 index.css 的 #profile-duty-group 規則收起來 -->
+                <div class="app-settings-group" id="profile-duty-group">
+                  <div class="profile-settings-section-label">職務工具</div>
                   <div class="app-settings-list">
-                    <a class="app-settings-item w-full text-left" id="profile-admin-console-entry" href="#" target="_blank" rel="noopener">
+                    <!-- 我的審核（#471）：被指派審核經文注釋的人才顯示，由 js/modules/commentary-review.mjs 控制 -->
+                    <button type="button" class="app-settings-item w-full text-left hidden" id="profile-commentary-review-entry" data-profile-open="commentary-review">
+                      <div class="app-settings-item__leading">
+                        <span class="app-settings-icon-wrap app-settings-icon-wrap--neutral">
+                          <span class="nlc-icon nlc-icon--sm" data-icon="lightbulb" aria-hidden="true"></span>
+                        </span>
+                        <div class="app-settings-item__meta">
+                          <span class="app-settings-item__title">我的審核</span>
+                          <span class="app-settings-item__subtitle">審核被指派書卷的經文注釋譯文</span>
+                        </div>
+                      </div>
+                      <span class="app-settings-item__chevron">
+                        <span class="nlc-icon nlc-icon--sm" data-icon="chevronRight" aria-hidden="true"></span>
+                      </span>
+                    </button>
+                    <!-- 克勞斯兌換紀錄（#679）：後台指定的店家帳號才顯示，由 js/modules/voucher-merchant.mjs 控制 -->
+                    <button type="button" class="app-settings-item w-full text-left hidden" id="profile-voucher-merchant-entry" data-profile-open="voucher-merchant">
+                      <div class="app-settings-item__leading">
+                        <span class="app-settings-icon-wrap app-settings-icon-wrap--neutral">
+                          <span class="nlc-icon nlc-icon--sm" data-icon="ticket" aria-hidden="true"></span>
+                        </span>
+                        <div class="app-settings-item__meta">
+                          <span class="app-settings-item__title">克勞斯兌換紀錄</span>
+                          <span class="app-settings-item__subtitle">查看雲柱測驗抵用券的兌換狀況</span>
+                        </div>
+                      </div>
+                      <span class="app-settings-item__chevron">
+                        <span class="nlc-icon nlc-icon--sm" data-icon="chevronRight" aria-hidden="true"></span>
+                      </span>
+                    </button>
+                    <!-- 系統管理員（#551）或後台唯讀名單上的人（#753）才顯示：系統管理功能都在管理後台；連結由 js/modules/profile.js 填 -->
+                    <a class="app-settings-item w-full text-left hidden" id="profile-admin-console-entry" href="#" target="_blank" rel="noopener">
                       <div class="app-settings-item__leading">
                         <span class="app-settings-icon-wrap app-settings-icon-wrap--neutral">
                           <span class="nlc-icon nlc-icon--sm" data-icon="shield" aria-hidden="true"></span>
@@ -1690,10 +1698,6 @@
           </div>
 
 
-          <!-- Care Reminders Card -->
-          <div class="card-col span-12 hidden" id="profile-care-reminders-col" style="height: auto !important;">
-            <!-- Populated dynamically by profile.js -->
-          </div>
 
 
 
@@ -1701,7 +1705,7 @@
       </section>
 
       <!-- admin-view:start -->
-      <!-- VIEW 6: 管理分頁（#551）：牧者、大區長、區長、小組長看自己範圍的組員；系統管理員看全教會。
+      <!-- VIEW 6: 牧養分頁（#551；原名「管理」，#765 改名，內部代號仍是 admin-view）：牧者、大區長、區長、小組長看自己範圍的組員；系統管理員看全教會。
            系統管理功能在管理後台；後台 iframe 建置時整段換成 admin-legacy/admin-view.html。
            畫面由 js/modules/pastoral.js 畫；數字由伺服器算（nlc-data plan_summary／plan_roster，#570）。 -->
       <section id="admin-view" class="view-pane hidden pastoral-view">
@@ -1720,7 +1724,7 @@
           </div>
           <!-- 麵包屑（#699）：四個分頁共用；每段點了回到那一層，尾端「選○○」往下選 -->
           <nav class="pastoral-crumbs hidden" id="pastoral-crumbs" aria-label="範圍層級"></nav>
-          <div class="segment-track pastoral__tabs" role="tablist" aria-label="管理">
+          <div class="segment-track pastoral__tabs" role="tablist" aria-label="牧養">
             <button type="button" class="segment-toggle-btn active" role="tab" aria-selected="true" data-pastoral-tab="overview">總覽</button>
             <button type="button" class="segment-toggle-btn" role="tab" aria-selected="false" data-pastoral-tab="roster">名單</button>
             <button type="button" class="segment-toggle-btn" role="tab" aria-selected="false" data-pastoral-tab="teams">團隊</button>
@@ -1757,13 +1761,13 @@
         <span class="nlc-icon icon" data-icon="calendarThirty" aria-hidden="true"></span>
         <span>&#x8A08;&#x756B;</span>
       </button>
+      <button class="mobile-nav-btn admin-only-nav hidden" role="tab" aria-selected="false" data-target="admin-view">
+        <span class="nlc-icon icon" data-icon="users" aria-hidden="true"></span>
+        <span>&#x7267;&#x990A;</span>
+      </button>
       <button class="mobile-nav-btn" role="tab" aria-selected="false" data-target="profile-view" aria-label="個人">
         <span class="nlc-icon icon" data-icon="user" aria-hidden="true"></span>
         <span>&#x500B;&#x4EBA;</span>
-      </button>
-      <button class="mobile-nav-btn admin-only-nav hidden" role="tab" aria-selected="false" data-target="admin-view">
-        <span class="nlc-icon icon" data-icon="shield" aria-hidden="true"></span>
-        <span>&#x7BA1;&#x7406;</span>
       </button>
     </nav>
   </div>

@@ -359,7 +359,7 @@ const appRouter = {
       "reader-view": "讀經",
       "plan-view": "計畫",
       "profile-view": "個人",
-      "admin-view": "管理"
+      "admin-view": "牧養"
     };
     return labels[tabId] || "首頁";
   },
