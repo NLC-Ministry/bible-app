@@ -28,6 +28,7 @@ import { cleanupProductionStorage } from './production-cleanup.mjs';
 import { isAppShellVisible, resolvePostLoadTab } from './boot-navigation.mjs';
 import { createAppHashRouting, ROUTE_CHANGED_EVENT } from './app-hash-routing.mjs';
 import { commentaryReviewNotificationTarget } from './data/commentary-review.mjs';
+import { markAllNotificationsRead } from './modules/notification-read-all.mjs';
 import { adminConsoleSectionUrl } from './admin-console-link.mjs';
 import { initializePwa } from './pwa/PwaCoordinator.js';
 import { VersionWatcher } from './pwa/VersionWatcher.js';
@@ -106,6 +107,9 @@ const LAZY_MODULE_LOADERS = {
 const RELEASE_ONBOARDING_STORAGE_KEY = "bible_onboarding_seen_version";
 let releaseOnboardingModulePromise = null;
 let careReminderBadgeLastRefresh = 0;
+// 只讓最後一次送出的查詢更新畫面，較早的結果晚到就丟掉（#768）
+let careReminderBadgeTicket = 0;
+let notificationsListTicket = 0;
 
 function getReleaseOnboardingVersion(config = window.APP_CONFIG || {}) {
   return String(config.onboardingVersion || config.appVersion || "0.1.1");
@@ -197,6 +201,7 @@ async function refreshCareReminderBadge(options = {}) {
   const now = Date.now();
   if (!options.force && now - careReminderBadgeLastRefresh < 90000) return;
   careReminderBadgeLastRefresh = now;
+  const ticket = ++careReminderBadgeTicket;
 
   try {
     const [careResult, quizResult, examResult, issueResult, reviewResult] = await Promise.all([
@@ -214,6 +219,7 @@ async function refreshCareReminderBadge(options = {}) {
         ? db.fetchCommentaryReviewNotifications()
         : Promise.resolve({ data: [], error: null })
     ]);
+    if (ticket !== careReminderBadgeTicket) return;
     if (!careResult.error || !quizResult.error || !examResult.error) {
       const issueUnread = Math.max(0, Number(issueResult && issueResult.total) || 0);
       updateCareReminderBadge([
@@ -250,6 +256,7 @@ async function renderNotificationsList() {
 
   container.innerHTML = `<div style="text-align:center; padding:1.5rem; color:var(--text-muted); font-size:0.875rem;"><span class="nlc-icon nlc-icon--sm" data-icon="loading" aria-hidden="true"></span> 載入中...</div>`;
   if (typeof hydrateIcons === "function") hydrateIcons(container);
+  const ticket = ++notificationsListTicket;
 
   const [careResult, quizResult, examResult, issueResult, reviewResult] = await Promise.all([
     db.fetchAllNotifications(),
@@ -266,6 +273,7 @@ async function renderNotificationsList() {
       ? db.fetchCommentaryReviewNotifications()
       : Promise.resolve({ data: [], error: null })
   ]);
+  if (ticket !== notificationsListTicket) return;
   const notifications = [
     ...(careResult.data || []),
     ...(quizResult.data || []),
@@ -442,22 +450,15 @@ function initNotificationSystem() {
     readAllBtn.onclick = async (e) => {
       e.stopPropagation();
       readAllBtn.disabled = true;
-      const [careAck, quizAck] = await Promise.all([
-        db.acknowledgeAllCareReminders(),
-        typeof db.acknowledgeQuizNotification === "function"
-          ? db.acknowledgeQuizNotification(null)
-          : Promise.resolve({ error: null }),
-        typeof db.acknowledgeCommentaryReviewNotification === "function"
-          ? db.acknowledgeCommentaryReviewNotification(null)
-          : Promise.resolve({ error: null })
-      ]);
-      const error = careAck.error || quizAck.error;
+      const failed = await markAllNotificationsRead(db);
       readAllBtn.disabled = false;
-      if (!error) {
-        updateCareReminderBadge([]);
-        await renderNotificationsList();
-      } else {
-        alert("全部已讀失敗: " + (error.message || error));
+      // 不直接歸零：回報新回覆要打開對話才算已讀，標記失敗的也還是未讀（#768）
+      await Promise.all([
+        refreshCareReminderBadge({ force: true }),
+        renderNotificationsList()
+      ]);
+      if (failed.length) {
+        alert(`「${failed.join("、")}」的通知沒有標成已讀，請稍後再試。`);
       }
     };
   }
