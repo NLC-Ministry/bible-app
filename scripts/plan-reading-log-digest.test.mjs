@@ -397,6 +397,8 @@ describe("nlc-data injects the plan stats scope and overrides client values (#39
 
   it("index.ts computes getVisibleProfileIds once per call and never spreads client args into these RPCs", () => {
     const nlcData = readFileSync(new URL("../supabase/functions/nlc-data/index.ts", import.meta.url), "utf8");
+    const rpcPipeline = nlcData.slice(nlcData.indexOf("async function runRpcRequest("), nlcData.indexOf("Deno.serve("));
+    expect(rpcPipeline).toContain('const loadVisibleIds = () => timing.measurePhase("scope", () => requestVisibleProfileIds(supabaseAdmin, profile, requestCache));');
     for (const [marker, builder] of [
       ["} else if (functionName === PLAN_READING_LOG_DIGEST_RPC) {", "buildPlanReadingLogDigestArgs(body.args, visibleIds, profile.id)"],
       ["} else if (functionName === PLAN_STATS_ROSTER_RPC) {", "buildPlanStatsRosterArgs(body.args, visibleIds, profile.id)"]
@@ -404,7 +406,7 @@ describe("nlc-data injects the plan stats scope and overrides client values (#39
       const start = nlcData.indexOf(marker);
       expect(start).toBeGreaterThan(0);
       const branch = nlcData.slice(start, nlcData.indexOf("} else if", start + 10));
-      expect(branch.match(/await requestVisibleProfileIds\(supabaseAdmin, profile, requestCache\)/g)).toHaveLength(1);
+      expect(branch.match(/await loadVisibleIds\(\)/g)).toHaveLength(1);
       expect(branch).toContain(builder);
       expect(branch).not.toContain("...(body.args");
     }

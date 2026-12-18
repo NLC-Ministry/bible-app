@@ -27,6 +27,30 @@ console.table(window.__nlcNetworkMetrics.summary())
 - 管理清單：每頁最多 200 筆；目前問題回報先載入 100 筆。
 - 5xx 讀取重試總等待：最多 1.6 秒；寫入不自動重送。
 
+## 真實使用者開機與排行耗時（#776）
+
+Vercel 上的正式建置會在初次分頁處理完畢及首次排行完成時，各嘗試送出一筆樣本。開機樣本的
+`first_paint_ms` 是 FCP，`session_check_ms` 是該次 session 檢查的耗時。
+`login_ready_ms` 記錄未登入時登入卡顯示且登入按鈕可操作的時間。
+`snapshot_tab_ms` 記錄用快照先畫分頁的時間，`first_tab_ms` 則是資料載完後的分頁完成節點。
+除 session 檢查外，各開機節點都從開頁起算。未登入時 `logged_in` 為 false，登入畫面會遮住主畫面。
+若登入卡已可操作，使用者在首分頁完成前點登入、離頁，或首屏載入失敗，仍會嘗試送出樣本，
+此時 `first_tab_ms` 為空值。排行耗時從進入排行流程起算，包含隊伍／團體資料準備、lazy chunk 載入
+及排行各區塊內容更新。
+
+收集端點只將白名單的裝置分類、建置版本、連線類型與耗時寫入 Supabase。每種樣本每小時最多
+1,000 筆，成功寫入時會清理超過 90 天的資料。Beacon 送達與瀏覽器提供的效能資料皆可能有缺漏。
+需要本機開機表格時，在 Console 設定 `localStorage.setItem("nlc_debug_boot", "1")` 後重新載入。
+
+用唯讀 SQL 查最近 7 天各組的筆數與 p50、p75，將 `<env>` 換成 `staging` 或 `production`。
+
+```sh
+node scripts/supabase-env.mjs <env> db query --read-only -f scripts/sql/boot-perf-percentiles.sql
+```
+
+結果依事件類型、登入狀態、裝置與 standalone 分組。每個百分位欄位依序列出 p50、p75，
+百分位只使用有該項量測的樣本，`samples` 則是該組全部樣本數。
+
 ## PostgreSQL 驗證
 
 先套用 `0051_performance_indexes.sql`，再用實際計畫 UUID 執行：
@@ -71,11 +95,17 @@ LIMIT 20;
 
 正式 NLC 登入走 `nlc-data` 與 service role，因此正式流量的主要權限成本在 Edge Function 的強制範圍查詢，不是 PostgreSQL RLS；本機 Supabase Auth 才會走 RLS。這次已把 Edge 的全表 profile 掃描改為索引化條件查詢。
 
-此專案在 Vercel 是靜態網站，沒有 Vercel Serverless/Edge Function，所以沒有可設定的 Vercel Function Region。實際延遲路徑是：
+前端由 Vercel 提供靜態檔案，`/api/auth/*` 與 `/api/perf/boot` 使用 Vercel Node.js Functions。
+登入後的一般資料請求由瀏覽器直接呼叫 `nlc-data`。
 
 ```text
 使用者瀏覽器 → Supabase Edge Function → Supabase PostgreSQL
 ```
+
+`nlc-data` 的 `Server-Timing` 包含整支 Edge Function 的 `edge`、驗證身分的 `auth`、
+強制範圍與範圍查詢的 `scope`，以及依送出順序編號的 `q0`、`q1` 等 Supabase REST 請求。
+`q` 記錄等候回應標頭的時間，每支回應最多列 40 筆，查詢可能與 `auth` 或 `scope` 重疊。
+`resp` 的描述為回應 JSON 的 UTF-8 位元組數。
 
 上線前請從 Supabase Dashboard 提供資料庫 Region，以及從台灣實際量到的 `Server-Timing` 與上述瀏覽器摘要，才能判斷是否需要搬遷專案或調整 Edge Function 的執行區域。
 
