@@ -30,6 +30,16 @@
   <link rel="apple-touch-icon" href="assets/icon-192.png">
   <!-- 開機保底（#415）：一定要在任何外部 stylesheet／script 之前——前面有還沒載完的
        stylesheet 時，inline script 會等它，外部資源卡住保底就跑不起來。 -->
+  <!-- 開機畫面（#778）的樣式：內嵌、只用少量規則，外部樣式還沒到也畫得出來。 -->
+  <style id="boot-splash-style">
+    #boot-splash{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;background:var(--bg-app,#fafafa);color:var(--text-primary,#171717);font-family:-apple-system,BlinkMacSystemFont,'Noto Sans TC',sans-serif}
+    .app-layout:not(.hidden)~#boot-splash,#login-gate:not(.hidden)~#boot-splash{display:none}
+    .boot-splash__title{font-size:22px;font-weight:500}
+    .boot-splash__status{display:flex;align-items:center;gap:8px;font-size:15px;color:var(--text-secondary,#737373)}
+    .boot-splash__spinner{width:16px;height:16px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:boot-splash-spin .8s linear infinite}
+    @keyframes boot-splash-spin{to{transform:rotate(360deg)}}
+    @media (prefers-reduced-motion:reduce){.boot-splash__spinner{animation:none}}
+  </style>
   <script id="boot-watchdog">
     (function () {
       // 多久沒有任何開機進展（__bootMark）就顯示保底畫面。要比開機路徑上單一請求的
@@ -1810,6 +1820,16 @@
         </span>
       </div>
     </div>
+  </div>
+
+  <!-- 開機畫面（#778）：第一次繪製就看得到，確認登入後換成主畫面或登入卡。
+       刻意放在 .app-layout 與 #login-gate 後面，用兄弟選擇器在其中一個顯示時藏起來，
+       不需要任何腳本；沒有登入按鈕，已登入的人不會看到登入卡閃一下。
+       開機保底（#boot-watchdog）只看 .app-layout／#login-gate，不會把這裡當成已就緒。 -->
+  <div id="boot-splash" role="status" aria-live="polite">
+    <img src="assets/bible-reading-icon.svg" alt="" width="72" height="72">
+    <div class="boot-splash__title">新生命聖經速讀計畫</div>
+    <div class="boot-splash__status"><span class="boot-splash__spinner" aria-hidden="true"></span>正在確認登入</div>
   </div>
 
   <!-- Verse Note Editor Mount Root (full-screen note/annotation editor).

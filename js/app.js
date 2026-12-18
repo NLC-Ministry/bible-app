@@ -601,6 +601,27 @@ async function ensurePlanFeatureModulesLoaded() {
   await loadModule('team-registration');
 }
 
+// #778：開機時登入卡還開著，就不在背後畫首頁（省下首頁模組與渲染）。之後同一頁收起
+// 登入卡（例如從會員中心回來重同步成功）時，開機載的是未登入狀態的資料，這時重新載入
+// 使用者資料再畫。延後期間已經切過分頁（深連結等）就不動——導覽號碼前進過就代表畫過；
+// appRouter.currentTab 一開始就是 "dashboard-view"，不能拿來判斷。
+let bootTabDeferred = false;
+function renderTabWhenShellShown(tabId) {
+  bootTabDeferred = true;
+  const navGen = navRenderGuard.current;
+  window.addEventListener("app:shell-shown", async () => {
+    if (navRenderGuard.current !== navGen) return;
+    try {
+      await db.loadUserData(true);
+    } catch (err) {
+      console.warn("[Boot] user data reload after sign-in failed; rendering with cached state", err);
+    }
+    if (typeof window.syncActivePlanContext === "function") window.syncActivePlanContext();
+    if (typeof updateAdminNavVisibility === "function") updateAdminNavVisibility();
+    if (navRenderGuard.current === navGen) await appRouter.switchTab(tabId);
+  }, { once: true });
+}
+
 function schedulePlanPrewarm() {
   const prewarm = () => {
     if (!isAppShellVisible(document)) return;
@@ -1293,7 +1314,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       // live plans/profile arrived — redraw it in place.
       await appRouter.switchTab(postLoadTab, { keepPlanDetail: true, restoreTabScroll: false });
     } else if (!deferToBootRoute) {
-      await appRouter.switchTab(postLoadTab);
+      if (isAppShellVisible(document)) await appRouter.switchTab(postLoadTab);
+      else renderTabWhenShellShown(postLoadTab);
     }
     // 有深連結就在這裡開（不先畫一次首頁）；開不了（離線模式、出錯）就退回預設分頁。
     const openedBootRoute = await hashRouting.finishBoot({
@@ -1303,7 +1325,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (deferToBootRoute && !userNavigatedDuringLoad && !openedBootRoute) {
       await appRouter.switchTab(postLoadTab);
     }
-    window.__bootMark?.("first-tab-rendered");
+    // 登入卡開著時首頁延後到收起登入卡才畫（renderTabWhenShellShown），這裡沒有分頁畫完。
+    if (!bootTabDeferred) window.__bootMark?.("first-tab-rendered");
     reportBootBeacon({ kind: "boot", buildId: appBuildId, loggedIn: isAppShellVisible(document) });
     reportBootPerf();
     // #738：新登入的裝置開機只看標記就進來，會員狀態（停用、還沒註冊、session 被撤銷）背景跟伺服器確認
