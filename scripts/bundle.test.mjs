@@ -5,6 +5,7 @@ import { execSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { build } from "esbuild";
 import { resolveLocalAssets, concatScripts, contentHash, emitBundle, assertParses, assertChunksDoNotImportEntry, resolveMinVersion, readReleasePolicy, prepareSupabaseVendor, localBin } from "./bundle.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -161,7 +162,7 @@ describe("emitBundle (integration, real repo)", () => {
     }
   });
 
-  it("produces one hashed JS bundle + hashed CSS and a rewritten index.html", () => {
+  it("produces one hashed JS bundle + hashed CSS and a rewritten index.html", async () => {
     const out = mkdtempSync(join(tmpdir(), "bundle-"));
     try {
       const { jsFile, cssFile, tailwindFile, supabaseFile } = emitBundle({ root, outDir: out });
@@ -245,7 +246,7 @@ describe("emitBundle (integration, real repo)", () => {
       expect(existsSync(join(out, "data"))).toBe(false);
       const chunks = readdirSync(join(out, "chunks"));
       const hasChunk = (name) => chunks.some((file) => new RegExp(`^${name}\\.[A-Z0-9]{8}\\.js$`).test(file));
-      for (const name of ["home", "bible", "plan", "profile", "pastoral", "exam", "team-registration", "onboarding-helper", "issue-report-ui"]) {
+      for (const name of ["home", "bible", "plan", "profile", "pastoral", "exam", "team-registration", "onboarding-helper", "issue-report-launcher", "issue-report-ui"]) {
         expect(hasChunk(name), name).toBe(true);
       }
       // #551：系統管理的程式在管理後台，會友 App 的 dist/ 一支都沒有
@@ -260,8 +261,47 @@ describe("emitBundle (integration, real repo)", () => {
       expect(bundle).not.toContain("__BUILD_VERSION__");
       expect(bundle).toContain(`"${versionProbe.version}"`);
       expect(bundle).toMatch(/import\("\.\/chunks\/plan\.[A-Z0-9]{8}\.js"\)/);
-      // React stays in its own lazy chunk, out of the initial download
-      expect(bundle).not.toContain("react-dom.production");
+      // Follow static imports through shared chunks as well as the two entry files.
+      const { metafile } = await build({
+        absWorkingDir: root,
+        entryPoints: ["js/app.js"],
+        outdir: join(out, "metadata"),
+        chunkNames: "chunks/[name].[hash]",
+        alias: { "@": "." },
+        bundle: true,
+        splitting: true,
+        format: "esm",
+        target: "es2020",
+        minify: true,
+        metafile: true,
+        write: false,
+      });
+      const outputs = metafile.outputs;
+      const entries = Object.entries(outputs);
+      const heavyPackage = /(?:^|\/)node_modules\/(?:react(?:-dom)?|framer-motion|motion-dom|motion-utils)\//;
+      for (const entryPoint of ["js/app.js", "js/modules/issue-report-launcher.js", "js/modules/issue-report-ui.js"]) {
+        const entry = entries.find(([, meta]) => meta.entryPoint === entryPoint);
+        expect(entry, entryPoint).toBeDefined();
+        const pending = [entry[0]];
+        const visited = new Set();
+        const heavyInputs = [];
+        while (pending.length) {
+          const path = pending.pop();
+          if (visited.has(path)) continue;
+          visited.add(path);
+          const meta = outputs[path];
+          expect(meta, path).toBeDefined();
+          heavyInputs.push(...Object.keys(meta.inputs).filter(input => heavyPackage.test(input)));
+          for (const item of meta.imports) {
+            if (!item.external && item.kind === "import-statement") pending.push(item.path);
+          }
+        }
+        if (entryPoint.endsWith("/issue-report-ui.js")) {
+          expect(heavyInputs.some(input => input.includes("/react-dom/"))).toBe(true);
+        } else {
+          expect(heavyInputs, entryPoint).toEqual([]);
+        }
+      }
       expect(bundle).not.toMatch(/\.includes\("\d{14}"\)/);
     } finally {
       rmSync(out, { recursive: true, force: true });
