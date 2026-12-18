@@ -230,4 +230,18 @@ describe("currentReturnPath／buildLoginUrl：只帶本站路徑", () => {
   it("不合法的 returnTo 改成 /", () => {
     expect(buildSilentLoginUrl("https://evil.example/")).toBe("/api/auth/login?returnTo=%2F");
   });
+
+  it.each([
+    [{ navigator: {} }, "browser"],
+    [{ navigator: { standalone: true } }, "standalone"],
+    [{ matchMedia: (query) => ({ matches: query === "(display-mode: standalone)" }) }, "standalone"]
+  ])("由瀏覽器回報 %j 啟動環境", (browser, mode) => {
+    vi.stubGlobal("window", browser);
+    try {
+      expect(buildLoginUrl("/")).toBe(`/api/auth/login?returnTo=%2F&app=${mode}`);
+      expect(buildSilentLoginUrl("/")).toBe(`/api/auth/login?returnTo=%2F&app=${mode}`);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -32,6 +32,7 @@ import {
   setPendingLogout
 } from "./auth/app-ticket.mjs";
 import { buildLoginUrl } from "./auth/boot-state.mjs";
+import { clearPageLoginError } from "./login-retry-hint.mjs";
 import {
   LEGACY_TOKEN_KEYS,
   SILENT_UPGRADE_GUARD_KEY,
@@ -516,6 +517,7 @@ const auth = {
   },
 
   async startInteractiveLogin(continuation) {
+    clearPageLoginError();
     const signInPrompt = this._consumeSignInPrompt();
     if (this.isAppLoginAvailable()) {
       // #738：新登入。LINE／FB 內建瀏覽器在這之前已由 authLaunch 擋下、請會友改用瀏覽器開啟。
@@ -543,6 +545,7 @@ const auth = {
   },
 
   async _redirectToAuthorization(continuation, { prompt = "", nonce = "", planRecovery = false, maxAge = null } = {}) {
+    clearPageLoginError();
     const safeContinuation = this._normalizeAuthContinuationInput(continuation);
     const stateVal = this._generateCodeVerifier();
     const verifierVal = this._generateCodeVerifier();
@@ -1001,6 +1004,7 @@ const auth = {
 
   /** 開機確認伺服器 session 有效（db.js）：之後的資料請求都用短效票。 */
   activateAppSession({ profileId = null } = {}) {
+    clearPageLoginError();
     const value = { profileId: profileId || null, since: Date.now() };
     this._appSessionMemory = value;
     try {
@@ -1208,6 +1212,7 @@ const auth = {
   },
 
   async logout() {
+    clearPageLoginError();
     // #738：伺服器的 session 也要撤銷、cookie 清掉，否則下次開機 /api/auth/session 還是 signed_in。
     // 盡力而為（沒有 /api/auth 的本機開發、離線都不擋登出）。
     const serverLogout = postAuthLogout();

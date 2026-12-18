@@ -22,6 +22,7 @@ const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), 
 let db;
 let fakeAuth;
 let routes;
+let loginRetryHint;
 
 function makeAuth(overrides = {}) {
   let appSession = false;
@@ -49,7 +50,7 @@ beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   localStorage.clear();
   sessionStorage.clear();
-  document.body.innerHTML = `${loginCard}<div class="app-layout"></div>`;
+  document.body.innerHTML = `${loginCard}<div class="app-layout"></div><div id="connection-status"><span class="status-text"></span></div>`;
   routes = {
     session: () => jsonResponse({ state: "signed_out" }),
     ticket: () => ({ ok: false, reason: "signed_out" }),
@@ -78,11 +79,12 @@ beforeEach(async () => {
     currentProfileId: null
   });
   await import("../js/db.js?db-app-session-boot");
+  loginRetryHint = await import("../js/login-retry-hint.mjs");
   db = window.db;
   db.applyNlcProfile = vi.fn();
   db.storeOfflineIdentity = vi.fn();
   db.setOfflineNavLock = vi.fn();
-  db.updateAuthUI = vi.fn();
+  vi.spyOn(db, "updateAuthUI").mockImplementation(() => {});
   db.refreshRoleDependentUI = vi.fn();
   vi.spyOn(db, "_navigateForAuth").mockImplementation(() => {});
 });
@@ -99,6 +101,32 @@ const gate = () => document.getElementById("login-gate");
 const title = () => gate().querySelector(".login-title").textContent;
 const button = () => document.getElementById("btn-gate-nlc-login");
 
+it("有近期身分快照但剛登入失敗：留在登入卡、顯示原因並清除開始標記", async () => {
+  const startKey = loginRetryHint.LOGIN_FLOW_STARTED_AT_KEY;
+  localStorage.setItem(startKey, String(Date.now() - 30_000));
+  sessionStorage.setItem(startKey, String(Date.now() - 30_000));
+  localStorage.setItem("offline_trusted_identity", JSON.stringify({ profile: { id: PROFILE }, verifiedAt: new Date().toISOString() }));
+  window.history.replaceState({}, "", "/?auth_error=member_sync_unavailable");
+  vi.stubGlobal("SUPABASE_CONFIG", { url: "https://supabase.example.test", anonKey: "anon" });
+  vi.spyOn(db, "createSupabaseClient").mockReturnValue({ auth: {
+    getSession: vi.fn(async () => ({ data: { session: null } })), onAuthStateChange: vi.fn()
+  } });
+  vi.spyOn(db, "autoRedirectToSso");
+  fakeAuth.handleCallback = vi.fn(async () => false);
+  db.updateAuthUI.mockRestore();
+
+  expect(await db.init()).toBe(false);
+  expect(db.autoRedirectToSso).not.toHaveBeenCalled();
+  expect(window.location.search).toBe("");
+  expect(localStorage.getItem(startKey)).toBeNull();
+  expect(sessionStorage.getItem(startKey)).toBeNull();
+  const hint = gate().querySelector("[data-login-retry-hint]");
+  expect(hint.classList.contains("hidden")).toBe(false);
+  expect(hint.textContent).toBe("教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。");
+  db.updateAuthUI({ user: { id: PROFILE } });
+  expect(loginRetryHint.getPageLoginError()).toBe("");
+});
+
 describe("_bootAppSession", () => {
   it("signed_in＋拿到票：啟用新登入（之後的資料請求用票），往下走原本的登入流程", async () => {
     routes.session = () => jsonResponse({ state: "signed_in", block: null, profile_id: PROFILE });
@@ -106,6 +134,15 @@ describe("_bootAppSession", () => {
     expect(await db._bootAppSession()).toBeUndefined();
     expect(fakeAuth.activateAppSession).toHaveBeenCalledWith({ profileId: PROFILE });
     expect(fakeAuth.setAppLoginAvailable).toHaveBeenCalledWith(true);
+  });
+
+  it("回到首頁有 auth_error，但 session 已有效：進 App、不設登入失敗提示", async () => {
+    routes.session = () => jsonResponse({ state: "signed_in", block: null, profile_id: PROFILE });
+    routes.ticket = () => ({ ok: true, ticket: "t", profileId: PROFILE });
+    window.history.replaceState({}, "", "/?auth_error=sso_unavailable");
+    expect(await db._bootAppSession()).toBeUndefined();
+    expect(fakeAuth.activateAppSession).toHaveBeenCalledWith({ profileId: PROFILE });
+    expect(loginRetryHint.getPageLoginError()).toBe("");
   });
 
   it("/api/auth/session 要帶 x-nlc-auth: 1", async () => {
@@ -138,7 +175,7 @@ describe("_bootAppSession", () => {
     window.history.replaceState({}, "", "/?tab=plan");
     expect(await db._bootAppSession()).toBe(false);
     expect(fakeAuth.refreshTokens).toHaveBeenCalledTimes(1);
-    expect(db._navigateForAuth).toHaveBeenCalledWith(`/api/auth/login?returnTo=${encodeURIComponent("/?tab=plan")}`);
+    expect(db._navigateForAuth).toHaveBeenCalledWith(`/api/auth/login?returnTo=${encodeURIComponent("/?tab=plan")}&app=browser`);
     expect(sessionStorage.getItem(SILENT_UPGRADE_GUARD_KEY)).toBeTruthy();
   });
 

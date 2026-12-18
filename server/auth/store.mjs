@@ -1,5 +1,7 @@
 // #736 app_sessions 的讀寫：一律走 service_role 專用的 SQL 函式（supabase/migrations/*_app_sessions.sql）。
 const RPC_TIMEOUT_MS = 6000;
+const FAILURE_TIMEOUT_MS = 800;
+let earlyFailureWritePending = false;
 
 /**
  * 新版 Secret key（sb_secret_…）不是 JWT，只能放 apikey；放進 Authorization: Bearer 會被當成 JWT 拒絕（Invalid JWT）。
@@ -12,9 +14,9 @@ export function serviceRoleHeaders(key) {
 }
 
 export function createSessionStore(config, fetchImpl = fetch) {
-  async function rpc(name, args) {
+  async function rpc(name, args, timeoutMs = RPC_TIMEOUT_MS) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetchImpl(`${config.supabaseUrl}/rest/v1/rpc/${name}`, {
         method: "POST",
@@ -35,6 +37,24 @@ export function createSessionStore(config, fetchImpl = fetch) {
   }
 
   return {
+    async recordFailure({ code, detail, subHash, device, inApp, app }) {
+      // 同一 Vercel 執行個體只留一筆進行中的早期拒絕寫入，尖峰時仍有 Vercel 日誌。
+      const early = code.startsWith("logto_") || code === "flow_mismatch" || code === "flow_expired";
+      if (early && earlyFailureWritePending) return;
+      if (early) earlyFailureWritePending = true;
+      try {
+        await rpc("app_login_failure_record", {
+          p_code: code,
+          p_detail: detail,
+          p_sub_hash: subHash,
+          p_device: device,
+          p_in_app: inApp,
+          p_app_mode: app
+        }, FAILURE_TIMEOUT_MS);
+      } finally {
+        if (early) earlyFailureWritePending = false;
+      }
+    },
     async create({ tokenHash, profileId, logtoSub, refreshTokenEnc, memberSnapshot, userAgent }) {
       const rows = await rpc("app_session_create", {
         p_token_hash: tokenHash,
