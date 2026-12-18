@@ -10,8 +10,35 @@ const PLAN_RECOVERY_FLOW_KEY = "nlc_auth_plan_recovery"; // 同 auth.js 的 keys
 export const MIN_AWAY_MS = 5 * 1000;
 // 太久以前開始的登入不說「剛才」。Logto 的登入流程約一小時失效，留足夠寬的範圍。
 export const MAX_AWAY_MS = 12 * 60 * 60 * 1000;
-const CALLBACK_PARAMS = ["code", "state", "error"];
-const DEFAULT_TEXT = "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。";
+const CALLBACK_PARAMS = ["code", "state", "error", "auth_error"];
+const DEFAULT_COPY = {
+  text: "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。",
+  retry: "剛才沒有登入成功，再按一次「登入」就可以了。",
+  unavailable: "教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。",
+  unresolved: "目前無法讀取這個帳號的會員資料。請稍後再按一次「登入」；還是不行，請聯絡小組或牧區同工。"
+};
+const UNAVAILABLE_ERRORS = new Set([
+  "sso_unavailable", "member_sync_unavailable", "session_store_unavailable", "id_token_invalid"
+]);
+let pageLoginError = "";
+
+export function setPageLoginError(code) {
+  pageLoginError = code;
+}
+
+export function clearPageLoginError() {
+  pageLoginError = "";
+}
+
+export function getPageLoginError() {
+  return pageLoginError;
+}
+
+export function classifyAuthError(code) {
+  if (code === "account_unresolved") return "unresolved";
+  if (UNAVAILABLE_ERRORS.has(code)) return "unavailable";
+  return "retry";
+}
 
 function defaultStorage() {
   return typeof localStorage !== "undefined" ? localStorage : null;
@@ -38,9 +65,9 @@ export function hasAbandonedLoginFlow({ storage = defaultStorage(), now = Date.n
   }
 }
 
-export function loginRetryHintText() {
+export function loginRetryHintText(kind = "text") {
   const copy = typeof window !== "undefined" && window.APP_COPY && window.APP_COPY.loginRetryHint;
-  return (copy && copy.text) || DEFAULT_TEXT;
+  return copy?.[kind] || DEFAULT_COPY[kind];
 }
 
 /** 畫在登入卡上；visible=false 用在不是要會友按登入的畫面（沒註冊、資料讀不到等）。 */
@@ -49,8 +76,9 @@ export function renderLoginRetryHint(loginGate, { visible = true, ...options } =
     ? loginGate.querySelector("[data-login-retry-hint]")
     : null;
   if (!el) return;
-  const show = visible && hasAbandonedLoginFlow(options);
-  if (show) el.textContent = loginRetryHintText();
+  const error = getPageLoginError();
+  const show = visible && (Boolean(error) || hasAbandonedLoginFlow(options));
+  if (show) el.textContent = loginRetryHintText(error ? classifyAuthError(error) : "text");
   el.classList.toggle("hidden", !show);
 }
 

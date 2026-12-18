@@ -34,6 +34,13 @@ import { loadTicketSigner } from "./ticket.mjs";
 export const CSRF_HEADER = "x-nlc-auth";
 const SESSION_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const MEMBER_REFRESH_BUDGET_MS = 5000;
+const LOGTO_FAILURE_CODES = new Set([
+  "access_denied", "login_required", "consent_required", "interaction_required", "invalid_request",
+  "invalid_grant", "server_error", "temporarily_unavailable"
+]);
+const FAILURE_DETAILS = new Set([
+  "profile_resolution_failed", "invalid_logto_token", "missing_access_token", "timeout", "network"
+]);
 
 const NO_STORE = { "Cache-Control": "no-store", Pragma: "no-cache" };
 
@@ -78,7 +85,36 @@ function readSessionToken(request) {
   return SESSION_TOKEN_RE.test(token) ? token : "";
 }
 
-function errorRedirect(code, cookies = []) {
+function loginAppMode(value) {
+  return value === "standalone" || value === "browser" ? value : null;
+}
+
+function loginDevice(userAgent) {
+  if (/iPhone|iPad|iPod|Macintosh.*Mobile\//i.test(userAgent)) return "ios";
+  if (/Android/i.test(userAgent)) return "android";
+  if (/Windows NT|Macintosh|X11|Linux/i.test(userAgent)) return "desktop";
+  return "other";
+}
+
+function loginFailureDetail(error) {
+  if (!error) return null;
+  if (FAILURE_DETAILS.has(error)) return error;
+  return /^http_5\d{2}$/.test(error) ? "http_5xx" : "other";
+}
+
+async function errorRedirect(request, store, code, { cookies = [], app = null, error, verifiedSub } = {}) {
+  const userAgent = request.headers.get("user-agent") || "";
+  const device = loginDevice(userAgent);
+  const inApp = /\bLine\/|FBAN|FBAV|Instagram/i.test(userAgent);
+  const detail = loginFailureDetail(error);
+  console.warn(JSON.stringify({ event: "auth_failure", code, detail, device, in_app: inApp, app }));
+  try {
+    await store.recordFailure?.({
+      code, detail, subHash: verifiedSub ? sha256Hex(verifiedSub) : null, device, inApp, app
+    });
+  } catch (_) {
+    // 紀錄失敗仍要把會友送回登入卡。
+  }
   return redirect(`/?auth_error=${encodeURIComponent(code)}`, cookies);
 }
 
@@ -107,18 +143,20 @@ export async function handleLogin(request, deps = {}) {
   const ctx = resolveDeps(deps);
   if (!ctx.config.ok) return notConfigured();
   const url = new URL(request.url);
+  const app = loginAppMode(url.searchParams.get("app"));
   let discovery;
   try {
     discovery = await getDiscovery(ctx.config.issuer, ctx.fetchImpl, ctx.now());
   } catch (_) {
-    return errorRedirect("sso_unavailable");
+    return errorRedirect(request, ctx.store, "sso_unavailable", { app });
   }
   const flow = {
     state: randomToken(24),
     verifier: randomToken(32),
     nonce: randomToken(24),
     returnTo: safeReturnTo(url.searchParams.get("returnTo")),
-    createdAt: ctx.now()
+    createdAt: ctx.now(),
+    app
   };
   const prompt = url.searchParams.get("prompt") === "login" ? "login consent" : "consent";
   const location = buildAuthorizeUrl(discovery, ctx.config, {
@@ -138,24 +176,26 @@ export async function handleCallback(request, deps = {}) {
   const url = new URL(request.url);
   const clearFlow = clearCookie(FLOW_COOKIE, "Lax");
   const flow = decodeFlow(parseCookies(request.headers.get("cookie"))[FLOW_COOKIE]);
+  const app = loginAppMode(flow?.app);
+  const fail = (code, diagnostics) => errorRedirect(request, ctx.store, code, { cookies: [clearFlow], app, ...diagnostics });
 
-  if (url.searchParams.get("error")) {
+  const logtoError = url.searchParams.get("error");
+  if (logtoError) {
     // 會友在 Logto 取消或 Logto 回錯：回首頁，前端照登入卡處理
-    const code = String(url.searchParams.get("error")).replace(/[^a-z_]/gi, "").slice(0, 40) || "unknown";
-    return errorRedirect(`logto_${code}`, [clearFlow]);
+    return fail(`logto_${LOGTO_FAILURE_CODES.has(logtoError) ? logtoError : "other"}`);
   }
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
-  if (!flow || !code || !state || state !== flow.state) return errorRedirect("flow_mismatch", [clearFlow]);
+  if (!flow || !code || !state || state !== flow.state) return fail("flow_mismatch");
   if (!Number.isFinite(flow.createdAt) || ctx.now() - flow.createdAt > FLOW_MAX_AGE_SEC * 1000) {
-    return errorRedirect("flow_expired", [clearFlow]);
+    return fail("flow_expired");
   }
 
   let discovery;
   try {
     discovery = await getDiscovery(ctx.config.issuer, ctx.fetchImpl, ctx.now());
   } catch (_) {
-    return errorRedirect("sso_unavailable", [clearFlow]);
+    return fail("sso_unavailable");
   }
 
   const exchanged = await exchangeCode(discovery, ctx.config, {
@@ -163,18 +203,22 @@ export async function handleCallback(request, deps = {}) {
     verifier: flow.verifier,
     redirectUri: `${url.origin}/api/auth/callback`
   }, ctx.fetchImpl);
-  if (!exchanged.ok) return errorRedirect(exchanged.rejected ? "code_rejected" : "sso_unavailable", [clearFlow]);
+  if (!exchanged.ok) return fail(exchanged.rejected ? "code_rejected" : "sso_unavailable", { error: exchanged.error });
   const { access_token: accessToken, id_token: idToken, refresh_token: refreshToken } = exchanged.tokens;
 
   let idClaims;
   try {
     idClaims = await verifyIdToken(idToken, discovery, ctx.config, flow.nonce, ctx.keySource);
   } catch (_) {
-    return errorRedirect("id_token_invalid", [clearFlow]);
+    return fail("id_token_invalid");
   }
 
   const member = await callNlcSession(ctx.config, { accessToken, idToken }, ctx.fetchImpl);
-  if (!member.ok) return errorRedirect(member.rejected ? "account_unresolved" : "member_sync_unavailable", [clearFlow]);
+  if (!member.ok) {
+    const memberError = member.status === 409 ? "account_unresolved"
+      : member.rejected ? "member_token_rejected" : "member_sync_unavailable";
+    return fail(memberError, { error: member.error, verifiedSub: idClaims.sub });
+  }
 
   const snapshot = pickMemberSnapshot(member.payload);
   const sessionToken = randomToken(32);
@@ -189,7 +233,7 @@ export async function handleCallback(request, deps = {}) {
     });
   } catch (err) {
     const inactive = String(err?.detail || "").includes("app_session_profile_inactive");
-    return errorRedirect(inactive ? "account_inactive" : "session_store_unavailable", [clearFlow]);
+    return fail(inactive ? "account_inactive" : "session_store_unavailable", { verifiedSub: idClaims.sub });
   }
 
   return redirect(flow.returnTo || "/", [

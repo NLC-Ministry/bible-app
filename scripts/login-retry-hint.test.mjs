@@ -7,14 +7,19 @@ import {
   LOGIN_FLOW_STARTED_AT_KEY,
   MAX_AWAY_MS,
   MIN_AWAY_MS,
+  classifyAuthError,
+  clearPageLoginError,
+  getPageLoginError,
   hasAbandonedLoginFlow,
   refreshLoginRetryHint,
-  renderLoginRetryHint
+  renderLoginRetryHint,
+  setPageLoginError
 } from "../js/login-retry-hint.mjs";
 import { applyLoginGateView } from "../js/login-onboarding-gate.mjs";
 
 const NOW = Date.parse("2026-11-13T12:00:00+08:00");
 const HINT = "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。";
+const UNAVAILABLE = "教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。";
 
 function memoryStorage(entries = {}) {
   const store = new Map(Object.entries(entries));
@@ -40,6 +45,7 @@ describe("hasAbandonedLoginFlow：剛才開始的登入有沒有回來", () => {
     ["時間在未來（裝置時鐘被調過）", startedAgo(-60_000), ""],
     ["Logto 帶登入碼回來（交給 handleCallback）", startedAgo(30_000), "?code=x&state=y"],
     ["Logto 帶錯誤回來（handleCallback 會顯示訊息）", startedAgo(30_000), "?error=access_denied"],
+    ["新登入帶錯誤回來（交給開機登入流程）", startedAgo(30_000), "?auth_error=sso_unavailable"],
     ["找回計畫的登入（有自己的取消處理）", startedAgo(30_000, { nlc_auth_plan_recovery: "1" }), ""]
   ])("%s：不算", (_label, storage, search) => {
     expect(hasAbandonedLoginFlow({ storage, now: NOW, search })).toBe(false);
@@ -83,7 +89,38 @@ describe("登入卡上的提示", () => {
     vi.setSystemTime(NOW);
     window.history.replaceState({}, "", "/");
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    clearPageLoginError();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ["retry", ["flow_mismatch", "flow_expired", "code_rejected", "member_token_rejected", "logto_access_denied", "unknown"]],
+    ["unavailable", ["sso_unavailable", "member_sync_unavailable", "session_store_unavailable", "id_token_invalid"]],
+    ["unresolved", ["account_unresolved"]]
+  ])("把明確的失敗代碼分類成 %s", (kind, codes) => {
+    for (const code of codes) expect(classifyAuthError(code)).toBe(kind);
+  });
+
+  it("頁面錯誤優先，清除後還能顯示舊的未返回提示", () => {
+    const els = loginGateDom();
+    const options = { storage: startedAgo(30_000) };
+    setPageLoginError("sso_unavailable");
+    expect(getPageLoginError()).toBe("sso_unavailable");
+    renderLoginRetryHint(els.loginGate, options);
+    expect(els.hint().textContent).toBe(UNAVAILABLE);
+
+    vi.stubGlobal("APP_COPY", { loginRetryHint: { unavailable: "自訂連線訊息" } });
+    renderLoginRetryHint(els.loginGate, options);
+    expect(els.hint().textContent).toBe("自訂連線訊息");
+    renderLoginRetryHint(els.loginGate, { ...options, visible: false });
+    expect(els.hint().classList.contains("hidden")).toBe(true);
+
+    clearPageLoginError();
+    renderLoginRetryHint(els.loginGate, options);
+    expect(els.hint().textContent).toBe(HINT);
+  });
 
   it("要會友登入的畫面、剛才的登入沒回來：顯示提示", () => {
     const els = loginGateDom();

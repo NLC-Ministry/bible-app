@@ -59,7 +59,10 @@ export function currentReturnPath(location) {
  */
 export function buildLoginUrl(returnPath, { prompt = "" } = {}) {
   const base = `${LOGIN_PATH}?returnTo=${encodeURIComponent(sanitizeReturnPath(returnPath))}`;
-  return prompt === "login" ? `${base}&prompt=login` : base;
+  const loginUrl = prompt === "login" ? `${base}&prompt=login` : base;
+  if (typeof window === "undefined") return loginUrl;
+  const standalone = window.navigator?.standalone || window.matchMedia?.("(display-mode: standalone)")?.matches;
+  return `${loginUrl}&app=${standalone ? "standalone" : "browser"}`;
 }
 
 export function buildSilentLoginUrl(returnPath) {

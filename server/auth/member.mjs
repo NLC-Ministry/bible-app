@@ -8,8 +8,8 @@ export const MEMBER_RECHECK_MS = 24 * 60 * 60 * 1000;
 /**
  * 回傳：
  *   { ok: true, payload }
- *   { ok: false, rejected: true }   nlc-session 判定 token 無效（401）或帳號解析失敗（409）
- *   { ok: false, rejected: false }  暫時性錯誤（逾時、5xx、連不上）
+ *   { ok: false, rejected, status, error }   nlc-session 回應失敗，status 區分 token 拒絕與帳號解析失敗
+ *   { ok: false, rejected: false, error }   沒收到回應（逾時、連不上）
  */
 export async function callNlcSession(config, { accessToken, idToken }, fetchImpl = fetch) {
   const controller = new AbortController();
@@ -28,7 +28,7 @@ export async function callNlcSession(config, { accessToken, idToken }, fetchImpl
     const payload = await response.json().catch(() => ({}));
     if (response.ok && payload?.edge_session && payload?.profile?.id) return { ok: true, payload };
     const rejected = [400, 401, 403, 409].includes(response.status);
-    return { ok: false, rejected, error: String(payload?.error || `http_${response.status}`) };
+    return { ok: false, rejected, status: response.status, error: String(payload?.error || `http_${response.status}`) };
   } catch (err) {
     return { ok: false, rejected: false, error: err?.name === "AbortError" ? "timeout" : "network" };
   } finally {

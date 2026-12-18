@@ -5753,6 +5753,47 @@ describe("app_sessions：速讀自己的登入狀態（#736）", () => {
   });
 });
 
+describe("app_login_failures：新登入失敗紀錄（#773）", () => {
+  const record = (tx, code) => tx.query(
+    `SELECT public.app_login_failure_record($1, 'network', $2, 'ios', true, 'standalone')`, [code, "a".repeat(64)]
+  );
+
+  it("兩組各取最近 60 分鐘的 200 筆，並清理 90 天前的紀錄", async () => {
+    const asOwner = (fn) => as("postgres", {}, fn);
+    const rows = await asOwner(async tx => {
+      await tx.exec(`INSERT INTO public.app_login_failures (created_at, code) VALUES
+        (now() - interval '61 minutes', 'flow_mismatch'), (now() - interval '91 days', 'flow_expired')`);
+      await tx.exec("SET LOCAL ROLE service_role");
+      await tx.query(`SELECT public.app_login_failure_record('flow_mismatch', null, null, null, null, null) FROM generate_series(1, 199)`);
+      await record(tx, "logto_access_denied");
+      await record(tx, "flow_expired");
+      await tx.query(`SELECT public.app_login_failure_record('sso_unavailable', null, null, null, null, null) FROM generate_series(1, 201)`);
+      return (await tx.query(`SELECT code, count(*)::int AS count FROM public.app_login_failures GROUP BY code ORDER BY code`)).rows;
+    });
+    expect(rows).toEqual([
+      { code: "flow_mismatch", count: 200 },
+      { code: "logto_access_denied", count: 1 },
+      { code: "sso_unavailable", count: 200 }
+    ]);
+  });
+
+  it("service_role 能透過 RPC 寫入並查詢診斷欄位", async () => {
+    const row = await asService(async tx => {
+      await record(tx, "member_sync_unavailable");
+      return (await tx.query(`SELECT code, detail, sub_hash, device, in_app_browser, app_mode FROM public.app_login_failures`)).rows[0];
+    });
+    expect(row).toEqual({
+      code: "member_sync_unavailable", detail: "network", sub_hash: "a".repeat(64),
+      device: "ios", in_app_browser: true, app_mode: "standalone"
+    });
+  });
+
+  it.each(["anon", "authenticated"])("%s 無法呼叫寫入 RPC 或讀取診斷表", async (role) => {
+    await expect(as(role, {}, tx => record(tx, "sso_unavailable"))).rejects.toThrow(/permission denied/);
+    await expect(as(role, {}, tx => tx.query(`SELECT * FROM public.app_login_failures`))).rejects.toThrow(/permission denied/);
+  });
+});
+
 describe("後台唯讀名單（admin_console_viewers，#742）", () => {
   const setViewer = (tx, actor, profileId, enabled, reason = null) => tx.query(
     `SELECT public.admin_api_viewer_set($1, 'admin', $2, $3, $4, 'req-742') AS result`, [actor, profileId, enabled, reason]
