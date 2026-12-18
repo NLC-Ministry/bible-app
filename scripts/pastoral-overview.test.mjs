@@ -63,7 +63,9 @@ describe("nlc-data injects the scope for get_pastoral_overview", () => {
     const start = nlcData.indexOf("} else if (functionName === PASTORAL_OVERVIEW_RPC) {");
     expect(start).toBeGreaterThan(0);
     const branch = nlcData.slice(start, nlcData.indexOf("}", nlcData.indexOf("buildPastoralOverviewArgs", start)));
-    expect(branch.match(/await requestVisibleProfileIds\(supabaseAdmin, profile, requestCache\)/g)).toHaveLength(1);
+    expect(branch).toContain("const visibleIds = await loadVisibleIds();");
+    const rpcPipeline = nlcData.slice(nlcData.indexOf("async function runRpcRequest("), start);
+    expect(rpcPipeline).toContain('const loadVisibleIds = () => timing.measurePhase("scope", () => requestVisibleProfileIds(supabaseAdmin, profile, requestCache));');
     expect(branch).toContain("buildPastoralOverviewArgs(body.args, visibleIds, profile.id)");
     expect(branch).not.toContain("...(body.args");
   });

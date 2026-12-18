@@ -23,6 +23,7 @@ import {
   type AdminAuditEvent,
 } from "./admin-audit.ts";
 import { buildRequestLogLine, requestLogTarget, sanitizeReportInsertPayload } from "./request-diagnostics.ts";
+import { createServerTiming } from "./server-timing.ts";
 import { PLAN_REPORT_ACTIONS, PLAN_REPORT_PLAN_COLUMNS, runPlanReport } from "./plan-report.ts";
 import * as jose from "https://esm.sh/jose@5.9.6";
 import { buildInternalErrorBody } from "../_shared/internal-error-body.mjs";
@@ -1118,6 +1119,7 @@ async function runSelectPipeline(
   profile: any,
   supabaseAdmin: any,
   requestCache: any,
+  timing: ReturnType<typeof createServerTiming>,
 ): Promise<{ data?: any; error?: string; code?: string }> {
   const table = typeof spec.table === "string" ? spec.table : "";
   if (!table) return { error: "missing_table" };
@@ -1137,7 +1139,12 @@ async function runSelectPipeline(
   let query: any = supabaseAdmin.from(table).select(typeof spec.select === "string" ? spec.select : "*");
   query = applyFilters(query, spec.filters || []);
   if (spec.or) query = query.or(spec.or);
-  ({ query } = await applyForcedScope(query, table, "select", profile, supabaseAdmin, requestCache));
+  const endScope = timing.startPhase("scope");
+  try {
+    ({ query } = await applyForcedScope(query, table, "select", profile, supabaseAdmin, requestCache));
+  } finally {
+    endScope();
+  }
   query = applyOrder(query, spec);
   if (spec.range && Number.isInteger(spec.range.from) && Number.isInteger(spec.range.to)) {
     const rangeFrom = Math.max(0, spec.range.from);
@@ -1163,6 +1170,7 @@ async function runRpcRequest(
   supabaseAdmin: any,
   requestId: string,
   requestCache: any,
+  timing: ReturnType<typeof createServerTiming>,
 ): Promise<{ status: number; body: any }> {
   const functionName = typeof body.function === "string" ? body.function : "";
   if (!RPC_FUNCTIONS.has(functionName)) return rpcResult({ error: "forbidden_rpc" }, 403);
@@ -1209,6 +1217,7 @@ async function runRpcRequest(
   // current_profile_id() (NULL under the service-role key nlc-data
   // runs on) and raises "profile_required".
   let rpcArgs: Record<string, unknown>;
+  const loadVisibleIds = () => timing.measurePhase("scope", () => requestVisibleProfileIds(supabaseAdmin, profile, requestCache));
   if (functionName === "get_org_structure_tree") {
     // Pass the caller's role + managed scope resolved the SAME way
     // applyForcedScope resolves it for profiles selects, so the RPC only
@@ -1221,16 +1230,16 @@ async function runRpcRequest(
       p_scope_groups: splitScope(profile.managed_groups || profile.small_group),
     };
   } else if (functionName === PLAN_READING_LOG_DIGEST_RPC) {
-    const visibleIds = await requestVisibleProfileIds(supabaseAdmin, profile, requestCache);
+    const visibleIds = await loadVisibleIds();
     rpcArgs = buildPlanReadingLogDigestArgs(body.args, visibleIds, profile.id);
   } else if (functionName === PLAN_STATS_ROSTER_RPC) {
-    const visibleIds = await requestVisibleProfileIds(supabaseAdmin, profile, requestCache);
+    const visibleIds = await loadVisibleIds();
     rpcArgs = buildPlanStatsRosterArgs(body.args, visibleIds, profile.id);
   } else if (functionName === PLAN_STATS_ROSTER_SUMMARY_RPC) {
-    const visibleIds = await requestVisibleProfileIds(supabaseAdmin, profile, requestCache);
+    const visibleIds = await loadVisibleIds();
     rpcArgs = buildPlanStatsRosterSummaryArgs(body.args, visibleIds, profile.id);
   } else if (functionName === PASTORAL_OVERVIEW_RPC) {
-    const visibleIds = await requestVisibleProfileIds(supabaseAdmin, profile, requestCache);
+    const visibleIds = await loadVisibleIds();
     rpcArgs = buildPastoralOverviewArgs(body.args, visibleIds, profile.id);
   } else if (functionName === ADMIN_USER_DIRECTORY_RPC) {
     rpcArgs = { p_include_plan_details: isAdmin(profile), p_actor_id: profile.id };
@@ -1287,6 +1296,11 @@ async function runRpcRequest(
   return rpcResult({ data });
 }
 
+const QUERY_TIMING_LABELS = new Set([
+  ...READ_TABLES, ...ADMIN_WRITE_TABLES, ...ADMIN_ONLY_WRITE_TABLES, ...OWN_WRITE_TABLES,
+  ...RPC_FUNCTIONS, "app_sessions", "user_identities", "issue_reports", "exam_attempts"
+]);
+
 Deno.serve(async (req: Request) => {
   const localCorsHeaders = {
     ...corsHeaders,
@@ -1294,11 +1308,14 @@ Deno.serve(async (req: Request) => {
   };
 
   const requestStartedAt = performance.now();
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
+  const timing = createServerTiming(supabaseUrl, QUERY_TIMING_LABELS);
   // 請求 id：前端帶 x-request-id（#548），沒帶就產生一個；寫進稽核紀錄（#549）
   const requestId = resolveRequestId(req.headers.get("x-request-id"), () => crypto.randomUUID());
   const requestContext = { action: "", target: "" };
   const jsonResponse = (body: unknown, status = 200) => {
     const serialized = JSON.stringify(body);
+    const bytes = new TextEncoder().encode(serialized).byteLength;
     const elapsedMs = performance.now() - requestStartedAt;
     // 每個請求一行結構化 log（#548）：回報診斷資訊裡的 request_id 對得到這一行
     console.log(buildRequestLogLine({ requestId, ...requestContext, status, ms: elapsedMs }));
@@ -1306,8 +1323,8 @@ Deno.serve(async (req: Request) => {
       status,
       headers: {
         ...localCorsHeaders,
-        "Content-Length": String(new TextEncoder().encode(serialized).byteLength),
-        "Server-Timing": `edge;dur=${elapsedMs.toFixed(1)}`,
+        "Content-Length": String(bytes),
+        "Server-Timing": timing.header(bytes),
         "x-request-id": requestId,
         "Access-Control-Expose-Headers": "Content-Length, Server-Timing, x-request-id"
       }
@@ -1318,7 +1335,6 @@ Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return jsonResponse({ error: "method_not_allowed" }, 405);
 
   try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     if (!supabaseUrl || !serviceRoleKey) return jsonResponse({ error: "server_not_configured" }, 500);
 
@@ -1336,9 +1352,11 @@ Deno.serve(async (req: Request) => {
     }
 
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false }
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { fetch: timing.fetch }
     });
-    const profile = await resolveProfile(supabaseAdmin, accessToken);
+    const endAuth = timing.startPhase("auth");
+    const profile = await resolveProfile(supabaseAdmin, accessToken).finally(endAuth);
     // 請求層快取（#674）：這個請求專用，範圍、隊伍只存在這裡，請求結束就丟
     const requestCache = createRequestCache();
 
@@ -1350,7 +1368,7 @@ Deno.serve(async (req: Request) => {
     // 名單有姓名、單位、進度：打開一次補記一筆 view_plan_roster。
     if (PLAN_REPORT_ACTIONS.has(action)) {
       if (!canManagePlans(profile)) return jsonResponse({ error: "forbidden" }, 403);
-      const loadVisibleIds = () => requestVisibleProfileIds(supabaseAdmin, profile, requestCache);
+      const loadVisibleIds = () => timing.measurePhase("scope", () => requestVisibleProfileIds(supabaseAdmin, profile, requestCache));
       const result = await runPlanReport(action, body.args, loadVisibleIds, profile.id, {
         fetchPlanRow: (planId) => supabaseAdmin.from("global_plans").select(PLAN_REPORT_PLAN_COLUMNS).eq("id", planId).maybeSingle(),
         rpc: (fn, args) => supabaseAdmin.rpc(fn, args)
@@ -1374,7 +1392,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === "rpc") {
-      const result = await runRpcRequest(body, profile, supabaseAdmin, requestId, requestCache);
+      const result = await runRpcRequest(body, profile, supabaseAdmin, requestId, requestCache, timing);
       return jsonResponse(result.body, result.status);
     }
 
@@ -1399,11 +1417,11 @@ Deno.serve(async (req: Request) => {
           if (isRetiredPlanRequest(spec || {})) return { error: "resource_not_found", resource: "reading_plan" } as any;
           if (spec && spec.action === "rpc") {
             if (!BATCH_RPC_FUNCTIONS.has(String(spec.function || ""))) return { error: "batch_read_only" };
-            const result = await runRpcRequest(spec, profile, supabaseAdmin, requestId, requestCache);
+            const result = await runRpcRequest(spec, profile, supabaseAdmin, requestId, requestCache, timing);
             return result.status === 200 ? { data: result.body?.data } : { ...(result.body || { error: "rpc_failed" }) };
           }
           if (spec && spec.action && spec.action !== "select") return { error: "batch_read_only" };
-          return await runSelectPipeline(spec || {}, profile, supabaseAdmin, requestCache);
+          return await runSelectPipeline(spec || {}, profile, supabaseAdmin, requestCache, timing);
         } catch (queryErr) {
           const message = queryErr instanceof Error ? queryErr.message : String(queryErr);
           return { error: message };
@@ -1850,7 +1868,12 @@ Deno.serve(async (req: Request) => {
 
     query = applyFilters(query, body.filters || []);
     if (body.or) query = query.or(body.or);
-    ({ query } = await applyForcedScope(query, table, action, profile, supabaseAdmin, requestCache));
+    const endScope = timing.startPhase("scope");
+    try {
+      ({ query } = await applyForcedScope(query, table, action, profile, supabaseAdmin, requestCache));
+    } finally {
+      endScope();
+    }
     if (["insert", "update", "upsert"].includes(action) && body.select) query = query.select(body.select);
     query = applyOrder(query, body);
     if (body.range && Number.isInteger(body.range.from) && Number.isInteger(body.range.to)) {

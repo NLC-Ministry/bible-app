@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUTH_LOGOUT_PENDING_KEY } from "../js/auth/app-ticket.mjs";
+import { createBootReporter } from "../js/performance/boot-beacon.mjs";
 import {
   SILENT_UPGRADE_GUARD_KEY,
   SILENT_UPGRADE_MARKER_KEY,
@@ -100,6 +101,30 @@ afterEach(() => {
 const gate = () => document.getElementById("login-gate");
 const title = () => gate().querySelector(".login-title").textContent;
 const button = () => document.getElementById("btn-gate-nlc-login");
+
+it("shows the sign-in button and records its readiness before any tab renders", () => {
+  const marks = new Map();
+  vi.stubGlobal("__bootMark", name => {
+    expect(gate().classList.contains("hidden")).toBe(false);
+    expect(button().dataset.loginGateMode).toBe("sso");
+    expect(button().disabled).toBe(false);
+    marks.set(`boot:${name}`, [{ startTime: 123 }]);
+  });
+  db.showSignInGate();
+
+  const sendBeacon = vi.fn();
+  const report = createBootReporter({
+    document,
+    navigator: { sendBeacon },
+    performance: {
+      getEntriesByName: name => marks.get(name) || [],
+      getEntriesByType: () => []
+    }
+  });
+  report({ kind: "boot", buildId: "20261218090000", loggedIn: false });
+  expect(sendBeacon).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(sendBeacon.mock.calls[0][1])).toMatchObject({ login_ready_ms: 123, first_tab_ms: null });
+});
 
 it("有近期身分快照但剛登入失敗：留在登入卡、顯示原因並清除開始標記", async () => {
   const startKey = loginRetryHint.LOGIN_FLOW_STARTED_AT_KEY;

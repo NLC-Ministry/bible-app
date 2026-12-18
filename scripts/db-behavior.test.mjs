@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { createMigratedDb } from "./lib/pglite-supabase.mjs";
 import { PLAN_INVITE_BATCH_MAX_RECIPIENTS } from "../js/modules/admin-bulk-plan-invite.mjs";
 import { createRosterApp } from "./lib/plan-stats-roster-app.mjs";
@@ -5791,6 +5792,85 @@ describe("app_login_failures：新登入失敗紀錄（#773）", () => {
   it.each(["anon", "authenticated"])("%s 無法呼叫寫入 RPC 或讀取診斷表", async (role) => {
     await expect(as(role, {}, tx => record(tx, "sso_unavailable"))).rejects.toThrow(/permission denied/);
     await expect(as(role, {}, tx => tx.query(`SELECT * FROM public.app_login_failures`))).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("app_boot_perf：開機效能樣本（#776）", () => {
+  const boot = {
+    kind: "boot", logged_in: false, snapshot_hit: false, device: "ios", standalone: true,
+    build_id: "20261218090000", first_tab_ms: 400, login_ready_ms: 100
+  };
+  const ranking = {
+    kind: "plan-ranking", logged_in: true, snapshot_hit: false, device: "ios", standalone: true,
+    build_id: "20261218090000", duration_ms: 220
+  };
+  const record = (tx, sample) => tx.query("SELECT public.app_boot_perf_record($1::jsonb)", [JSON.stringify(sample)]);
+
+  it("stores kind-specific metrics through the service-role RPC", async () => {
+    const rows = await asService(async tx => {
+      await record(tx, boot);
+      await record(tx, { ...boot, first_tab_ms: null, login_ready_ms: 120000 });
+      await record(tx, ranking);
+      return (await tx.query("SELECT kind, logged_in, first_tab_ms, login_ready_ms, duration_ms FROM public.app_boot_perf ORDER BY id")).rows;
+    });
+    expect(rows).toEqual([
+      { kind: "boot", logged_in: false, first_tab_ms: 400, login_ready_ms: 100, duration_ms: null },
+      { kind: "boot", logged_in: false, first_tab_ms: null, login_ready_ms: 120000, duration_ms: null },
+      { kind: "plan-ranking", logged_in: true, first_tab_ms: null, login_ready_ms: null, duration_ms: 220 }
+    ]);
+    await expect(asService(tx => record(tx, { ...boot, first_tab_ms: 120001 }))).rejects.toThrow(/check constraint/);
+  });
+
+  it.each([
+    { ...boot, login_ready_ms: -1 },
+    { ...boot, login_ready_ms: 120001 },
+    { ...boot, first_tab_ms: null, login_ready_ms: null },
+    { ...boot, logged_in: true, first_tab_ms: null },
+    { ...ranking, login_ready_ms: 100 }
+  ])("rejects invalid login readiness or incomplete boot samples (%j)", async (data) => {
+    await expect(asService(tx => record(tx, data))).rejects.toThrow(/check constraint/);
+  });
+
+  it("caps each kind over a rolling hour and deletes samples older than 90 days", async () => {
+    const rows = await as("postgres", {}, async tx => {
+      await tx.query(`INSERT INTO public.app_boot_perf (created_at, kind, logged_in, snapshot_hit, device, standalone, build_id, first_tab_ms)
+        SELECT now() - interval '59 minutes', 'boot', false, false, 'ios', true, $1, 400 FROM generate_series(1, 999)
+        UNION ALL SELECT now() - interval '61 minutes', 'boot', false, false, 'ios', true, $1, 400
+        UNION ALL SELECT now() - interval '91 days', 'boot', false, false, 'ios', true, $1, 400`, [boot.build_id]);
+      await tx.exec("SET LOCAL ROLE service_role");
+      await record(tx, boot);
+      await record(tx, boot);
+      await record(tx, ranking);
+      return (await tx.query(`SELECT kind, count(*)::int AS count
+        FROM public.app_boot_perf GROUP BY kind ORDER BY kind`)).rows;
+    });
+    expect(rows).toEqual([{ kind: "boot", count: 1001 }, { kind: "plan-ranking", count: 1 }]);
+  });
+
+  it.each(["anon", "authenticated", "service_role"])("checks RPC grants for %s", async (role) => {
+    const { rows: [privileges] } = await db.query(`SELECT
+      has_function_privilege($1, 'public.app_boot_perf_record(jsonb)', 'EXECUTE') AS execute,
+      has_table_privilege($1, 'public.app_boot_perf', 'INSERT') AS insert,
+      has_table_privilege($1, 'public.app_boot_perf', 'SELECT') AS select`, [role]);
+    expect(privileges).toEqual({ execute: role === "service_role", insert: false, select: role === "service_role" });
+  });
+
+  it("reports seven days of p50, p75, and sample counts grouped by event and client", async () => {
+    const reportSql = readFileSync(new URL("./sql/boot-perf-percentiles.sql", import.meta.url), "utf8");
+    const rows = await as("postgres", {}, async tx => {
+      await tx.query(`INSERT INTO public.app_boot_perf (created_at, kind, logged_in, snapshot_hit, device, standalone, build_id, first_tab_ms)
+        VALUES (now() - interval '8 days', 'boot', false, false, 'ios', true, $1, 1000)`, [boot.build_id]);
+      await record(tx, boot);
+      await record(tx, { ...boot, first_tab_ms: 800, login_ready_ms: 300 });
+      await record(tx, { ...boot, logged_in: true, device: "android", standalone: false, login_ready_ms: null });
+      await record(tx, ranking);
+      return (await tx.query(reportSql)).rows;
+    });
+    expect(rows).toMatchObject([
+      { kind: "boot", logged_in: false, device: "ios", standalone: true, samples: 2, first_tab_p50_p75_ms: [600, 700], login_ready_p50_p75_ms: [200, 250] },
+      { kind: "boot", logged_in: true, device: "android", standalone: false, samples: 1, first_tab_p50_p75_ms: [400, 400], login_ready_p50_p75_ms: null },
+      { kind: "plan-ranking", samples: 1, first_tab_p50_p75_ms: null, login_ready_p50_p75_ms: null, ranking_p50_p75_ms: [220, 220] }
+    ]);
   });
 });
 

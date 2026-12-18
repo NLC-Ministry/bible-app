@@ -13,29 +13,30 @@ export function serviceRoleHeaders(key) {
   return headers;
 }
 
-export function createSessionStore(config, fetchImpl = fetch) {
-  async function rpc(name, args, timeoutMs = RPC_TIMEOUT_MS) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const response = await fetchImpl(`${config.supabaseUrl}/rest/v1/rpc/${name}`, {
-        method: "POST",
-        headers: serviceRoleHeaders(config.serviceRoleKey),
-        body: JSON.stringify(args),
-        signal: controller.signal
-      });
-      const text = await response.text();
-      const body = text ? JSON.parse(text) : null;
-      if (!response.ok) {
-        // 只帶 SQL 的錯誤代碼／訊息，不帶整包回應
-        throw Object.assign(new Error(`rpc_${name}_failed`), { status: response.status, detail: body?.message || "" });
-      }
-      return body;
-    } finally {
-      clearTimeout(timer);
+export async function callServiceRoleRpc(config, name, args, { fetchImpl = fetch, timeoutMs = RPC_TIMEOUT_MS } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(`${config.supabaseUrl}/rest/v1/rpc/${name}`, {
+      method: "POST",
+      headers: serviceRoleHeaders(config.serviceRoleKey),
+      body: JSON.stringify(args),
+      signal: controller.signal
+    });
+    const text = await response.text();
+    const body = text ? JSON.parse(text) : null;
+    if (!response.ok) {
+      // 只帶 SQL 的錯誤代碼／訊息，不帶整包回應
+      throw Object.assign(new Error(`rpc_${name}_failed`), { status: response.status, detail: body?.message || "" });
     }
+    return body;
+  } finally {
+    clearTimeout(timer);
   }
+}
 
+export function createSessionStore(config, fetchImpl = fetch) {
+  const rpc = (name, args, timeoutMs) => callServiceRoleRpc(config, name, args, { fetchImpl, timeoutMs });
   return {
     async recordFailure({ code, detail, subHash, device, inApp, app }) {
       // 同一 Vercel 執行個體只留一筆進行中的早期拒絕寫入，尖峰時仍有 Vercel 日誌。

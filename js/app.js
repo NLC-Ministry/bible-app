@@ -26,6 +26,7 @@ import {
 } from './login-onboarding-gate.mjs';
 import { cleanupProductionStorage } from './production-cleanup.mjs';
 import { isAppShellVisible, resolvePostLoadTab } from './boot-navigation.mjs';
+import { reportBootBeacon } from './performance/boot-beacon.mjs';
 import { createAppHashRouting, ROUTE_CHANGED_EVENT } from './app-hash-routing.mjs';
 import { commentaryReviewNotificationTarget } from './data/commentary-review.mjs';
 import { markAllNotificationsRead } from './modules/notification-read-all.mjs';
@@ -45,11 +46,10 @@ window.__bootMark?.("core-imports-done");
 // 回報時附上最近的 console.error（#548）；window error／unhandledrejection 由 index.html 收
 installConsoleErrorCapture();
 
-// ── 暫時性開機耗時量測（找「5 秒才顯示內容」瓶頸用，確認完可整批移除）──
-// 收集 index.html/app.js/db.js 裡所有 boot:* mark，算出每段耗時，印到
-// console。跟 window.__bootMark 是同一套，不影響一般使用者操作。
+// 開機除錯表格和 RUM 共用 index.html/app.js/db.js 的 boot:* marks。
 function reportBootPerf() {
   try {
+    if (window.localStorage.getItem("nlc_debug_boot") !== "1") return;
     const marks = performance.getEntriesByType("mark")
       .filter(m => m.name.startsWith("boot:"))
       .sort((a, b) => a.startTime - b.startTime);
@@ -64,7 +64,7 @@ function reportBootPerf() {
       prev = m.startTime;
       return row;
     });
-    console.log("%c[BootPerf] 開機各節點耗時（暫時量測，確認完瓶頸後會移除）", "font-weight:bold;color:#04A9D2;");
+    console.log("%c[BootPerf] 開機各節點耗時", "font-weight:bold;color:#04A9D2;");
     console.table(rows);
   } catch (err) {
     console.warn("[BootPerf] report failed:", err);
@@ -1157,6 +1157,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Initialize Database Connection & Auth
   // db.init() handles: OIDC callback, session sync, and returns early after auth is established.
   // loadUserData() is called exactly once after init() to populate state.
+  // 會友可先按登入，舊 session 也可能直接轉 SSO，兩者都可能早於首分頁完成。
+  const reportLoginGateBoot = () => {
+    if (!isAppShellVisible(document)) reportBootBeacon({ kind: "boot", buildId: appBuildId, loggedIn: false });
+  };
+  document.getElementById("btn-gate-nlc-login")?.addEventListener("click", reportLoginGateBoot, { capture: true });
+  window.addEventListener("pagehide", reportLoginGateBoot);
   let initialSessionSyncSucceeded = false;
   window.__bootMark?.("db-init-start");
   try {
@@ -1298,6 +1304,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       await appRouter.switchTab(postLoadTab);
     }
     window.__bootMark?.("first-tab-rendered");
+    reportBootBeacon({ kind: "boot", buildId: appBuildId, loggedIn: isAppShellVisible(document) });
     reportBootPerf();
     // #738：新登入的裝置開機只看標記就進來，會員狀態（停用、還沒註冊、session 被撤銷）背景跟伺服器確認
     db.refreshAppSessionState?.();
@@ -1333,6 +1340,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   } catch (err) {
     console.error('Failed to load initial data & render dashboard:', err);
+    reportLoginGateBoot();
   } finally {
     if (typeof ComponentSkeletonLoader !== 'undefined') {
       ComponentSkeletonLoader.clearBootInlineSkeletons();

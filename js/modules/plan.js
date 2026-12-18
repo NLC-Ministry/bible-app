@@ -54,6 +54,8 @@ import { getPlanCheckInStatusNotice, getPlanEndedNotice } from "../data/plan-end
 import { isPlanCheckInClosed, isPlanCheckInClosedError } from "../data/plan-checkin-window.mjs";
 import { readingLogCacheKeys, removePlanFromDigest } from "../data/reading-log-scope.mjs";
 import { getExplorePlanVisibility } from "./explore-plan-visibility.mjs";
+import { isAppShellVisible } from "../boot-navigation.mjs";
+import { reportBootBeacon } from "../performance/boot-beacon.mjs";
 
 // Reading plans tab view controller
 
@@ -287,7 +289,7 @@ function updatePlanPrimaryTabs(view = PLAN_PRIMARY_VIEW.PROGRESS) {
 
 const GROUP_SUBVIEW = Object.freeze({ PERSONAL: "personal", STATS: "stats", RANKING: "ranking" });
 
-async function showPlanGroupSubview(view = GROUP_SUBVIEW.STATS) {
+async function showPlanGroupSubview(view = GROUP_SUBVIEW.STATS, rankingStartedAt = performance.now()) {
   const allowedViews = Object.values(GROUP_SUBVIEW);
   let target = allowedViews.includes(view) ? view : GROUP_SUBVIEW.STATS;
   // 個人計畫（#473）沒有團體統計與排名，只有本人的個人統計。
@@ -339,7 +341,13 @@ async function showPlanGroupSubview(view = GROUP_SUBVIEW.STATS) {
 
     await prepareReadingTeamSubview("stats");
   } else if (target === GROUP_SUBVIEW.RANKING) {
+    const rankingPlan = state.activePlan;
     await renderPlanRankingView();
+    if (window.appRouter?.currentTab === "plan-view" && state.activePlan === rankingPlan
+      && window.PlanPageController.currentIndex === PLAN_PAGE.GROUP
+      && window.PlanPageController.groupSubview === GROUP_SUBVIEW.RANKING) {
+      reportBootBeacon({ kind: "plan-ranking", buildId: window.APP_BUILD_ID, loggedIn: isAppShellVisible(document), rankingStartedAt });
+    }
   }
   window.dispatchEvent(new Event("app:route-changed"));
 }
@@ -455,6 +463,7 @@ window.PlanPageController = {
     return this.switchPage(PLAN_PAGE.GROUP, { ...options, primaryView: targetView });
   },
   async switchPage(index, options = {}) {
+    const rankingStartedAt = performance.now();
     if (!state.activePlan) return;
 
     const target = Number(index) === PLAN_PAGE.GROUP ? PLAN_PAGE.GROUP : PLAN_PAGE.READING;
@@ -528,7 +537,7 @@ window.PlanPageController = {
       } else if (this.groupLoadPromise) {
         await this.groupLoadPromise;
       }
-      await showPlanGroupSubview(options.primaryView || this.groupSubview || GROUP_SUBVIEW.STATS);
+      await showPlanGroupSubview(options.primaryView || this.groupSubview || GROUP_SUBVIEW.STATS, rankingStartedAt);
     }
     if (!options.skipChrome && typeof appRouter !== "undefined" && typeof appRouter.updateNavigationChrome === "function") appRouter.updateNavigationChrome();
   },
