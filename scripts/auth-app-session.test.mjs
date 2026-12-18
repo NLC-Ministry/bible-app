@@ -261,7 +261,7 @@ describe("登入與登出", () => {
     const navigate = vi.spyOn(auth, "_navigateToAuthorization").mockImplementation(() => {});
     const legacy = vi.spyOn(auth, "_redirectToAuthorization");
     await auth.startInteractiveLogin({ intent: "login", returnTo: "/exam.html?paper=p1" });
-    expect(navigate).toHaveBeenCalledWith(`/api/auth/login?returnTo=${encodeURIComponent("/exam.html?paper=p1")}`);
+    expect(navigate).toHaveBeenCalledWith(`/api/auth/login?returnTo=${encodeURIComponent("/exam.html?paper=p1")}&app=browser`);
     expect(legacy).not.toHaveBeenCalled();
     expect(localStorage.getItem(auth.keys.flowStartedAt)).toBeTruthy();
   });
@@ -271,7 +271,7 @@ describe("登入與登出", () => {
     localStorage.setItem("nlc_auth_sign_in_prompt", "login");
     const navigate = vi.spyOn(auth, "_navigateToAuthorization").mockImplementation(() => {});
     await auth.startInteractiveLogin({ intent: "login", returnTo: "/" });
-    expect(navigate).toHaveBeenCalledWith("/api/auth/login?returnTo=%2F&prompt=login");
+    expect(navigate).toHaveBeenCalledWith("/api/auth/login?returnTo=%2F&prompt=login&app=browser");
     expect(localStorage.getItem("nlc_auth_sign_in_prompt")).toBeNull();
   });
 

@@ -1,5 +1,5 @@
 // #736 Vercel /api/auth：登入、回呼、狀態、登出。Logto／Supabase 全部用假的 fetch。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { readAuthConfig } from "../server/auth/config.mjs";
 import { FLOW_COOKIE, SESSION_COOKIE, decodeFlow, encodeFlow, parseCookies } from "../server/auth/cookies.mjs";
@@ -69,6 +69,7 @@ function fakeFetch(routes) {
 
 function fakeStore(overrides = {}) {
   return {
+    recordFailure: vi.fn(async () => {}),
     create: vi.fn(async () => ({ id: "s1" })),
     touch: vi.fn(async () => null),
     updateMember: vi.fn(async () => {}),
@@ -85,11 +86,17 @@ function get(path, headers = {}) {
 const discoveryRoute = [`${ISSUER}/.well-known/openid-configuration`, () => ({ body: discovery })];
 
 beforeEach(async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
   _resetOidcCaches();
   if (!keys) {
     keys = await generateKeyPair("RS256");
     keys.jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(keys.publicKey)), kid: "k1", alg: "RS256" }] });
   }
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("小工具", () => {
@@ -150,7 +157,7 @@ describe("小工具", () => {
 describe("GET /api/auth/login", () => {
   it("轉去 Logto：PKCE、nonce、offline_access＋prompt=consent，流程存在 Lax 的 HttpOnly cookie", async () => {
     const fetchImpl = fakeFetch([discoveryRoute]);
-    const response = await handleLogin(get("/api/auth/login?returnTo=/grade.html%3Fpaper%3D1"), { config, fetch: fetchImpl, store: fakeStore(), encKey });
+    const response = await handleLogin(get("/api/auth/login?returnTo=/grade.html%3Fpaper%3D1&app=standalone"), { config, fetch: fetchImpl, store: fakeStore(), encKey });
     expect(response.status).toBe(303);
     const location = new URL(response.headers.get("location"));
     expect(`${location.origin}${location.pathname}`).toBe(discovery.authorization_endpoint);
@@ -172,6 +179,13 @@ describe("GET /api/auth/login", () => {
     expect(flow.state).toBe(params.get("state"));
     expect(flow.nonce).toBe(params.get("nonce"));
     expect(flow.returnTo).toBe("/grade.html?paper=1");
+    expect(flow.app).toBe("standalone");
+  });
+
+  it("忽略不合法的 app 參數", async () => {
+    const response = await handleLogin(get("/api/auth/login?app=invalid"), { config, fetch: fakeFetch([discoveryRoute]), store: fakeStore(), encKey });
+    const cookie = response.headers.get("set-cookie").split(";")[0];
+    expect(decodeFlow(parseCookies(cookie)[FLOW_COOKIE]).app).toBeNull();
   });
 
   it("?prompt=login 換帳號時要 Logto 顯示登入頁", async () => {
@@ -181,8 +195,12 @@ describe("GET /api/auth/login", () => {
 
   it("Logto 連不上：回首頁帶錯誤代碼", async () => {
     const fetchImpl = fakeFetch([[`${ISSUER}/.well-known`, () => ({ status: 502 })]]);
-    const response = await handleLogin(get("/api/auth/login"), { config, fetch: fetchImpl, store: fakeStore(), encKey });
+    const store = fakeStore();
+    const response = await handleLogin(get("/api/auth/login?app=browser", { "user-agent": "Android Instagram" }), { config, fetch: fetchImpl, store, encKey });
+    const event = { code: "sso_unavailable", detail: null, device: "android", app: "browser" };
     expect(response.headers.get("location")).toBe("/?auth_error=sso_unavailable");
+    expect(store.recordFailure).toHaveBeenCalledWith({ ...event, inApp: true, subHash: null });
+    expect(JSON.parse(console.warn.mock.calls[0][0])).toEqual({ event: "auth_failure", ...event, in_app: true });
   });
 });
 
@@ -192,14 +210,16 @@ describe("GET /api/auth/callback", () => {
   const callbackRequest = (query = `code=abc&state=${flow.state}`, flowValue = flow) =>
     get(`/api/auth/callback?${query}`, { cookie: `${FLOW_COOKIE}=${encodeFlow(flowValue)}`, "user-agent": "UA" });
 
-  async function routes({ nonce = flow.nonce, nlcStatus = 200 } = {}) {
+  async function routes({ nonce = flow.nonce, nlcStatus = 200, nlcError = "invalid_logto_token", tokenStatus = 200 } = {}) {
     const id = await idToken({ sub: "logto-sub-1", nonce });
     return fakeFetch([
       discoveryRoute,
-      [discovery.token_endpoint, () => ({ body: { access_token: "at-1", id_token: id, refresh_token: "rt-1", expires_in: 3600 } })],
+      [discovery.token_endpoint, () => (tokenStatus === 200
+        ? { body: { access_token: "at-1", id_token: id, refresh_token: "rt-1", expires_in: 3600 } }
+        : { status: tokenStatus })],
       [`${env.SUPABASE_URL}/functions/v1/nlc-session`, () => (nlcStatus === 200
         ? { body: { edge_session: true, profile: confirmedProfile, locked_fields: ["name"], membership_status: "active", org_projection_debug: { big: true } } }
-        : { status: nlcStatus, body: { error: "invalid_logto_token" } })]
+        : { status: nlcStatus, body: { error: nlcError } })]
     ]);
   }
 
@@ -210,6 +230,7 @@ describe("GET /api/auth/callback", () => {
 
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/plans");
+    expect(store.recordFailure).not.toHaveBeenCalled();
 
     const tokenCall = fetchImpl.calls.find((call) => call.url === discovery.token_endpoint);
     expect(tokenCall.init.headers.Authorization).toBe(`Basic ${Buffer.from("web-client:web-secret").toString("base64")}`);
@@ -252,19 +273,89 @@ describe("GET /api/auth/callback", () => {
     response = await handleCallback(get(`/api/auth/callback?code=abc&state=${flow.state}`), await deps());
     expect(response.headers.get("location")).toBe("/?auth_error=flow_mismatch");
     expect(store.create).not.toHaveBeenCalled();
+    expect(store.recordFailure.mock.calls.map(([event]) => [event.code, event.subHash])).toEqual([
+      ["flow_mismatch", null], ["flow_expired", null], ["id_token_invalid", null], ["flow_mismatch", null]
+    ]);
   });
 
-  it("會友在 Logto 取消、nlc-session 拒絕、帳號停用", async () => {
-    let response = await handleCallback(callbackRequest("error=access_denied"), { config, fetch: await routes(), store: fakeStore(), encKey, now: () => now });
-    expect(response.headers.get("location")).toBe("/?auth_error=logto_access_denied");
+  it.each([
+    ["access_denied", "logto_access_denied"],
+    ["unlisted_provider_error", "logto_other"]
+  ])("只記 Logto 白名單代碼（%s）", async (error, code) => {
+    const store = fakeStore();
+    const response = await handleCallback(callbackRequest(`error=${error}`, { ...flow, app: "standalone" }), { config, store, encKey, now: () => now });
+    expect(response.headers.get("location")).toBe(`/?auth_error=${code}`);
+    expect(store.recordFailure).toHaveBeenCalledWith({ code, detail: null, subHash: null, device: "other", inApp: false, app: "standalone" });
+  });
 
-    response = await handleCallback(callbackRequest(), { config, fetch: await routes({ nlcStatus: 401 }), store: fakeStore(), encKey, keySource: keys.jwks, now: () => now });
-    expect(response.headers.get("location")).toBe("/?auth_error=account_unresolved");
+  it.each([
+    [400, "missing_access_token", "member_token_rejected", "missing_access_token"],
+    [401, "invalid_logto_token", "member_token_rejected", "invalid_logto_token"],
+    [403, "some_unknown_error", "member_token_rejected", "other"],
+    [409, "profile_resolution_failed", "account_unresolved", "profile_resolution_failed"],
+    [503, undefined, "member_sync_unavailable", "http_5xx"]
+  ])("nlc-session 回應 %i 時記錄 %s，並保留已驗證 sub 的雜湊", async (status, error, code, detail) => {
+    const store = fakeStore();
+    const fetchImpl = await routes({ nlcStatus: status, nlcError: error ?? null });
+    const response = await handleCallback(callbackRequest(), { config, fetch: fetchImpl, store, encKey, keySource: keys.jwks, now: () => now });
+    expect(response.headers.get("location")).toBe(`/?auth_error=${code}`);
+    expect(store.recordFailure).toHaveBeenCalledWith({ code, detail, subHash: sha256Hex("logto-sub-1"), device: "other", inApp: false, app: null });
+    expect(console.warn).toHaveBeenCalledWith(JSON.stringify({ event: "auth_failure", code, detail, device: "other", in_app: false, app: null }));
+    expect(store.create).not.toHaveBeenCalled();
+  });
 
-    const inactiveStore = fakeStore({ create: vi.fn(async () => { throw Object.assign(new Error("rpc"), { detail: "app_session_profile_inactive" }); }) });
-    response = await handleCallback(callbackRequest(), { config, fetch: await routes(), store: inactiveStore, encKey, keySource: keys.jwks, now: () => now });
-    expect(response.headers.get("location")).toBe("/?auth_error=account_inactive");
+  it.each([
+    [400, "code_rejected", "other"],
+    [503, "sso_unavailable", "http_5xx"]
+  ])("token 交換失敗 %i 時記錄 %s", async (tokenStatus, code, detail) => {
+    const store = fakeStore();
+    const response = await handleCallback(callbackRequest(), { config, fetch: await routes({ tokenStatus }), store, encKey, now: () => now });
+    expect(response.headers.get("location")).toBe(`/?auth_error=${code}`);
+    expect(store.recordFailure).toHaveBeenCalledWith(expect.objectContaining({ code, detail, subHash: null }));
+  });
+
+  it("callback 讀不到 Logto 設定時也記錄", async () => {
+    const store = fakeStore();
+    const response = await handleCallback(callbackRequest(), { config, fetch: fakeFetch([]), store, encKey, now: () => now });
+    expect(response.headers.get("location")).toBe("/?auth_error=sso_unavailable");
+    expect(store.recordFailure).toHaveBeenCalledWith(expect.objectContaining({ code: "sso_unavailable", subHash: null }));
+  });
+
+  it.each([
+    ["app_session_profile_inactive", "account_inactive"],
+    ["unavailable", "session_store_unavailable"]
+  ])("session 無法建立（%s）時記錄 %s", async (detail, code) => {
+    const store = fakeStore({ create: vi.fn(async () => { throw Object.assign(new Error("rpc"), { detail }); }) });
+    const response = await handleCallback(callbackRequest(), { config, fetch: await routes(), store, encKey, keySource: keys.jwks, now: () => now });
+    expect(response.headers.get("location")).toBe(`/?auth_error=${code}`);
+    expect(store.recordFailure).toHaveBeenCalledWith(expect.objectContaining({ code, detail: null, subHash: sha256Hex("logto-sub-1") }));
     expect(response.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))).toBe(false);
+  });
+
+  it("RPC 掛住時中止 fetch，仍回 303 並清掉 flow cookie", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn((_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const responsePromise = handleCallback(get("/api/auth/callback?code=abc"), { config, fetch: fetchImpl, encKey });
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(`${env.SUPABASE_URL}/rest/v1/rpc/app_login_failure_record`);
+    expect(JSON.parse(init.body)).toEqual({ p_code: "flow_mismatch", p_detail: null, p_sub_hash: null, p_device: "other", p_in_app: false, p_app_mode: null });
+    expect(console.warn).toHaveBeenCalledTimes(1);
+
+    const overlapping = await handleCallback(get("/api/auth/callback?error=access_denied"), { config, fetch: fetchImpl, encKey });
+    expect(overlapping.status).toBe(303);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(799);
+    expect(init.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(init.signal.aborted).toBe(true);
+    const response = await responsePromise;
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/?auth_error=flow_mismatch");
+    expect(response.headers.get("set-cookie")).toContain(`${FLOW_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`);
   });
 });
 

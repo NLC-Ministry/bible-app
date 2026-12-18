@@ -83,6 +83,7 @@ import {
   launchMemberHubContinue
 } from './login-onboarding-gate.mjs';
 import { maybeAutoRedirectToSso } from './login-auto-redirect.mjs';
+import { clearPageLoginError, LOGIN_FLOW_STARTED_AT_KEY, setPageLoginError } from './login-retry-hint.mjs';
 import { rememberLoginMethod, renderLoginMethodHint } from './login-method-memory.mjs';
 import { abandonPlanRecovery, finishPlanRecoveryAfterCallback } from './plan-recovery.mjs';
 import { SESSION_EXPIRED_MESSAGE, isAuthExpiredError } from './copy/auth-messages.mjs';
@@ -592,6 +593,7 @@ const db = {
   // Initialize Supabase Connection
   async init() {
     const urlParams = new URLSearchParams(window.location.search);
+    const returnedWithAuthError = urlParams.has("auth_error");
     const hostname = window.location.hostname;
     const isLocalhost = hostname === 'localhost' ||
                         hostname === '127.0.0.1' ||
@@ -843,7 +845,7 @@ const db = {
         // #645：token 已失效（被拒時清掉了）但這台裝置登入過 → 直接轉 SSO，不先顯示登入卡；
         // 上次確認身分超過 14 天就先顯示登入卡（#677，見 login-auto-redirect.mjs）。
         // 剛從 Logto 回來（取消或失敗）不轉，免得又被送回去。
-        if (!hasOAuthCallback && typeof auth !== "undefined" && !auth.isLoggedIn() && this.autoRedirectToSso()) {
+        if (!hasOAuthCallback && !returnedWithAuthError && typeof auth !== "undefined" && !auth.isLoggedIn() && this.autoRedirectToSso()) {
           return false;
         }
 
@@ -1560,7 +1562,11 @@ const db = {
     // /api/auth/callback 失敗會導回 /?auth_error=<代碼>：每一種結果都要把它從網址拿掉，
     // 並記在悄悄升級的退避標記上（同一個錯誤不會每次開機都再導一次）。
     const authError = this._consumeAuthError();
-    if (authError) recordSilentUpgradeError(localStorage, authError);
+    if (authError) {
+      try { localStorage.removeItem(LOGIN_FLOW_STARTED_AT_KEY); } catch (_) {}
+      try { sessionStorage.removeItem(LOGIN_FLOW_STARTED_AT_KEY); } catch (_) {}
+      recordSilentUpgradeError(localStorage, authError);
+    }
     // 上次登出時伺服器沒撤銷成功：先補送；還是不成功就不信伺服器的 signed_in（不自己登回去）
     let pendingLogout = hasPendingLogout(localStorage);
     if (pendingLogout && online && await postAuthLogout()) {
@@ -1593,6 +1599,9 @@ const db = {
       && decision.action !== BOOT_ACTIONS.ENTER_APP && decision.action !== BOOT_ACTIONS.SILENT_UPGRADE) {
       this._showBootBlockCard({ reason: "inactive_membership" });
       return false;
+    }
+    if (authError && decision.action !== BOOT_ACTIONS.ENTER_APP && decision.action !== BOOT_ACTIONS.SILENT_UPGRADE) {
+      setPageLoginError(authError);
     }
 
     switch (decision.action) {
@@ -1890,6 +1899,7 @@ const db = {
     const isLoggedIn = !!(session && session.user);
 
     if (isLoggedIn) {
+      clearPageLoginError();
       // Online mode: Hide login gate, show app container
       if (state.isSupabaseMode) {
         if (loginGate) loginGate.classList.add("hidden");
