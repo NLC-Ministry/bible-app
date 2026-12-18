@@ -17,12 +17,25 @@ function detectIsAdmin(): boolean {
   }
 }
 
-export const IssueReportFab: React.FC = () => {
+interface OpenReport {
+  tab?: "auto" | "form" | "my-reports";
+}
+
+interface IssueReportFabProps {
+  initialOpen?: OpenReport;
+  initialUnreadCount?: number;
+  onReady?: (open: (detail: OpenReport) => Promise<void>) => void;
+}
+
+export const IssueReportFab: React.FC<IssueReportFabProps> = ({ initialOpen, initialUnreadCount = 0, onReady }) => {
   const [isOpen, setIsOpen] = React.useState(false);
   const [defaultTab, setDefaultTab] = React.useState<"form" | "my-reports">("form");
-  const [unreadReplyCount, setUnreadReplyCount] = React.useState(0);
-  const [hasReports, setHasReports] = React.useState(false);
-  const prevUnread = React.useRef(0);
+  const [unreadReplyCount, setUnreadReplyCount] = React.useState(initialUnreadCount);
+  const prevUnread = React.useRef(initialUnreadCount);
+  const unreadAccountId = React.useRef((window as any).state?.currentUser?.id);
+  const unreadRequest = React.useRef(0);
+  const openRequest = React.useRef(0);
+  const openingOrOpen = React.useRef(false);
 
   const [isAdmin, setIsAdmin] = React.useState(detectIsAdmin());
   // 管理員預設「回覆模式」（他們不需要自己回報）；一般會友永遠 user 模式。
@@ -36,29 +49,40 @@ export const IssueReportFab: React.FC = () => {
     }
   });
   const effectiveMode: "user" | "admin" = isAdmin ? mode : "user";
+  const reportMode = React.useRef({ isAdmin, effectiveMode });
+  React.useLayoutEffect(() => {
+    reportMode.current = { isAdmin, effectiveMode };
+  }, [isAdmin, effectiveMode]);
 
-  const setModePersisted = (next: "user" | "admin") => {
+  const setModePersisted = React.useCallback((next: "user" | "admin") => {
     setMode(next);
     try { localStorage.setItem(FAB_MODE_KEY, next); } catch (_e) { /* noop */ }
-  };
+  }, []);
 
-  const refreshUnreadCount = React.useCallback(() => {
-    ThreadPipeline.unreadSummary().then(({ total }) => {
+  const refreshUnreadCount = React.useCallback(async () => {
+    const gate = document.getElementById("login-gate");
+    if (gate && !gate.classList.contains("hidden")) return;
+    const app = window as any;
+    const userId = app.state?.currentUser?.id;
+    if (userId !== unreadAccountId.current) {
+      unreadAccountId.current = userId;
+      prevUnread.current = 0;
+      setUnreadReplyCount(0);
+    }
+    const request = ++unreadRequest.current;
+    try {
+      const summary = await app.db?.fetchIssueThreadUnread();
+      if (!summary || summary.error || request !== unreadRequest.current || userId !== app.state?.currentUser?.id
+        || (gate && !gate.classList.contains("hidden"))) return;
+      const { total } = summary;
       setUnreadReplyCount(total);
-      if (total > prevUnread.current && total > 0 && !isOpen
-        && typeof (window as any).showToast === "function") {
-        (window as any).showToast(
+      if (total > prevUnread.current && !openingOrOpen.current) {
+        app.showToast?.(
           detectIsAdmin() ? "有回報等你回覆，點右下角泡泡查看" : "你的回報有新回覆，點右下角泡泡查看"
         );
       }
       prevUnread.current = total;
-    }).catch(() => {});
-  }, [isOpen]);
-
-  const refreshHasReports = React.useCallback(() => {
-    ThreadPipeline.myReports().then(({ rows }) => {
-      setHasReports(Array.isArray(rows) && rows.length > 0);
-    }).catch(() => {});
+    } catch (_) { /* keep the last successful count */ }
   }, []);
 
   React.useEffect(() => {
@@ -85,57 +109,62 @@ export const IssueReportFab: React.FC = () => {
     return () => window.clearInterval(iv);
   }, [isAdmin]);
 
-  // Let non-React surfaces (the notification bell) open the drawer.
-  React.useEffect(() => {
-    const onOpen = (e: Event) => {
-      const wantMyReports = (e as CustomEvent)?.detail?.tab !== "form";
-      if (wantMyReports) {
-        // 鈴鐺的「你的回報有新回覆」是會友視角 → 切回使用者模式
-        if (isAdmin) setModePersisted("user");
-        setDefaultTab("my-reports");
-      } else {
-        setDefaultTab("form");
+  const open = React.useCallback(async ({ tab = "my-reports" }: OpenReport) => {
+    const request = ++openRequest.current;
+    openingOrOpen.current = true;
+    if (tab === "auto") {
+      if (reportMode.current.effectiveMode !== "admin") {
+        const reports = await ThreadPipeline.myReports().catch(() => null);
+        if (request !== openRequest.current) return;
+        setDefaultTab(reports?.rows?.length || prevUnread.current > 0 ? "my-reports" : "form");
       }
-      setIsOpen(true);
-    };
-    window.addEventListener("open-issue-report", onOpen);
-    return () => window.removeEventListener("open-issue-report", onOpen);
-  }, [isAdmin]);
+    } else {
+      if (tab === "my-reports" && reportMode.current.isAdmin) {
+        // 鈴鐺的「你的回報有新回覆」從會友視角開啟。
+        setModePersisted("user");
+      }
+      setDefaultTab(tab);
+    }
+    setIsOpen(true);
+  }, [setModePersisted]);
 
   React.useEffect(() => {
-    refreshUnreadCount();
-    refreshHasReports();
+    if (onReady) onReady(open);
+    else if (initialOpen) void open(initialOpen);
+    return () => { ++openRequest.current; };
+  }, [initialOpen, onReady, open]);
+
+  React.useEffect(() => {
+    void refreshUnreadCount();
     window.addEventListener("focus", refreshUnreadCount);
+    window.addEventListener("app:shell-shown", refreshUnreadCount);
     const iv = window.setInterval(() => {
-      if (document.visibilityState === "visible") refreshUnreadCount();
+      if (document.visibilityState === "visible") void refreshUnreadCount();
     }, 60000);
     return () => {
+      ++unreadRequest.current;
       window.removeEventListener("focus", refreshUnreadCount);
+      window.removeEventListener("app:shell-shown", refreshUnreadCount);
       window.clearInterval(iv);
     };
-  }, [refreshUnreadCount, refreshHasReports]);
-
-  const openDrawer = () => {
-    if (effectiveMode === "admin") {
-      setIsOpen(true);   // ReportDrawer 會自動開最新對話
-      return;
-    }
-    setDefaultTab(hasReports || unreadReplyCount > 0 ? "my-reports" : "form");
-    setIsOpen(true);
-  };
+  }, [refreshUnreadCount]);
 
   return (
     <>
       <SupportFab
         isOpen={isOpen}
         unreadReplyCount={unreadReplyCount}
-        onClick={openDrawer}
+        onClick={() => { void open({ tab: "auto" }); }}
       />
       <ReportDrawer
         isOpen={isOpen}
-        onClose={() => setIsOpen(false)}
+        onClose={() => {
+          ++openRequest.current;
+          openingOrOpen.current = false;
+          setIsOpen(false);
+        }}
         defaultTab={defaultTab}
-        onReportsViewed={() => { refreshUnreadCount(); refreshHasReports(); }}
+        onReportsViewed={refreshUnreadCount}
         mode={effectiveMode}
         canToggleMode={isAdmin}
         onToggleMode={setModePersisted}

@@ -101,6 +101,7 @@ const LAZY_MODULE_LOADERS = {
   exam: () => import('./modules/exam.js'),
   'team-registration': () => import('./modules/team-registration.js'),
   'onboarding-helper': () => import('./modules/onboarding-helper.js'),
+  'issue-report-launcher': () => import('./modules/issue-report-launcher.js'),
   // React + TSX island; its own chunk keeps React out of the initial bundle.
   'issue-report-ui': () => import('./modules/issue-report-ui.js'),
 };
@@ -346,7 +347,7 @@ async function renderNotificationsList() {
       e.stopPropagation();
       if (item.type === "issue-thread") {
         document.getElementById("notification-popover")?.classList.add("hidden");
-        window.dispatchEvent(new CustomEvent("open-issue-report", { detail: { tab: "my-reports" } }));
+        void openIssueReport({ tab: "my-reports" }).catch(() => {});
         return;
       }
       if (item.status === 'unread') {
@@ -482,56 +483,97 @@ function initNotificationSystem() {
 // before giving up, since most real-world failures here are transient rather
 // than "this file genuinely doesn't exist".
 const MODULE_LOAD_RETRY_DELAYS_MS = [400, 1200];
+const moduleLoadPromises = new Map();
 
 async function loadModule(name) {
   if (moduleCache[name]) {
     return moduleCache[name];
   }
+  if (moduleLoadPromises.has(name)) return moduleLoadPromises.get(name);
+
   const loader = LAZY_MODULE_LOADERS[name];
   if (!loader) throw new Error(`Unknown lazy module: ${name}`);
-  let lastErr = null;
-  for (let attempt = 0; attempt <= MODULE_LOAD_RETRY_DELAYS_MS.length; attempt++) {
-    try {
-      const mod = await loader();
-      moduleCache[name] = mod;
-      if (name === 'plan' && typeof mod.registerPlanStatsLoader === 'function') {
-        mod.registerPlanStatsLoader(() => loadModule('plan-stats'));
+
+  const loading = (async () => {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= MODULE_LOAD_RETRY_DELAYS_MS.length; attempt++) {
+      try {
+        const mod = await loader();
+        if (name === 'plan' && typeof mod.registerPlanStatsLoader === 'function') {
+          mod.registerPlanStatsLoader(() => loadModule('plan-stats'));
+        }
+        if (name === 'plan' && typeof mod.registerPlanChunkLoader === 'function') {
+          mod.registerPlanChunkLoader(chunk => loadModule(chunk));
+        }
+        if (typeof mod.init === 'function') {
+          await mod.init();
+        }
+        moduleCache[name] = mod;
+        return mod;
+      } catch (err) {
+        lastErr = err;
+        const delayMs = MODULE_LOAD_RETRY_DELAYS_MS[attempt];
+        if (delayMs === undefined) break;
+        console.warn(`[ESM] Attempt ${attempt + 1} to load module ${name} failed, retrying in ${delayMs}ms`, err);
+        await new Promise(resolve => setTimeout(resolve, delayMs));
       }
-      if (name === 'plan' && typeof mod.registerPlanChunkLoader === 'function') {
-        mod.registerPlanChunkLoader(chunk => loadModule(chunk));
-      }
-      if (typeof mod.init === 'function') {
-        mod.init();
-      }
-      return mod;
-    } catch (err) {
-      lastErr = err;
-      const delayMs = MODULE_LOAD_RETRY_DELAYS_MS[attempt];
-      if (delayMs === undefined) break;
-      console.warn(`[ESM] Attempt ${attempt + 1} to load module ${name} failed, retrying in ${delayMs}ms`, err);
-      await new Promise(resolve => setTimeout(resolve, delayMs));
     }
-  }
-  console.error(`Failed to load module ${name} after ${MODULE_LOAD_RETRY_DELAYS_MS.length + 1} attempts:`, lastErr);
-  // Hashed chunks from an older deploy are gone from the server once a new
-  // build ships, so a tab opened before the deploy 404s here. That is exactly
-  // a stale-build case: let the version check reload into the new build. If
-  // the build is current (a genuine network failure), it does nothing.
+    console.error(`Failed to load module ${name} after ${MODULE_LOAD_RETRY_DELAYS_MS.length + 1} attempts:`, lastErr);
+    // Hashed chunks from an older deploy can be gone once a new build ships.
+    // Let the version check reload a stale build before showing the error.
+    try {
+      await appVersionWatcher.check({ force: true });
+    } catch (_) { /* fall through to the user-facing error */ }
+    const moduleError = new Error(`載入頁面元件失敗，請重新整理頁面再試一次。`);
+    moduleError.code = "MODULE_LOAD_FAILED";
+    moduleError.cause = lastErr;
+    throw moduleError;
+  })();
+  moduleLoadPromises.set(name, loading);
   try {
-    await appVersionWatcher.check({ force: true });
-  } catch (_) { /* fall through to the user-facing error */ }
-  const moduleError = new Error(`載入頁面元件失敗，請重新整理頁面再試一次。`);
-  moduleError.code = "MODULE_LOAD_FAILED";
-  moduleError.cause = lastErr;
-  throw moduleError;
+    return await loading;
+  } finally {
+    moduleLoadPromises.delete(name);
+  }
+}
+
+let issueReportLauncher = null;
+let issueReportUiLoading = null;
+let pendingIssueReportOpen = null;
+let openMountedIssueReport = null;
+
+function openIssueReport(detail) {
+  if (openMountedIssueReport) return openMountedIssueReport(detail);
+
+  // 明確指定分頁的請求優先於 FAB 的自動選頁。
+  if (!pendingIssueReportOpen || detail.tab !== "auto") pendingIssueReportOpen = detail;
+  issueReportUiLoading ??= loadIssueReportUi().catch(error => {
+    pendingIssueReportOpen = null;
+    window.showToast?.(navigator.onLine === false
+      ? "目前離線，連上網路後就能打開回報"
+      : "問題回報載入失敗，請再試一次");
+    throw error;
+  }).finally(() => { issueReportUiLoading = null; });
+  return issueReportUiLoading;
 }
 
 async function loadIssueReportUi() {
   const mod = await loadModule('issue-report-ui');
-  if (mod && typeof mod.mountIssueReportUi === "function") {
-    mod.mountIssueReportUi();
-  }
-  return mod;
+  return new Promise(resolve => {
+    mod.mountIssueReportUi({
+      initialOpen: pendingIssueReportOpen,
+      initialUnreadCount: issueReportLauncher?.getUnreadCount() ?? 0,
+      onReady(open) {
+        openMountedIssueReport = open;
+        const detail = pendingIssueReportOpen;
+        pendingIssueReportOpen = null;
+        issueReportLauncher?.dispose();
+        issueReportLauncher = null;
+        void open(detail);
+        resolve();
+      }
+    });
+  });
 }
 
 function scheduleIssueReportUiLoad() {
@@ -539,8 +581,10 @@ function scheduleIssueReportUiLoad() {
   const load = () => {
     if (loadStarted) return;
     loadStarted = true;
-    loadIssueReportUi().catch(err => {
-      console.warn("[IssueReport] Lazy UI load failed; continuing without report UI.", err);
+    loadModule('issue-report-launcher').then(mod => {
+      if (!openMountedIssueReport) issueReportLauncher = mod.mountIssueReportLauncher(openIssueReport);
+    }).catch(err => {
+      console.warn("[IssueReport] Launcher load failed; continuing without report button.", err);
     });
   };
 
@@ -555,6 +599,18 @@ function scheduleIssueReportUiLoad() {
 
 async function ensurePlanFeatureModulesLoaded() {
   await loadModule('team-registration');
+}
+
+function schedulePlanPrewarm() {
+  const prewarm = () => {
+    if (!isAppShellVisible(document)) return;
+    Promise.all([
+      loadModule('plan'),
+      ensurePlanFeatureModulesLoaded()
+    ]).catch(() => {});
+  };
+  if (isAppShellVisible(document)) prewarm();
+  else window.addEventListener("app:shell-shown", prewarm, { once: true });
 }
 
 // ─── 計畫資格：只在登入時判斷 ───
@@ -756,8 +812,10 @@ appRouter.switchTab = async function (tabId, options = {}) {
       // 計畫資格只在登入時判斷（db.init）。這裡不再重新判斷、不再擋整頁，
       // 直接把計畫分頁渲染出來。
       hidePlanEligibilityGate();
-      const mod = await loadModule('plan');
-      await ensurePlanFeatureModulesLoaded();
+      const [mod] = await Promise.all([
+        loadModule('plan'),
+        ensurePlanFeatureModulesLoaded()
+      ]);
       if (mod && typeof mod.renderPlanView === 'function') {
         await mod.renderPlanView();
       } else if (typeof window.renderPlanView === 'function') {
@@ -1342,6 +1400,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!state.offlineMode || typeof auth === "undefined" || !auth.isLoggedIn()) return;
     try {
       await window.db.syncNlcSessionWithSupabase(true);
+      void moduleCache['issue-report-launcher']?.flushOfflineReports({ retryAfterInFlight: true });
       await db.loadUserData(true);
       window.showToast?.("已恢復連線並同步登入狀態");
       if (appRouter.currentTab) await appRouter.switchTab(appRouter.currentTab);
@@ -1361,10 +1420,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  // ── Background pre-warm: silently load plan module script only ──
-  loadModule('plan').then(() => {
-    ensurePlanFeatureModulesLoaded().catch(() => {});
-  }).catch(() => {});
+  // ── Background pre-warm once the app shell is visible ──
+  schedulePlanPrewarm();
 
   // 回前景的處理已收斂到單一 onAppForeground()（見上方效能重構 A1）。
 

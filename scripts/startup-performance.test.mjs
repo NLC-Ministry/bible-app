@@ -18,10 +18,10 @@ describe("startup performance contract", () => {
     expect(app).not.toContain("import React from 'react'");
     expect(app).not.toContain("from 'react-dom/client'");
     expect(app).not.toContain("../components/issue-report/IssueReportFab.tsx");
-    expect(app).toContain("loadIssueReportUi");
     // Lazy via a literal dynamic import, so esbuild splits it into its own chunk
     // (bundle.test.mjs asserts React is absent from the built entry file).
     expect(app).toContain("'issue-report-ui': () => import('./modules/issue-report-ui.js')");
+    expect(app).toContain("'issue-report-launcher': () => import('./modules/issue-report-launcher.js')");
   });
 
   it("uses the injected production build id instead of cache-busting every launch", () => {
@@ -30,22 +30,30 @@ describe("startup performance contract", () => {
     expect(app).not.toContain('buildVersion.includes("__BUILD_VERSION__")');
   });
 
-  it("schedules the issue report UI before PWA initialization can delay it", () => {
+  it("schedules only the issue report launcher before PWA initialization can delay it", () => {
     const reportSchedule = app.lastIndexOf("scheduleIssueReportUiLoad()");
     const pwaInitialization = app.indexOf("await initializePwa()");
 
     expect(reportSchedule).toBeGreaterThan(-1);
     expect(pwaInitialization).toBeGreaterThan(-1);
     expect(reportSchedule).toBeLessThan(pwaInitialization);
-    expect(app).toContain("window.setTimeout(() => {");
-    expect(app).toContain("window.requestIdleCallback(load, { timeout: 5000 })");
-    expect(app).toContain("}, 3000)");
+    const schedule = app.slice(app.indexOf("function scheduleIssueReportUiLoad()"), app.indexOf("async function ensurePlanFeatureModulesLoaded()"));
+    expect(schedule).toContain("loadModule('issue-report-launcher')");
+    expect(schedule).not.toContain("loadIssueReportUi()");
+    expect(schedule).toContain("window.setTimeout(() => {");
+    expect(schedule).toContain("window.requestIdleCallback(load, { timeout: 5000 })");
+    expect(schedule).toContain("}, 3000)");
   });
 
   it("keeps registration helper modules lazy until their surfaces need them", () => {
     expect(app).not.toContain("import './modules/campaign-rule-editor.js");
     expect(app).not.toContain("import './modules/team-registration.js");
     expect(app).toContain("ensurePlanFeatureModulesLoaded");
+    expect(app).not.toContain("loadModule('plan').then(");
+    const planStart = app.indexOf('} else if (tabId === "plan-view") {');
+    const planBranch = app.slice(planStart, app.indexOf('} else if (tabId === "profile-view") {', planStart));
+    expect(planBranch).toMatch(/await Promise\.all\(\[\s*loadModule\('plan'\),\s*ensurePlanFeatureModulesLoaded\(\)\s*\]\)/);
+    expect(app.lastIndexOf("schedulePlanPrewarm();")).toBeGreaterThan(app.indexOf("await initializePwa()"));
   });
 
   // #551：管理分頁只載入組長用的 pastoral.js；系統管理（admin.js、plan-admin.js、
