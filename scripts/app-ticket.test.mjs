@@ -381,7 +381,7 @@ describe("Edge Function 接線（過渡期兩種 token 都收）", () => {
 
   it("nlc-data：forced scope 照舊吃 resolveProfile 回來的 profile（票和 Logto 同一條管線）", () => {
     const serve = nlcData.slice(nlcData.indexOf("Deno.serve("));
-    expect(serve).toContain("const profile = await resolveProfile(supabaseAdmin, accessToken);");
+    expect(serve).toContain("const profile = await resolveProfile(supabaseAdmin, accessToken).finally(endAuth);");
     expect(serve).toContain("await applyForcedScope(query, table, action, profile, supabaseAdmin, requestCache)");
     expect(nlcData).toContain('await applyForcedScope(query, table, "select", profile, supabaseAdmin, requestCache)');
   });

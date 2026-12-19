@@ -380,46 +380,59 @@ export class MarkReplySeenPipeline {
   }
 }
 
-/**
- * Initialize offline sync trigger when network goes online
- */
-export function initOfflineReportSync() {
-  if (typeof window === "undefined") return;
+let offlineSyncInitialized = false;
+let offlineFlush: Promise<boolean> | null = null;
 
-  window.addEventListener("online", async () => {
-    console.log("[IssueReport] Connection restored. Synchronizing offline queue...");
-    const queue = new OfflineQueue();
-    try {
-      const reports = await queue.getAll();
-      if (reports.length === 0) return;
+async function replayOfflineReports(): Promise<boolean> {
+  const supabase = typeof window !== "undefined" && (window as any).state?.supabase;
+  if (!supabase || navigator.onLine === false) return false;
 
-      const state = (window as any).state;
-      const supabase = state?.supabase;
-      if (!supabase) return;
-
-      for (const report of reports) {
-        const { id, kind, ...data } = report;
-        try {
-          if (kind === "thread_message") {
-            const res = await ThreadPipeline.post(data.report_id, {
-              body: data.body || "",
-              image: data.image || null
-            });
-            if (!res.success) throw new Error(res.error || "thread sync failed");
-          } else {
-            const { error } = await supabase.from("issue_reports").insert([data]);
-            if (error) throw error;
-          }
-          await queue.delete(id);
-          console.log(`[IssueReport] Sync success: ${id}`);
-        } catch (err) {
-          console.warn(`[IssueReport] Sync failed for ${id}:`, err);
+  const queue = new OfflineQueue();
+  let complete = true;
+  try {
+    const reports = await queue.getAll();
+    for (const report of reports) {
+      const { id, kind, ...data } = report;
+      try {
+        if (kind === "thread_message") {
+          const res = await ThreadPipeline.post(data.report_id, {
+            body: data.body || "",
+            image: data.image || null
+          });
+          if (!res.success) throw new Error(res.error || "thread sync failed");
+        } else {
+          const { error } = await supabase.from("issue_reports").insert([data]);
+          if (error) throw error;
         }
+        await queue.delete(id);
+      } catch (err) {
+        complete = false;
+        console.warn(`[IssueReport] Sync failed for ${id}:`, err);
       }
-    } catch (err) {
-      console.error("[IssueReport] Offline sync error:", err);
     }
-  });
+    return complete;
+  } catch (err) {
+    console.error("[IssueReport] Offline sync error:", err);
+    return false;
+  }
+}
+
+export function flushOfflineReports({ retryAfterInFlight = false } = {}): Promise<boolean> {
+  if (offlineFlush) {
+    // 登入恢復時，等可能用舊登入狀態送出的那次結束，再補送仍留在佇列的項目。
+    return retryAfterInFlight
+      ? offlineFlush.then(complete => complete || flushOfflineReports())
+      : offlineFlush;
+  }
+  offlineFlush = replayOfflineReports().finally(() => { offlineFlush = null; });
+  return offlineFlush;
+}
+
+export function initOfflineReportSync() {
+  if (typeof window === "undefined" || offlineSyncInitialized) return;
+  offlineSyncInitialized = true;
+  window.addEventListener("online", () => { void flushOfflineReports(); });
+  if (navigator.onLine !== false && (window as any).state?.supabase) void flushOfflineReports();
 }
 
 // ───────────────────────── 對話串（migration 0153）─────────────────────────

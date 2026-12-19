@@ -1764,6 +1764,7 @@ const db = {
       buttonEl: document.getElementById("btn-gate-nlc-login"),
       refreshActionsEl: document.getElementById("login-gate-refresh-actions")
     });
+    window.__bootMark?.("login-gate-shown");
   },
 
   showConnectionError(message = SESSION_EXPIRED_MESSAGE) {

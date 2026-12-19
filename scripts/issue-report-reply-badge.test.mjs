@@ -82,7 +82,13 @@ describe("admin replies go through the conversation thread, not metadata.reply",
 
   it("the reporter's badge count comes from the server-side unread summary RPC", () => {
     const fab = readFileSync(join(root, "components", "issue-report", "IssueReportFab.tsx"), "utf8");
-    expect(fab).toContain("ThreadPipeline.unreadSummary()");
+    // #777：按鈕（原生 launcher 與 React 版）共用 db.js 有去重的讀取，背後仍是同一支 RPC。
+    expect(fab).toContain("db?.fetchIssueThreadUnread()");
+    const launcher = readFileSync(join(root, "js", "modules", "issue-report-launcher.js"), "utf8");
+    expect(launcher).toContain("db?.fetchIssueThreadUnread()");
+    const dbJs = readFileSync(join(root, "js", "db.js"), "utf8");
+    const fetchUnread = dbJs.slice(dbJs.indexOf("async fetchIssueThreadUnread()"));
+    expect(fetchUnread.slice(0, 600)).toContain('rpc("issue_thread_unread_summary"');
   });
 
   it("unread summary + thread reads are self-authorizing in the DB (never trust client actor)", () => {

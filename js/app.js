@@ -26,6 +26,7 @@ import {
 } from './login-onboarding-gate.mjs';
 import { cleanupProductionStorage } from './production-cleanup.mjs';
 import { isAppShellVisible, resolvePostLoadTab } from './boot-navigation.mjs';
+import { reportBootBeacon } from './performance/boot-beacon.mjs';
 import { createAppHashRouting, ROUTE_CHANGED_EVENT } from './app-hash-routing.mjs';
 import { commentaryReviewNotificationTarget } from './data/commentary-review.mjs';
 import { markAllNotificationsRead } from './modules/notification-read-all.mjs';
@@ -45,11 +46,10 @@ window.__bootMark?.("core-imports-done");
 // 回報時附上最近的 console.error（#548）；window error／unhandledrejection 由 index.html 收
 installConsoleErrorCapture();
 
-// ── 暫時性開機耗時量測（找「5 秒才顯示內容」瓶頸用，確認完可整批移除）──
-// 收集 index.html/app.js/db.js 裡所有 boot:* mark，算出每段耗時，印到
-// console。跟 window.__bootMark 是同一套，不影響一般使用者操作。
+// 開機除錯表格和 RUM 共用 index.html/app.js/db.js 的 boot:* marks。
 function reportBootPerf() {
   try {
+    if (window.localStorage.getItem("nlc_debug_boot") !== "1") return;
     const marks = performance.getEntriesByType("mark")
       .filter(m => m.name.startsWith("boot:"))
       .sort((a, b) => a.startTime - b.startTime);
@@ -64,7 +64,7 @@ function reportBootPerf() {
       prev = m.startTime;
       return row;
     });
-    console.log("%c[BootPerf] 開機各節點耗時（暫時量測，確認完瓶頸後會移除）", "font-weight:bold;color:#04A9D2;");
+    console.log("%c[BootPerf] 開機各節點耗時", "font-weight:bold;color:#04A9D2;");
     console.table(rows);
   } catch (err) {
     console.warn("[BootPerf] report failed:", err);
@@ -101,6 +101,7 @@ const LAZY_MODULE_LOADERS = {
   exam: () => import('./modules/exam.js'),
   'team-registration': () => import('./modules/team-registration.js'),
   'onboarding-helper': () => import('./modules/onboarding-helper.js'),
+  'issue-report-launcher': () => import('./modules/issue-report-launcher.js'),
   // React + TSX island; its own chunk keeps React out of the initial bundle.
   'issue-report-ui': () => import('./modules/issue-report-ui.js'),
 };
@@ -346,7 +347,7 @@ async function renderNotificationsList() {
       e.stopPropagation();
       if (item.type === "issue-thread") {
         document.getElementById("notification-popover")?.classList.add("hidden");
-        window.dispatchEvent(new CustomEvent("open-issue-report", { detail: { tab: "my-reports" } }));
+        void openIssueReport({ tab: "my-reports" }).catch(() => {});
         return;
       }
       if (item.status === 'unread') {
@@ -482,56 +483,97 @@ function initNotificationSystem() {
 // before giving up, since most real-world failures here are transient rather
 // than "this file genuinely doesn't exist".
 const MODULE_LOAD_RETRY_DELAYS_MS = [400, 1200];
+const moduleLoadPromises = new Map();
 
 async function loadModule(name) {
   if (moduleCache[name]) {
     return moduleCache[name];
   }
+  if (moduleLoadPromises.has(name)) return moduleLoadPromises.get(name);
+
   const loader = LAZY_MODULE_LOADERS[name];
   if (!loader) throw new Error(`Unknown lazy module: ${name}`);
-  let lastErr = null;
-  for (let attempt = 0; attempt <= MODULE_LOAD_RETRY_DELAYS_MS.length; attempt++) {
-    try {
-      const mod = await loader();
-      moduleCache[name] = mod;
-      if (name === 'plan' && typeof mod.registerPlanStatsLoader === 'function') {
-        mod.registerPlanStatsLoader(() => loadModule('plan-stats'));
+
+  const loading = (async () => {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= MODULE_LOAD_RETRY_DELAYS_MS.length; attempt++) {
+      try {
+        const mod = await loader();
+        if (name === 'plan' && typeof mod.registerPlanStatsLoader === 'function') {
+          mod.registerPlanStatsLoader(() => loadModule('plan-stats'));
+        }
+        if (name === 'plan' && typeof mod.registerPlanChunkLoader === 'function') {
+          mod.registerPlanChunkLoader(chunk => loadModule(chunk));
+        }
+        if (typeof mod.init === 'function') {
+          await mod.init();
+        }
+        moduleCache[name] = mod;
+        return mod;
+      } catch (err) {
+        lastErr = err;
+        const delayMs = MODULE_LOAD_RETRY_DELAYS_MS[attempt];
+        if (delayMs === undefined) break;
+        console.warn(`[ESM] Attempt ${attempt + 1} to load module ${name} failed, retrying in ${delayMs}ms`, err);
+        await new Promise(resolve => setTimeout(resolve, delayMs));
       }
-      if (name === 'plan' && typeof mod.registerPlanChunkLoader === 'function') {
-        mod.registerPlanChunkLoader(chunk => loadModule(chunk));
-      }
-      if (typeof mod.init === 'function') {
-        mod.init();
-      }
-      return mod;
-    } catch (err) {
-      lastErr = err;
-      const delayMs = MODULE_LOAD_RETRY_DELAYS_MS[attempt];
-      if (delayMs === undefined) break;
-      console.warn(`[ESM] Attempt ${attempt + 1} to load module ${name} failed, retrying in ${delayMs}ms`, err);
-      await new Promise(resolve => setTimeout(resolve, delayMs));
     }
-  }
-  console.error(`Failed to load module ${name} after ${MODULE_LOAD_RETRY_DELAYS_MS.length + 1} attempts:`, lastErr);
-  // Hashed chunks from an older deploy are gone from the server once a new
-  // build ships, so a tab opened before the deploy 404s here. That is exactly
-  // a stale-build case: let the version check reload into the new build. If
-  // the build is current (a genuine network failure), it does nothing.
+    console.error(`Failed to load module ${name} after ${MODULE_LOAD_RETRY_DELAYS_MS.length + 1} attempts:`, lastErr);
+    // Hashed chunks from an older deploy can be gone once a new build ships.
+    // Let the version check reload a stale build before showing the error.
+    try {
+      await appVersionWatcher.check({ force: true });
+    } catch (_) { /* fall through to the user-facing error */ }
+    const moduleError = new Error(`載入頁面元件失敗，請重新整理頁面再試一次。`);
+    moduleError.code = "MODULE_LOAD_FAILED";
+    moduleError.cause = lastErr;
+    throw moduleError;
+  })();
+  moduleLoadPromises.set(name, loading);
   try {
-    await appVersionWatcher.check({ force: true });
-  } catch (_) { /* fall through to the user-facing error */ }
-  const moduleError = new Error(`載入頁面元件失敗，請重新整理頁面再試一次。`);
-  moduleError.code = "MODULE_LOAD_FAILED";
-  moduleError.cause = lastErr;
-  throw moduleError;
+    return await loading;
+  } finally {
+    moduleLoadPromises.delete(name);
+  }
+}
+
+let issueReportLauncher = null;
+let issueReportUiLoading = null;
+let pendingIssueReportOpen = null;
+let openMountedIssueReport = null;
+
+function openIssueReport(detail) {
+  if (openMountedIssueReport) return openMountedIssueReport(detail);
+
+  // 明確指定分頁的請求優先於 FAB 的自動選頁。
+  if (!pendingIssueReportOpen || detail.tab !== "auto") pendingIssueReportOpen = detail;
+  issueReportUiLoading ??= loadIssueReportUi().catch(error => {
+    pendingIssueReportOpen = null;
+    window.showToast?.(navigator.onLine === false
+      ? "目前離線，連上網路後就能打開回報"
+      : "問題回報載入失敗，請再試一次");
+    throw error;
+  }).finally(() => { issueReportUiLoading = null; });
+  return issueReportUiLoading;
 }
 
 async function loadIssueReportUi() {
   const mod = await loadModule('issue-report-ui');
-  if (mod && typeof mod.mountIssueReportUi === "function") {
-    mod.mountIssueReportUi();
-  }
-  return mod;
+  return new Promise(resolve => {
+    mod.mountIssueReportUi({
+      initialOpen: pendingIssueReportOpen,
+      initialUnreadCount: issueReportLauncher?.getUnreadCount() ?? 0,
+      onReady(open) {
+        openMountedIssueReport = open;
+        const detail = pendingIssueReportOpen;
+        pendingIssueReportOpen = null;
+        issueReportLauncher?.dispose();
+        issueReportLauncher = null;
+        void open(detail);
+        resolve();
+      }
+    });
+  });
 }
 
 function scheduleIssueReportUiLoad() {
@@ -539,8 +581,10 @@ function scheduleIssueReportUiLoad() {
   const load = () => {
     if (loadStarted) return;
     loadStarted = true;
-    loadIssueReportUi().catch(err => {
-      console.warn("[IssueReport] Lazy UI load failed; continuing without report UI.", err);
+    loadModule('issue-report-launcher').then(mod => {
+      if (!openMountedIssueReport) issueReportLauncher = mod.mountIssueReportLauncher(openIssueReport);
+    }).catch(err => {
+      console.warn("[IssueReport] Launcher load failed; continuing without report button.", err);
     });
   };
 
@@ -555,6 +599,39 @@ function scheduleIssueReportUiLoad() {
 
 async function ensurePlanFeatureModulesLoaded() {
   await loadModule('team-registration');
+}
+
+// #778：開機時登入卡還開著，就不在背後畫首頁（省下首頁模組與渲染）。之後同一頁收起
+// 登入卡（例如從會員中心回來重同步成功）時，開機載的是未登入狀態的資料，這時重新載入
+// 使用者資料再畫。延後期間已經切過分頁（深連結等）就不動——導覽號碼前進過就代表畫過；
+// appRouter.currentTab 一開始就是 "dashboard-view"，不能拿來判斷。
+let bootTabDeferred = false;
+function renderTabWhenShellShown(tabId) {
+  bootTabDeferred = true;
+  const navGen = navRenderGuard.current;
+  window.addEventListener("app:shell-shown", async () => {
+    if (navRenderGuard.current !== navGen) return;
+    try {
+      await db.loadUserData(true);
+    } catch (err) {
+      console.warn("[Boot] user data reload after sign-in failed; rendering with cached state", err);
+    }
+    if (typeof window.syncActivePlanContext === "function") window.syncActivePlanContext();
+    if (typeof updateAdminNavVisibility === "function") updateAdminNavVisibility();
+    if (navRenderGuard.current === navGen) await appRouter.switchTab(tabId);
+  }, { once: true });
+}
+
+function schedulePlanPrewarm() {
+  const prewarm = () => {
+    if (!isAppShellVisible(document)) return;
+    Promise.all([
+      loadModule('plan'),
+      ensurePlanFeatureModulesLoaded()
+    ]).catch(() => {});
+  };
+  if (isAppShellVisible(document)) prewarm();
+  else window.addEventListener("app:shell-shown", prewarm, { once: true });
 }
 
 // ─── 計畫資格：只在登入時判斷 ───
@@ -756,8 +833,10 @@ appRouter.switchTab = async function (tabId, options = {}) {
       // 計畫資格只在登入時判斷（db.init）。這裡不再重新判斷、不再擋整頁，
       // 直接把計畫分頁渲染出來。
       hidePlanEligibilityGate();
-      const mod = await loadModule('plan');
-      await ensurePlanFeatureModulesLoaded();
+      const [mod] = await Promise.all([
+        loadModule('plan'),
+        ensurePlanFeatureModulesLoaded()
+      ]);
       if (mod && typeof mod.renderPlanView === 'function') {
         await mod.renderPlanView();
       } else if (typeof window.renderPlanView === 'function') {
@@ -1099,6 +1178,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Initialize Database Connection & Auth
   // db.init() handles: OIDC callback, session sync, and returns early after auth is established.
   // loadUserData() is called exactly once after init() to populate state.
+  // 會友可先按登入，舊 session 也可能直接轉 SSO，兩者都可能早於首分頁完成。
+  const reportLoginGateBoot = () => {
+    if (!isAppShellVisible(document)) reportBootBeacon({ kind: "boot", buildId: appBuildId, loggedIn: false });
+  };
+  document.getElementById("btn-gate-nlc-login")?.addEventListener("click", reportLoginGateBoot, { capture: true });
+  window.addEventListener("pagehide", reportLoginGateBoot);
   let initialSessionSyncSucceeded = false;
   window.__bootMark?.("db-init-start");
   try {
@@ -1229,7 +1314,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       // live plans/profile arrived — redraw it in place.
       await appRouter.switchTab(postLoadTab, { keepPlanDetail: true, restoreTabScroll: false });
     } else if (!deferToBootRoute) {
-      await appRouter.switchTab(postLoadTab);
+      if (isAppShellVisible(document)) await appRouter.switchTab(postLoadTab);
+      else renderTabWhenShellShown(postLoadTab);
     }
     // 有深連結就在這裡開（不先畫一次首頁）；開不了（離線模式、出錯）就退回預設分頁。
     const openedBootRoute = await hashRouting.finishBoot({
@@ -1239,7 +1325,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (deferToBootRoute && !userNavigatedDuringLoad && !openedBootRoute) {
       await appRouter.switchTab(postLoadTab);
     }
-    window.__bootMark?.("first-tab-rendered");
+    // 登入卡開著時首頁延後到收起登入卡才畫（renderTabWhenShellShown），這裡沒有分頁畫完。
+    if (!bootTabDeferred) window.__bootMark?.("first-tab-rendered");
+    reportBootBeacon({ kind: "boot", buildId: appBuildId, loggedIn: isAppShellVisible(document) });
     reportBootPerf();
     // #738：新登入的裝置開機只看標記就進來，會員狀態（停用、還沒註冊、session 被撤銷）背景跟伺服器確認
     db.refreshAppSessionState?.();
@@ -1275,6 +1363,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   } catch (err) {
     console.error('Failed to load initial data & render dashboard:', err);
+    reportLoginGateBoot();
   } finally {
     if (typeof ComponentSkeletonLoader !== 'undefined') {
       ComponentSkeletonLoader.clearBootInlineSkeletons();
@@ -1342,6 +1431,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!state.offlineMode || typeof auth === "undefined" || !auth.isLoggedIn()) return;
     try {
       await window.db.syncNlcSessionWithSupabase(true);
+      void moduleCache['issue-report-launcher']?.flushOfflineReports({ retryAfterInFlight: true });
       await db.loadUserData(true);
       window.showToast?.("已恢復連線並同步登入狀態");
       if (appRouter.currentTab) await appRouter.switchTab(appRouter.currentTab);
@@ -1361,10 +1451,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  // ── Background pre-warm: silently load plan module script only ──
-  loadModule('plan').then(() => {
-    ensurePlanFeatureModulesLoaded().catch(() => {});
-  }).catch(() => {});
+  // ── Background pre-warm once the app shell is visible ──
+  schedulePlanPrewarm();
 
   // 回前景的處理已收斂到單一 onAppForeground()（見上方效能重構 A1）。
 

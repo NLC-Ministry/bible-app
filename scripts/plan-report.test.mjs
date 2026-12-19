@@ -327,7 +327,7 @@ describe("nlc-data plan_summary / plan_roster (leader view)", () => {
     expect(start).toBeGreaterThan(0);
     const block = src.slice(start, src.indexOf("return jsonResponse(result.body, result.status);", start));
     expect(block).toContain("if (!canManagePlans(profile)) return jsonResponse({ error: \"forbidden\" }, 403);");
-    expect(block).toContain("const loadVisibleIds = () => requestVisibleProfileIds(supabaseAdmin, profile, requestCache);");
+    expect(block).toContain('const loadVisibleIds = () => timing.measurePhase("scope", () => requestVisibleProfileIds(supabaseAdmin, profile, requestCache));');
     expect(block).toContain("runPlanReport(action, body.args, loadVisibleIds, profile.id,");
     expect(block).toContain("p_action: \"view_plan_roster\"");
     expect(block).toContain("if (action === \"plan_roster\" && result.status === 200) {");
