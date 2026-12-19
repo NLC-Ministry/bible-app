@@ -14,6 +14,12 @@ const headerFor = (source) => {
 describe("vercel.json", () => {
   it("outputs the dist directory", () => expect(cfg.outputDirectory).toBe("dist"));
 
+  it("pins functions to Tokyo, next to both Supabase databases (#775)", () => {
+    // Both the production and staging databases are in ap-northeast-1. Keeping the
+    // region here stops a dashboard change from silently moving /api/* back to iad1.
+    expect(cfg.regions).toEqual(["hnd1"]);
+  });
+
   it("disables Vercel Git auto-deploy so CI can gate releases", () => {
     expect(cfg.git.deploymentEnabled).toBe(false);
   });
