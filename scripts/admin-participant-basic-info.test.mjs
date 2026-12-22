@@ -6,7 +6,7 @@ const read = relativePath => readFileSync(new URL(`../${relativePath}`, import.m
 
 describe("admin participant basic information", () => {
   it("uses the existing admin-only permission profile query", () => {
-    const db = read("js/db.js");
+    const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
 
     expect(db).toContain("fetchManagedScopeProfiles");
     expect(db).toContain('getUserRoleCode(state.currentUser) !== "admin"');

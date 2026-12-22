@@ -327,7 +327,6 @@ describe("db records the method after the plan list loads", () => {
     globalPlansResult: ok([]),
     profileResult: ok(null),
     plansResult,
-    highlightsResult: ok([]),
     bootLogs: null
   }, { skipReadingLogs: true, ...options });
   const stored = () => localStorage.getItem(LAST_LOGIN_METHOD_KEY);

@@ -157,7 +157,7 @@ describe("weekly CSV builders", () => {
 describe("wiring", () => {
   const migration = currentMigrationSql("20260927120147_lightning_quiz_weekly_stats.sql");
   const nlcData = readFileSync("supabase/functions/nlc-data/index.ts", "utf8");
-  const db = readFileSync("js/db.js", "utf8");
+  const db = readFileSync("js/db.js", "utf8") + "\n" + readFileSync("js/data/admin-db.mjs", "utf8");
 
   it("both RPCs are admin-gated and revoked from PUBLIC/anon before granting", () => {
     for (const sig of ["admin_get_lightning_quiz_weeks(date, date, uuid)", "admin_get_lightning_quiz_week(date, uuid)"]) {

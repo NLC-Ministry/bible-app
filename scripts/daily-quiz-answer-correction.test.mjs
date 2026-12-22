@@ -66,7 +66,7 @@ describe("migration: set_daily_quiz_answer_key (#590)", () => {
   it("is reachable through nlc-data, audited, and wired into db.js", () => {
     expect(read("supabase/functions/nlc-data/index.ts")).toContain('"set_daily_quiz_answer_key"');
     expect(read("supabase/functions/nlc-data/admin-audit.ts")).toContain('"set_daily_quiz_answer_key"');
-    const db = read("js/db.js");
+    const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
     expect(db).toContain('_callQuizRpc("set_daily_quiz_answer_key"');
     expect(db).toContain("quiz_answer_type_not_supported:");
   });

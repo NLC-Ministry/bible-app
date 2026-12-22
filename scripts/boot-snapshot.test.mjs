@@ -65,7 +65,6 @@ describe("bootSnapshotToLoadResults", () => {
     expect(results.plansResult).toEqual({ data: rows.plans, error: null });
     expect(results.bootLogs).toMatchObject({ logsResult: { data: [{ id: 1 }], error: null }, scope, digest, closedPlanIds: [] });
     // 螢光筆不從快照合併
-    expect(results.highlightsResult.error).toBeTruthy();
   });
 
   it("is unusable without a closed-plan digest (ended plans' progress would read as zero)", () => {
@@ -91,7 +90,7 @@ describe("wiring", () => {
   });
 
   it("builds the screen with the same apply step as a live load, minus every write-back", () => {
-    expect(db).toContain("return this._applyLoadedUserData(user, {");
+    expect(db).toContain("const loaded = await this._applyLoadedUserData(user, {");
     expect(db).toContain("await this._applyLoadedUserData({ id: userId, oidc: true }, results, { fromSnapshot: true });");
     const apply = db.slice(db.indexOf("async _applyLoadedUserData("), db.indexOf("  async loadUserData(force = false"));
     expect(apply).toContain("if (!fromSnapshot) this._liveUserDataApplied = true;");

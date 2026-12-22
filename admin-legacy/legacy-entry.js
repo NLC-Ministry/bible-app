@@ -19,6 +19,7 @@ import "../js/design/icon-registry.js";
 import "../js/design/icons.js";
 import "../js/state.js";
 import "../js/db.js";
+import "../js/data/admin-db.mjs";
 import "../js/utils.js";
 import "../js/gamification.js";
 import * as planModule from "../js/modules/plan.js";

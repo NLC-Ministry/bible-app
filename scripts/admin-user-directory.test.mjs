@@ -65,7 +65,7 @@ describe("read-only admin user directory", () => {
   });
 
   it("loads every real profile through an admin-only read query", () => {
-    const db = read("js/db.js");
+    const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
     const start = db.indexOf("async fetchAdminUserProfiles()");
     const end = db.indexOf("async fetchManagedScopeProfiles()");
     const method = db.slice(start, end);
@@ -93,7 +93,7 @@ describe("read-only admin user directory", () => {
     // always false and never excluded anyone — the filter silently did
     // nothing, and every user's card showed "未加入團隊" regardless of
     // their real team status.
-    const db = read("js/db.js");
+    const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
     const start = db.indexOf("async fetchAdminUserProfiles()");
     const end = db.indexOf("async fetchManagedScopeProfiles()");
     const method = db.slice(start, end);

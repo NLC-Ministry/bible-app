@@ -103,14 +103,24 @@ describe("startup performance contract", () => {
 // black-screened production for users with an expired session. The static
 // <script> in index.html / exam.html / grade.html is intentional; do not remove.
 // Since #418 the build rewrites that pinned CDN tag to a same-origin hashed copy of
-// vendor/supabase-js/<version>/supabase.js (still synchronous, still on the critical
-// path) — see scripts/bundle.test.mjs. The source tag stays the single place the version lives.
+// vendor/supabase-js/<version>/supabase.js (still on the critical
+// path; index.html defers it since #780) — see scripts/bundle.test.mjs. The source tag stays the single place the version lives.
 describe("@supabase/supabase-js stays on the critical path (A1 reverted)", () => {
-  it("every HTML entry point still loads the supabase CDN bundle synchronously, pinned to an exact version (A5)", () => {
+  it("every HTML entry point still loads the supabase CDN bundle statically, pinned to an exact version (A5)", () => {
     for (const html of [indexHtml, examHtml, gradeHtml]) {
       expect(html).toMatch(/<script[^>]+cdn\.jsdelivr\.net\/npm\/@supabase\/supabase-js@\d+\.\d+\.\d+/);
       expect(html).not.toMatch(/@supabase\/supabase-js@2["']/);
     }
+  });
+
+  // #780：defer 照文件順序在 module script 之前執行，SDK 仍早於 db.init；async 沒有這個保證。
+  it("index.html defers it but keeps it ahead of the app modules; it is never async", () => {
+    const tag = indexHtml.match(/<script[^>]+@supabase\/supabase-js@[^>]+>/)[0];
+    expect(tag).toMatch(/\sdefer\b/);
+    expect(indexHtml.indexOf(tag)).toBeLessThan(indexHtml.indexOf('<script type="module"'));
+    for (const html of [indexHtml, examHtml, gradeHtml]) expect(html).not.toMatch(/<script[^>]+supabase-js[^>]+\sasync\b/);
+    // 標記要在 SDK 真的載完時才打，不是解析到標籤時
+    expect(indexHtml).toContain('previousElementSibling.addEventListener("load", function () { window.__bootMark("supabase-cdn-loaded"); })');
   });
 
   it("createSupabaseClient is synchronous and db.init builds it unconditionally", () => {

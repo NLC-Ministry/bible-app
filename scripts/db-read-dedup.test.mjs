@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const db = readFileSync(join(root, "js", "db.js"), "utf8");
+const adminDb = readFileSync(join(root, "js", "data", "admin-db.mjs"), "utf8");
 
 describe("db._dedupRead (js/db.js) — source", () => {
   it("defines the in-flight read de-dup helper that clears on settle", () => {
@@ -91,7 +92,7 @@ describe("_dedupRead — behaviour", () => {
 
 describe("getFeatureSetting — one .in() query for the whole allowlist (js/db.js)", () => {
   it("fetches every key at once and serves each from a short-lived cache", () => {
-    const fn = db.slice(db.indexOf("async _featureSettingsMap()"), db.indexOf("async updateFeatureSetting("));
+    const fn = db.slice(db.indexOf("async _featureSettingsMap()"), db.indexOf("\n  },", db.indexOf("async getFeatureSetting(")));
     expect(fn).toContain('.in("key", this.FEATURE_SETTING_KEYS)');
     expect(fn).toContain("_featureSettings = { map, at: Date.now() }");
     expect(fn).toContain("_featureSettingsInflight");           // in-flight dedup
@@ -99,15 +100,16 @@ describe("getFeatureSetting — one .in() query for the whole allowlist (js/db.j
   });
 
   it("getFeatureSetting reads from the map, no per-key .eq() request", () => {
-    const fn = db.slice(db.indexOf("async getFeatureSetting("), db.indexOf("async updateFeatureSetting("));
+    const fn = db.slice(db.indexOf("async getFeatureSetting("), db.indexOf("\n  },", db.indexOf("async getFeatureSetting(")));
     expect(fn).toContain("const map = await this._featureSettingsMap()");
     expect(fn).toContain("key in map ? map[key] : Boolean(fallback)");
     expect(fn).not.toContain('.eq("key", key)');               // the old per-key query is gone
   });
 
   it("writes bust the cache so an admin toggle re-reads fresh", () => {
-    expect(db).toContain("_invalidateFeatureSettings() { this._featureSettings = null; }");
-    const upd = db.slice(db.indexOf("async updateFeatureSetting("), db.indexOf("_maskAdminSender(rows)"));
+    expect(adminDb).toContain("_invalidateFeatureSettings() { this._featureSettings = null; }");
+    const from = adminDb.indexOf("async updateFeatureSetting(");
+    const upd = adminDb.slice(from, adminDb.indexOf("\n  },", from));
     expect((upd.match(/this\._invalidateFeatureSettings\(\)/g) || []).length).toBe(2); // supabase + localStorage path
   });
 });
