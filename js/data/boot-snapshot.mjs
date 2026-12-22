@@ -45,7 +45,6 @@ export function bootSnapshotToLoadResults(snapshot, { logs, scope, digest }) {
     profileResult: ok(snapshot.profile),
     plansResult: ok(snapshot.plans),
     // 螢光筆本來就在 localStorage，開機已經讀進來；這裡不要合併任何東西
-    highlightsResult: { data: null, error: { message: "boot_snapshot" } },
     bootLogs: {
       logsResult: ok(Array.isArray(logs) ? logs : []),
       scope,

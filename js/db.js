@@ -10,6 +10,7 @@ import {
   buildBootSnapshot,
   isUsableBootSnapshot
 } from './data/boot-snapshot.mjs';
+import { HIGHLIGHTS_MERGED_EVENT, highlightKey, mergeServerHighlights } from './data/highlight-merge.mjs';
 import { DEFAULT_PAGE_SIZE, isLastPage, normalizePageSize } from './data/pagination.mjs';
 import { serverOrgFromProfile } from './data/profile-org-display.mjs';
 import { filterLogsToPlanBooks, getConfirmedReadingRound, getCurrentRoundChapterProgress } from './data/current-round-progress.mjs';
@@ -2129,7 +2130,7 @@ const db = {
   // loadUserData 抓完資料之後的套用段。開機快照（#630）也走這裡，畫面用的計畫／進度
   // 組法只有一份。fromSnapshot：資料來自本機上次的快照，不寫回任何快取、不算獎章——
   // 那些等背景這次的網路資料回來、再跑一次這裡時才做。
-  async _applyLoadedUserData(user, { globalPlansResult, profileResult, plansResult, highlightsResult, bootLogs }, { skipReadingLogs = false, fromSnapshot = false } = {}) {
+  async _applyLoadedUserData(user, { globalPlansResult, profileResult, plansResult, bootLogs }, { skipReadingLogs = false, fromSnapshot = false } = {}) {
     // 網路資料一旦套用過，就不再讓開機快照蓋上去（快照讀得比網路慢的極端情況）
     if (!fromSnapshot) this._liveUserDataApplied = true;
     const logsResult = bootLogs ? bootLogs.logsResult : { data: [], error: null };
@@ -2171,27 +2172,17 @@ const db = {
     if (cachedHighlightsOwner && cachedHighlightsOwner !== user.id) {
       state.highlights = {};
       state.highlightTimestamps = {};
-    }
-    try { localStorage.setItem(highlightsOwnerKey, user.id); } catch (_) {}
-
-    // 螢光筆雲端合併：伺服器資料補齊本機沒有的（換裝置/清資料的情況），
-    // 但本機既有的 key 維持不變——避免一筆剛按完、還沒同步成功的螢光筆
-    // 被稍慢抵達的舊伺服器回應蓋掉。
-    if (!highlightsResult.error && Array.isArray(highlightsResult.data)) {
-      const serverHighlights = {};
-      const serverHighlightTimestamps = {};
-      highlightsResult.data.forEach(row => {
-        const key = `${row.book}_${row.chapter}_${row.verse}`;
-        serverHighlights[key] = row.color;
-        serverHighlightTimestamps[key] = row.updated_at;
-      });
-      state.highlights = { ...serverHighlights, ...state.highlights };
-      state.highlightTimestamps = { ...serverHighlightTimestamps, ...state.highlightTimestamps };
+      // 本機那份也要清：伺服器資料晚到（#779），在那之前重新整理會把上一位的標註讀回來，
+      // 而 owner 已經改成這一位，之後就認不出來了。
       try {
-        localStorage.setItem("bible_highlights", JSON.stringify(state.highlights));
-        localStorage.setItem("bible_highlight_timestamps", JSON.stringify(state.highlightTimestamps));
+        localStorage.removeItem("bible_highlights");
+        localStorage.removeItem("bible_highlight_timestamps");
       } catch (_) {}
     }
+    this._highlightsOwnerId = user.id;
+    try { localStorage.setItem(highlightsOwnerKey, user.id); } catch (_) {}
+
+    // 伺服器的螢光筆不在這裡合併：它不影響首頁進度，回來後由 _mergeHighlightsWhenReady 補上（#779）。
 
     // 1. Load / sync profile
     if (!user.oidc) {
@@ -2423,6 +2414,48 @@ const db = {
     return initialDataLoadSucceeded;
   },
 
+  // 本機每次標註／清除都記一個遞增序號，合併伺服器回應時用來認出「讀取送出之後才動過」的 key。
+  _highlightsOwnerId: null,
+  _highlightEditSeq: 0,
+  _highlightEdits: new Map(),
+  _pendingHighlightDeletes: new Map(), // key → 還沒完成的刪除數
+  _highlightReadSeq: 0,
+  _noteHighlightEdit(bookName, chapter, verse) {
+    this._highlightEdits.set(highlightKey(bookName, chapter, verse), ++this._highlightEditSeq);
+  },
+
+  // 螢光筆不擋開機（#779）：打卡和進度先套用，這裡等它自己回來再補進 state，
+  // 並通知已經打開的閱讀器／螢光清單就地更新。失敗就維持本機既有的標註。
+  async _mergeHighlightsWhenReady(user, { request, readSeq, sinceSeq }) {
+    const result = await request;
+    if (result.error || !Array.isArray(result.data)) return;
+    // 後面又送出一輪讀取：只用最新那輪，不然舊顏色先併進來會被當成本機的，擋掉新的
+    if (readSeq !== this._highlightReadSeq) return;
+    // 等待期間換了人：這份是上一位的，不能併進來
+    if (this._highlightsOwnerId !== user.id || (user.oidc && state.currentProfileId !== user.id)) return;
+    // 另一個分頁換了帳號、或帳號資料已被清掉（找回計畫）：localStorage 的 owner 不再是這一位
+    try {
+      if (localStorage.getItem("bible_highlights_owner") !== user.id) return;
+    } catch (_) {}
+    const editedKeys = new Set([
+      ...this._pendingHighlightDeletes.keys(),
+      ...[...this._highlightEdits].filter(([, seq]) => seq > sinceSeq).map(([key]) => key)
+    ]);
+    const merged = mergeServerHighlights({
+      rows: result.data,
+      highlights: state.highlights,
+      timestamps: state.highlightTimestamps,
+      editedKeys
+    });
+    state.highlights = merged.highlights;
+    state.highlightTimestamps = merged.timestamps;
+    try {
+      localStorage.setItem("bible_highlights", JSON.stringify(state.highlights));
+      localStorage.setItem("bible_highlight_timestamps", JSON.stringify(state.highlightTimestamps));
+    } catch (_) {}
+    window.dispatchEvent(new CustomEvent(HIGHLIGHTS_MERGED_EVENT));
+  },
+
   async loadUserData(force = false, { skipReadingLogs = false } = {}) {
     if (force) {
       this._userDataPromise = null;
@@ -2454,18 +2487,22 @@ const db = {
         // （一次 Logto 驗證、一次往返）。三張都不會超過 supabase-js 無 limit 時的
         // 1000 列預設：global_plans 目前 <100 列（教會活動計畫，每季增幾筆）、
         // profiles 這裡是 .eq(id) 單列、reading_plans 是 user-scoped 個位數。
-        // highlights（fetchAllRows，重度使用者可能 >200）維持獨立。
+        // highlights（fetchAllRows，重度使用者可能 >200）維持獨立，而且不等它（#779）：
+        // 計畫和報名一回來就讀打卡，螢光筆晚到再併。
         // reading_logs 是第二段（#474）：要先知道哪些計畫還能打卡，才查得出開機要的逐筆紀錄。
-        // 獎項分組（#639）跟著平行查；失敗只會退回內建分組，不影響開機。
-        const [[globalPlansResult, profileResult, firstPlansResult], highlightsResult] = await Promise.all([
-          this.batchSelect([
-            state.supabase.from("global_plans").select(GLOBAL_PLAN_COLUMNS).order("start_date", { ascending: true }),
-            state.supabase.from("profiles").select("id, name, email, avatar_url, great_region, pastoral_zone, small_group, role_id, is_active, managed_regions, managed_zones, managed_groups, member_context_synced_at, member_context_sync_attempted_at, member_context_sync_status, member_context_sync_error, member_context_leadership_display_label, member_context_leadership_primary_assignment_id, member_context_leadership_assignments, role_definition:role_definitions!profiles_role_definition_fkey(id, code, label, sort_order, is_assignable, can_manage_plans, can_manage_permissions, scope_type)").eq("id", user.id).maybeSingle(),
-            state.supabase.from("reading_plans").select(`${OWN_READING_PLAN_COLUMNS}, is_personal`).eq("user_id", user.id).order("created_at", { ascending: false })
-          ]),
-          skipReadingLogs ? Promise.resolve({ data: [], error: null }) : this.fetchAllHighlights(),
-          this.loadPlanGroups()
+        // 獎項分組（#639）跟著平行查，跟打卡一起等——獎章結算要用；失敗只會退回內建分組，不影響開機。
+        const plansRequest = this.batchSelect([
+          state.supabase.from("global_plans").select(GLOBAL_PLAN_COLUMNS).order("start_date", { ascending: true }),
+          state.supabase.from("profiles").select("id, name, email, avatar_url, great_region, pastoral_zone, small_group, role_id, is_active, managed_regions, managed_zones, managed_groups, member_context_synced_at, member_context_sync_attempted_at, member_context_sync_status, member_context_sync_error, member_context_leadership_display_label, member_context_leadership_primary_assignment_id, member_context_leadership_assignments, role_definition:role_definitions!profiles_role_definition_fkey(id, code, label, sort_order, is_assignable, can_manage_plans, can_manage_permissions, scope_type)").eq("id", user.id).maybeSingle(),
+          state.supabase.from("reading_plans").select(`${OWN_READING_PLAN_COLUMNS}, is_personal`).eq("user_id", user.id).order("created_at", { ascending: false })
         ]);
+        const highlightsRead = skipReadingLogs ? null : {
+          readSeq: ++this._highlightReadSeq,
+          sinceSeq: this._highlightEditSeq,
+          request: this.fetchAllHighlights().catch(error => ({ data: null, error }))
+        };
+        const planGroupsRequest = this.loadPlanGroups();
+        const [globalPlansResult, profileResult, firstPlansResult] = await plansRequest;
         // #748：makeup_open 同理，查不到就退回不含它的 global_plans 查詢。
         const globalPlans = isMissingMakeupOpenColumn(globalPlansResult.error)
           ? await state.supabase.from("global_plans").select(GLOBAL_PLAN_BASE_COLUMNS).order("start_date", { ascending: true })
@@ -2485,16 +2522,20 @@ const db = {
           state.readingLogDigest = restored.digest;
           state.readingLogScope = restored.scope;
         }
-        const bootLogs = skipReadingLogs || plansResult.error
+        const bootLogsRequest = skipReadingLogs || plansResult.error
           ? null
-          : await this.loadBootReadingLogs(
+          : this.loadBootReadingLogs(
             user,
             plansResult.data || [],
             globalPlans.error ? [] : (globalPlans.data || [])
           );
-        return this._applyLoadedUserData(user, {
-          globalPlansResult: globalPlans, profileResult, plansResult, highlightsResult, bootLogs
+        const [bootLogs] = await Promise.all([bootLogsRequest, planGroupsRequest]);
+        const loaded = await this._applyLoadedUserData(user, {
+          globalPlansResult: globalPlans, profileResult, plansResult, bootLogs
         }, { skipReadingLogs });
+        // 排在套用之後：換人時要先清掉上一位的本機標註，才能併這一位的。
+        if (highlightsRead) void this._mergeHighlightsWhenReady(user, highlightsRead);
+        return loaded;
       } else {
         // Online mode but not logged in: clear state and return early
         state.currentUser = {
@@ -4155,6 +4196,7 @@ const db = {
   // 的來源；這裡只負責背景把同一筆資料 upsert/delete 到 Supabase，呼叫端
   // （bible.js）刻意不 await，失敗也只是暫時沒同步，不影響畫面互動。
   async saveHighlight(bookName, chapter, verse, color) {
+    this._noteHighlightEdit(bookName, chapter, verse);
     if (!state.isSupabaseMode || !state.supabase) return;
     const user = await this.getCurrentDbUser();
     if (!user) return;
@@ -4171,17 +4213,28 @@ const db = {
   },
 
   async deleteHighlight(bookName, chapter, verse) {
-    if (!state.isSupabaseMode || !state.supabase) return;
-    const user = await this.getCurrentDbUser();
-    if (!user) return;
-    const { error } = await state.supabase
-      .from("highlights")
-      .delete()
-      .eq("user_id", user.id)
-      .eq("book", bookName)
-      .eq("chapter", Number(chapter))
-      .eq("verse", Number(verse));
-    if (error) console.warn("[db] deleteHighlight failed:", error);
+    this._noteHighlightEdit(bookName, chapter, verse);
+    // 刪除送達之前送出的讀取還看得到這一筆：完成前擋住，完成時再記一次序號（這之前送出的讀取都跳過）
+    const key = highlightKey(bookName, chapter, verse);
+    this._pendingHighlightDeletes.set(key, (this._pendingHighlightDeletes.get(key) || 0) + 1);
+    try {
+      if (!state.isSupabaseMode || !state.supabase) return;
+      const user = await this.getCurrentDbUser();
+      if (!user) return;
+      const { error } = await state.supabase
+        .from("highlights")
+        .delete()
+        .eq("user_id", user.id)
+        .eq("book", bookName)
+        .eq("chapter", Number(chapter))
+        .eq("verse", Number(verse));
+      if (error) console.warn("[db] deleteHighlight failed:", error);
+    } finally {
+      const left = this._pendingHighlightDeletes.get(key) - 1;
+      if (left > 0) this._pendingHighlightDeletes.set(key, left);
+      else this._pendingHighlightDeletes.delete(key);
+      this._noteHighlightEdit(bookName, chapter, verse);
+    }
   },
 
   // 開機/登入時把伺服器上的螢光資料整批拉回來，跟本機 localStorage 合併

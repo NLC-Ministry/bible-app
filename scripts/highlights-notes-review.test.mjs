@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { mergeServerHighlights } from "../js/data/highlight-merge.mjs";
 
 const html = readFileSync("index.html", "utf8");
 const css = readFileSync("index.css", "utf8");
@@ -95,7 +96,14 @@ describe("highlights: cloud sync", () => {
   });
 
   it("loadUserData merges server highlights into state.highlights without discarding unsynced local edits", () => {
-    expect(db).toContain("state.highlights = { ...serverHighlights, ...state.highlights }");
+    expect(mergeServerHighlights({
+      rows: [{ book: "詩篇", chapter: 1, verse: 1, color: "#111111", updated_at: "s" }, { book: "詩篇", chapter: 1, verse: 2, color: "#222222", updated_at: "s" }],
+      highlights: { "詩篇_1_1": "#abcdef" },
+      timestamps: { "詩篇_1_1": "local" }
+    })).toEqual({
+      highlights: { "詩篇_1_1": "#abcdef", "詩篇_1_2": "#222222" },
+      timestamps: { "詩篇_1_1": "local", "詩篇_1_2": "s" }
+    });
   });
 
   it("bible.js keeps the instant local write and adds a best-effort background cloud sync", () => {

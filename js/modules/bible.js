@@ -39,6 +39,7 @@ import { formatVerseSelectionText, groupVerseSelectionRuns } from "./verse-selec
 import { buildChapterEndNav as buildSharedChapterEndNav, createVerseElement, revealVerses } from "./reader-verse-dom.mjs";
 import { createReaderCommentaryController } from "./reader-commentary.mjs";
 import { refRevealTarget } from "../data/passage-commentary.mjs";
+import { HIGHLIGHTS_MERGED_EVENT, paintVerseHighlights } from "../data/highlight-merge.mjs";
 import {
   createBibleNavDirectory,
   isReaderReferenceResult,
@@ -3348,6 +3349,17 @@ function handleReaderScroll(event) {
 // showPlanNavigationPrompt removed 2026-09-16: zero callers anywhere in
 // js/ — the "finished today, catch up or read ahead?" modal it built
 // (#plan-nav-prompt-overlay) was never wired to any real completion event.
+// 開機時螢光筆晚到（#779）：把已經畫好的這一章補上標註
+window.addEventListener(HIGHLIGHTS_MERGED_EVENT, () => {
+  const container = document.getElementById("bible-content");
+  if (!container || !renderedReaderChapter.bookName) return;
+  paintVerseHighlights(container, {
+    bookName: renderedReaderChapter.bookName,
+    chapter: renderedReaderChapter.chapter,
+    highlights: state.highlights
+  });
+});
+
 export function init() {
   initReaderControls();
 }
