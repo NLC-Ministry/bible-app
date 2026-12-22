@@ -29,16 +29,16 @@ describe("#474 開機載入", () => {
   const loadUserData = between(db, "async _applyLoadedUserData(", "async loadOrgStructure()");
 
   it("第一段的 batch 不再平行抓 reading_logs；拿到計畫清單後才查開機範圍", () => {
-    const firstPhase = between(loadUserData, "const [[globalPlansResult, profileResult, firstPlansResult], highlightsResult]", "]);");
+    const firstPhase = between(loadUserData, "const plansRequest = this.batchSelect([", "]);");
     expect(firstPhase).not.toContain("reading_logs");
     expect(firstPhase).not.toContain("readingLogRepository");
-    const bootCall = loadUserData.indexOf("await this.loadBootReadingLogs(");
-    expect(bootCall).toBeGreaterThan(loadUserData.indexOf("const [[globalPlansResult, profileResult, firstPlansResult], highlightsResult]"));
+    const bootCall = loadUserData.indexOf(": this.loadBootReadingLogs(");
+    expect(bootCall).toBeGreaterThan(loadUserData.indexOf("= await plansRequest;"));
     expect(loadUserData).toContain("plansResult.data || []");
   });
 
   it("計畫清單失敗就不查紀錄、保留既有紀錄", () => {
-    expect(loadUserData).toContain("const bootLogs = skipReadingLogs || plansResult.error");
+    expect(loadUserData).toContain("const bootLogsRequest = skipReadingLogs || plansResult.error");
     expect(loadUserData).toContain("const logsLoaded = Boolean(bootLogs && !logsResult.error);");
     expect(loadUserData).toContain("if (logsLoaded) {");
   });

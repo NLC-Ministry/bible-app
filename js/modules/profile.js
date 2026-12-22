@@ -13,6 +13,7 @@ import { ensureOfflineBiblePack } from "../pwa/OfflineBibleControls.js";
 import { adminConsoleBase } from "../admin-console-link.mjs";
 import { createAdminConsoleEntry } from "./admin-console-entry.mjs";
 import { orgForDisplay } from "../data/profile-org-display.mjs";
+import { HIGHLIGHTS_MERGED_EVENT } from "../data/highlight-merge.mjs";
 
 export const APP_SHARE_URL = "https://bible.newlife.org.tw/";
 
@@ -1180,6 +1181,11 @@ export function init() {
   });
   syncPreferenceThemeState();
   window.addEventListener("app:themeChanged", syncPreferenceThemeState);
+  // 開機時螢光筆晚到（#779）：清單正開著就補上
+  window.addEventListener(HIGHLIGHTS_MERGED_EVENT, () => {
+    const list = document.getElementById("profile-hn-list");
+    if (hnActiveTab === "highlights" && list?.childElementCount) void renderHighlightsNotesView();
+  });
   // 快速啟動聖經（#416）：開著時，index.html 一開頭就把無參數的 "/" 轉到獨立讀經頁 /read。
   const quickLaunchBibleToggle = document.getElementById("quick-launch-bible-enabled");
   if (quickLaunchBibleToggle && quickLaunchBibleToggle.dataset.bound !== "true") {

@@ -30,8 +30,9 @@ describe("highlights: same-device account switch does not leak the previous user
     expect(body).toContain("cachedHighlightsOwner !== user.id");
     expect(body).toContain("state.highlights = {};");
     expect(body).toContain("state.highlightTimestamps = {};");
-    // must run before the local-wins-over-server merge, not after
-    expect(body.indexOf("cachedHighlightsOwner !== user.id"))
-      .toBeLessThan(db.indexOf("state.highlights = { ...serverHighlights, ...state.highlights }"));
+    // must run before the local-wins-over-server merge, not after (behaviour: boot-data-chain.test.mjs)
+    const load = db.slice(db.indexOf("async loadUserData(force"));
+    expect(load.indexOf("await this._applyLoadedUserData("))
+      .toBeLessThan(load.indexOf("this._mergeHighlightsWhenReady("));
   });
 });
