@@ -7,7 +7,7 @@ const read = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8"
 
 const html = readLegacyIndexHtml();
 const admin = read("js/modules/admin.js");
-const db = read("js/db.js");
+const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
 const edge = read("supabase/functions/nlc-data/index.ts");
 const migration = currentMigrationSql("0073_get_joined_plan_members.sql");
 const joinedPlanMembersDedupeFix = currentMigrationSql("0203_fix_get_joined_plan_members_duplicate_rows.sql");

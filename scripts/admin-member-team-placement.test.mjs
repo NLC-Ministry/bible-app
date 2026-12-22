@@ -17,7 +17,7 @@ describe("admin member team placement lookup tests", () => {
   });
 
   it("verifies db.js provides getAdminMemberTeamPlacements method", () => {
-    const dbJs = readFileSync("js/db.js", "utf8");
+    const dbJs = readFileSync("js/db.js", "utf8") + "\n" + readFileSync("js/data/admin-db.mjs", "utf8");
     expect(dbJs).toContain("getAdminMemberTeamPlacements(plan)");
     expect(dbJs).toContain('"get_admin_member_team_placements"');
   });
@@ -72,7 +72,7 @@ describe("admin member team placement lookup tests", () => {
   });
 
   it("verifies db.js provides _getAdminMemberTeamPlacementsFallback for robust fallback data fetching", () => {
-    const dbJs = readFileSync("js/db.js", "utf8");
+    const dbJs = readFileSync("js/db.js", "utf8") + "\n" + readFileSync("js/data/admin-db.mjs", "utf8");
     expect(dbJs).toContain("_getAdminMemberTeamPlacementsFallback(plan, planId)");
     expect(dbJs).toContain('.from("profiles")');
     expect(dbJs).toContain('.from("reading_team_members")');

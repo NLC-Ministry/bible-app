@@ -206,6 +206,7 @@
       } catch (e) { /* 讀不到 localStorage 就照常開機 */ }
     })();
   </script>
+  <!-- build:api-preconnect -->
   <!-- Google Fonts: Inter & Outfit only. Chinese uses system fonts (PingFang TC / Noto Sans CJK TC / Microsoft JhengHei), #670 -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -262,10 +263,12 @@
        Keep it after the app stylesheets: the old Tailwind play-CDN <style> landed at the end of <head>,
        so Tailwind utilities win ties against index.css. -->
   <!-- build:tailwind-css -->
+  <!-- build:module-preload -->
 
-  <!-- Supabase JS Client library -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.115.0" crossorigin="anonymous"></script>
-  <script>window.__bootMark("supabase-cdn-loaded");</script>
+  <!-- Supabase JS Client library（#780）：defer 不卡畫面，又一定排在 app 的 module script 之前執行，
+       db.init 建 client 時 SDK 一定在。不能改成 async 或延後載入（2026-09-06 黑畫面）。 -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.115.0" crossorigin="anonymous" defer></script>
+  <script>document.currentScript.previousElementSibling.addEventListener("load", function () { window.__bootMark("supabase-cdn-loaded"); });</script>
   <!-- Chart.js — loaded lazily by js/modules/plan-stats.js (ensureChartLib) the first time a
        stats/ranking chart needs to render. Kept off the first-paint critical path. -->
   <!-- html2canvas — loaded lazily by js/modules/home.js (ensureHtml2CanvasLib) the first

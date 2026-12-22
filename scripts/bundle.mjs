@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
 
 export function rmDirRecursive(dirPath) {
@@ -152,7 +152,8 @@ export function prepareSupabaseVendor(root, htmlSources) {
     version,
     file,
     content,
-    rewrite: (html) => html.replace(SUPABASE_CDN_TAG_RE, `<script src="/${file}"></script>`)
+    // index.html 用 defer（#780），exam／grade 照舊同步：跟著來源標籤走
+    rewrite: (html) => html.replace(SUPABASE_CDN_TAG_RE, (tag) => `<script src="/${file}"${/\sdefer\b/.test(tag) ? " defer" : ""}></script>`)
   };
 }
 
@@ -166,6 +167,41 @@ const BIN_DIR = fileURLToPath(new URL("../node_modules/.bin/", import.meta.url))
 export function localBin(name, { binDir = BIN_DIR, platform = process.platform } = {}) {
   const bin = join(binDir, platform === "win32" ? `${name}.cmd` : name);
   return existsSync(bin) ? `"${bin}"` : `npx ${name}`;
+}
+
+// 開機第一支資料請求前要先跟 Supabase 建連線（DNS＋TLS），解析 HTML 時就先開始（#780）。
+// 網址從 build-config.js 產生的 config.js 讀，跟執行期用的一定是同一個；ref 不寫進 repo。
+export const API_PRECONNECT_PLACEHOLDER = "<!-- build:api-preconnect -->";
+export function apiPreconnectTag(configSource) {
+  const raw = /SUPABASE_CONFIG\s*=\s*\{\s*url:\s*"([^"]*)"/.exec(String(configSource || ""))?.[1];
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (_err) {
+    return "";
+  }
+  // crossorigin：資料請求是不帶 cookie 的 CORS fetch，不加的話連線不會被重用
+  return url.protocol === "https:" ? `<link rel="preconnect" href="${url.origin}" crossorigin>` : "";
+}
+
+// app.js 靜態 import 的 chunk 要等 app.js 下載完才會被發現，多一趟來回；在 <head> 先列出來（#780）。
+// 只列靜態 import（含間接的），動態 import() 的分頁照舊用到才載。
+export const MODULE_PRELOAD_PLACEHOLDER = "<!-- build:module-preload -->";
+export function staticChunkNames(metafile, entryPoint) {
+  const entry = Object.entries(metafile.outputs).find(([, meta]) => meta.entryPoint === entryPoint);
+  if (!entry) throw new Error(`bundle: ${entryPoint} is missing from the esbuild metafile`);
+  const pending = [entry[0]];
+  const visited = new Set();
+  while (pending.length) {
+    const path = pending.pop();
+    if (visited.has(path)) continue;
+    visited.add(path);
+    for (const item of metafile.outputs[path].imports) {
+      if (!item.external && item.kind === "import-statement") pending.push(item.path);
+    }
+  }
+  visited.delete(entry[0]);
+  return [...visited].map((path) => basename(path)).sort();
 }
 
 export const TAILWIND_PLACEHOLDER = "<!-- build:tailwind-css -->";
@@ -233,13 +269,14 @@ export function emitBundle({ root, outDir }) {
   const tmpOutDir = mkdtempSync(join(tmpdir(), "bible-esbuild-"));
 
   let bundleJs;
+  let staticChunks = [];
   const chunkSources = {};
   try {
     // --splitting turns every literal import('./modules/x.js') in app.js into
     // its own content-hashed chunk. Output goes to files, not stdout — minified
     // React bundles exceed Node's default execSync maxBuffer (ENOBUFS).
     execSync(
-      `${esbuildCmd} "${entryPoint}" --bundle --splitting --format=esm --minify --target=es2020 --alias:@=. --outdir="${tmpOutDir}" --entry-names=app --chunk-names=${CHUNK_DIR}/[name].[hash]`,
+      `${esbuildCmd} "${entryPoint}" --bundle --splitting --format=esm --minify --target=es2020 --alias:@=. --outdir="${tmpOutDir}" --entry-names=app --chunk-names=${CHUNK_DIR}/[name].[hash] --metafile="${join(tmpOutDir, "meta.json")}"`,
       {
         encoding: "utf8",
         cwd: root,
@@ -247,6 +284,7 @@ export function emitBundle({ root, outDir }) {
       }
     );
     bundleJs = readFileSync(join(tmpOutDir, "app.js"), "utf8");
+    staticChunks = staticChunkNames(JSON.parse(readFileSync(join(tmpOutDir, "meta.json"), "utf8")), "js/app.js");
     const chunkDir = join(tmpOutDir, CHUNK_DIR);
     if (existsSync(chunkDir)) {
       for (const name of readdirSync(chunkDir)) {
@@ -358,6 +396,11 @@ export function emitBundle({ root, outDir }) {
     TAILWIND_PLACEHOLDER,
     `<link rel="stylesheet" href="/${tailwindFile}" onerror="window.showAppStyleRecovery(this)">`
   );
+  const configPath = join(root, "config.js");
+  outHtml = outHtml
+    .replace(API_PRECONNECT_PLACEHOLDER, existsSync(configPath) ? apiPreconnectTag(readFileSync(configPath, "utf8")) : "")
+    .replace(MODULE_PRELOAD_PLACEHOLDER, [jsFile, ...staticChunks.map((name) => `${CHUNK_DIR}/${name}`)]
+      .map((file) => `<link rel="modulepreload" href="/${file}">`).join("\n  "));
   // 一定要在 SCRIPT_RE 之後：換好的同網域標籤也是本機 <script src>，先換會被當成 app 的 script 吃掉。
   outHtml = withSupabaseVendor(outHtml);
   console.log("DEBUG: Writing index.html...");

@@ -7,7 +7,7 @@ import { currentMigrationSql } from "./migration-sql.mjs";
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const migration = currentMigrationSql("20260928064718_daily_quiz_auto_publish.sql");
 const admin = read("js/modules/admin.js");
-const db = read("js/db.js");
+const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
 const nlcData = read("supabase/functions/nlc-data/index.ts");
 
 const fnBody = name => {

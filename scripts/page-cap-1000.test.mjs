@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_PAGE_SIZE, LEGACY_SERVER_PAGE_CAP, isLastPage, normalizePageSize } from "../js/data/pagination.mjs";
+import { fetchAllRows } from "../js/data/db-query-helpers.mjs";
 import { fetchReadingLogsByPlanIds } from "../js/data/reading-log-batches.mjs";
 import { SupabaseRepository } from "../js/pwa/SupabaseRepository.js";
 
@@ -10,17 +11,8 @@ import { SupabaseRepository } from "../js/pwa/SupabaseRepository.js";
 // 只有 0 筆或少於舊上限 200 筆才停——新前端配舊版 nlc-data（只給 200 筆）也要完整。
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = path => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "\n");
-const db = read("js/db.js");
+const db = read("js/data/db-query-helpers.mjs");
 const nlcData = read("supabase/functions/nlc-data/index.ts");
-
-function loadFetchAllRows() {
-  const start = db.indexOf("const READING_TEAM_MEMBERS_ORDER");
-  const end = db.indexOf("return { data: rows, error: null };\n}", start);
-  const source = db.slice(start, end) + "return { data: rows, error: null };\n}";
-  return new Function("DEFAULT_PAGE_SIZE", "isLastPage", "normalizePageSize",
-    `${source}\nreturn fetchAllRows;`)(DEFAULT_PAGE_SIZE, isLastPage, normalizePageSize);
-}
-const fetchAllRows = loadFetchAllRows();
 
 // 假伺服器：像 nlc-data 一樣把 .range() 跨度夾到 cap 筆。
 function makeServer(total, cap) {
