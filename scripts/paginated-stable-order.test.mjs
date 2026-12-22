@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_PAGE_SIZE, isLastPage, normalizePageSize } from "../js/data/pagination.mjs";
+import { READING_TEAM_MEMBERS_ORDER, fetchAllRows } from "../js/data/db-query-helpers.mjs";
 
 // #351：分頁查詢（fetchAllRows）每一頁都要有唯一且固定的排序。
 // 每一頁是一次獨立的請求，沒有唯一排序時 PostgreSQL 可能每頁回傳不同順序
@@ -12,16 +12,6 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const read = path => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "\n");
 const db = read("js/db.js");
 const nlcData = read("supabase/functions/nlc-data/index.ts");
-
-function loadFetchAllRows() {
-  const start = db.indexOf("const READING_TEAM_MEMBERS_ORDER");
-  const end = db.indexOf("return { data: rows, error: null };\n}", start);
-  expect(start).toBeGreaterThan(-1);
-  expect(end).toBeGreaterThan(start);
-  const source = db.slice(start, end) + "return { data: rows, error: null };\n}";
-  return new Function("DEFAULT_PAGE_SIZE", "isLastPage", "normalizePageSize",
-    `${source}\nreturn { fetchAllRows, READING_TEAM_MEMBERS_ORDER };`)(DEFAULT_PAGE_SIZE, isLastPage, normalizePageSize);
-}
 
 function loadNlcQueryBuilder(callEdge) {
   const start = db.indexOf("class NlcQueryBuilder {");
@@ -85,7 +75,6 @@ function makeProfiles(count) {
 
 describe("fetchAllRows 自動補唯一排序 (#351)", () => {
   it("預設在每一頁補上 id，1220 筆每筆剛好抓到一次", async () => {
-    const { fetchAllRows } = loadFetchAllRows();
     const rows = makeProfiles(1220);
     const { buildQuery, calls } = makeSource(rows, ["id"]);
     const { data, error } = await fetchAllRows(buildQuery);
@@ -96,7 +85,6 @@ describe("fetchAllRows 自動補唯一排序 (#351)", () => {
   });
 
   it("沒有唯一排序時會漏抓（對照組：證明假資料來源真的會錯位）", async () => {
-    const { fetchAllRows } = loadFetchAllRows();
     const rows = makeProfiles(1220);
     const { buildQuery } = makeSource(rows, ["id"]);
     const { data } = await fetchAllRows(buildQuery, { orderBy: [] });
@@ -105,7 +93,6 @@ describe("fetchAllRows 自動補唯一排序 (#351)", () => {
   });
 
   it("呼叫端原本的排序保留在前面，id 接在後面當決勝鍵", async () => {
-    const { fetchAllRows } = loadFetchAllRows();
     const rows = makeProfiles(450);
     const source = makeSource(rows, ["id"]);
     const buildQuery = () => source.buildQuery().order("name", { ascending: true });
@@ -116,7 +103,6 @@ describe("fetchAllRows 自動補唯一排序 (#351)", () => {
   });
 
   it("reading_team_members 用 (team_id, user_id) 當唯一鍵", async () => {
-    const { fetchAllRows, READING_TEAM_MEMBERS_ORDER } = loadFetchAllRows();
     expect(READING_TEAM_MEMBERS_ORDER).toEqual(["team_id", "user_id"]);
     const rows = Array.from({ length: 2024 }, (_, i) => ({ team_id: `t${String(i % 576).padStart(3, "0")}`, user_id: `u${String(i).padStart(4, "0")}`, group: i % 5 }));
     const { buildQuery, calls } = makeSource(rows, ["team_id", "user_id"]);

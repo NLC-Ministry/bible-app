@@ -51,7 +51,7 @@ describe("migration 20261005124326", () => {
 
 describe("front end", () => {
   const admin = read("js/modules/admin.js");
-  const db = read("js/db.js");
+  const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
   const profile = read("js/modules/profile.js");
 
   it("the admin editor keeps payload.image and sends the explanation", () => {

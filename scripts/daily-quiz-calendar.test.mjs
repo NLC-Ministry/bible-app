@@ -10,7 +10,7 @@ import { currentMigrationSql, latestFunctionDefinition } from "./migration-sql.m
 const read = path => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
 const migration = currentMigrationSql("20260928085701_daily_quiz_calendar.sql");
 const admin = read("js/modules/admin.js");
-const db = read("js/db.js");
+const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
 const nlcData = read("supabase/functions/nlc-data/index.ts");
 const trialSource = read("js/modules/daily-quiz-trial.mjs");
 

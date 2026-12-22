@@ -87,13 +87,13 @@ describe("其他原本用階段號碼推關係的地方", () => {
   });
 
   it("發布總表後的驗證比對「有哪些階段」，同一階段 4 張月度計畫不會造成誤報", () => {
-    const source = read("../js/db.js");
+    const source = read("../js/db.js") + "\n" + read("../js/data/admin-db.mjs");
     const block = source.slice(source.indexOf("const materializedStageNumbers"), source.indexOf("const sameStageNumbers"));
     expect(block).toContain("Array.from(new Set(");
   });
 
   it("本機模式用 presetKey 套用覆蓋的階段定義（不再用 stageNo 找第一張）", () => {
-    const source = read("../js/db.js");
+    const source = read("../js/db.js") + "\n" + read("../js/data/admin-db.mjs");
     const block = source.slice(source.indexOf("const mergeWithPresets"), source.indexOf("const p = overrideStage"));
     expect(block).toContain("stage.presetKey === key");
     expect(block).not.toContain("getChurchCampaignStageDefinition(originalPreset.stageNo");
@@ -113,7 +113,7 @@ describe("其他原本用階段號碼推關係的地方", () => {
     const readTables = nlcData.slice(nlcData.indexOf("const READ_TABLES"), nlcData.indexOf("const USER_TABLES"));
     expect(readTables).toContain('"plan_groups"');
     expect(readTables).toContain('"plan_group_members"');
-    const db = read("../js/db.js");
+    const db = read("../js/db.js") + "\n" + read("../js/data/admin-db.mjs");
     expect(db).toContain("this.loadPlanGroups()");
     expect(db).toContain('state.supabase.from("plan_groups").select("id, key, kind, name, rules")');
   });

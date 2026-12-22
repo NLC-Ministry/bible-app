@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { build } from "esbuild";
-import { resolveLocalAssets, concatScripts, contentHash, emitBundle, assertParses, assertChunksDoNotImportEntry, resolveMinVersion, readReleasePolicy, prepareSupabaseVendor, localBin } from "./bundle.mjs";
+import { resolveLocalAssets, concatScripts, contentHash, emitBundle, assertParses, assertChunksDoNotImportEntry, resolveMinVersion, readReleasePolicy, prepareSupabaseVendor, localBin, apiPreconnectTag, staticChunkNames } from "./bundle.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -136,6 +136,7 @@ describe("prepareSupabaseVendor", () => {
     expect(vendor.file).toMatch(/^supabase\.[0-9a-f]{8}\.js$/);
     expect(vendor.content).toBe(rf(join(root, "vendor", "supabase-js", "2.115.0", "supabase.js"), "utf8"));
     expect(vendor.rewrite(`<head>${tag("2.115.0")}</head>`)).toBe(`<head><script src="/${vendor.file}"></script></head>`);
+    expect(vendor.rewrite(tag("2.115.0").replace("></script>", " defer></script>"))).toBe(`<script src="/${vendor.file}" defer></script>`);
   });
 
   it("fails the build when pages pin different versions", () => {
@@ -149,6 +150,28 @@ describe("prepareSupabaseVendor", () => {
 
   it("does nothing for pages without the tag", () => {
     expect(prepareSupabaseVendor(root, [["index.html", "<head></head>"]])).toBeNull();
+  });
+});
+
+describe("首屏提示標籤（#780）", () => {
+  it("預先連線用 config.js 裡的 Supabase 網址，只收 https", () => {
+    const config = (url) => `const SUPABASE_CONFIG = {\n  url: "${url}",\n  anonKey: "k"\n};`;
+    expect(apiPreconnectTag(config("https://example.supabase.co/x"))).toBe('<link rel="preconnect" href="https://example.supabase.co" crossorigin>');
+    for (const url of ["", "http://localhost:54321", 'not a url']) expect(apiPreconnectTag(config(url))).toBe("");
+    expect(apiPreconnectTag("")).toBe("");
+  });
+
+  it("只列靜態 import 的 chunk（含間接、不重複），不列動態分頁", () => {
+    const metafile = { outputs: {
+      "t/app.js": { entryPoint: "js/app.js", imports: [
+        { path: "t/chunks/a.js", kind: "import-statement" }, { path: "t/chunks/plan.js", kind: "dynamic-import" }
+      ] },
+      "t/chunks/a.js": { imports: [{ path: "t/chunks/b.js", kind: "import-statement" }] },
+      "t/chunks/b.js": { imports: [{ path: "t/chunks/a.js", kind: "import-statement" }] },
+      "t/chunks/plan.js": { imports: [] }
+    } };
+    expect(staticChunkNames(metafile, "js/app.js")).toEqual(["a.js", "b.js"]);
+    expect(() => staticChunkNames(metafile, "js/none.js")).toThrow(/missing/);
   });
 });
 
@@ -177,6 +200,15 @@ describe("emitBundle (integration, real repo)", () => {
       const html = rf(join(out, "index.html"), "utf8");
       expect(html).toContain(`<script type="module" src="/${jsFile}"></script>`);
       expect(html).not.toMatch(/<script\s+src="js\//);
+      // #780：靜態 chunk 預先列在 <head>，每個都真的存在；分頁 chunk 不列
+      const preloads = [...html.matchAll(/<link rel="modulepreload" href="\/([^"]+)">/g)].map((match) => match[1]);
+      expect(preloads[0]).toBe(jsFile);
+      expect(preloads.length).toBeGreaterThan(1);
+      for (const file of preloads) expect(existsSync(join(out, file)), file).toBe(true);
+      expect(preloads.some((file) => /chunks\/(home|bible|plan|profile|pastoral|issue-report)/.test(file))).toBe(false);
+      const linked = [...rf(join(out, jsFile), "utf8").matchAll(/from\s*"\.\/(chunks\/[^"]+)"|import\s*"\.\/(chunks\/[^"]+)"/g)].map((match) => match[1] || match[2]);
+      for (const file of linked) expect(preloads).toContain(file);
+      expect(html).not.toMatch(/build:(api-preconnect|module-preload)/);
       expect(html).not.toMatch(/<script\s+src="config\.js/);
       expect(html).toContain(`href="/${cssFile}" onerror="window.showAppStyleRecovery(this)"`);
       expect((html.match(new RegExp(`href="/${cssFile}"`, "g")) || []).length).toBe(1);
@@ -196,12 +228,12 @@ describe("emitBundle (integration, real repo)", () => {
       expect(versionProbe.version).toMatch(/^\d{14}$/);
       expect(serviceWorker).toContain(`const VERSION = "${versionProbe.version}"`);
 
-      // supabase-js served same-origin (#418): synchronous classic script, before the app module, on every page
+      // supabase-js served same-origin (#418): classic script before the app module on every page; index.html defers it (#780)
       expect(supabaseFile).toMatch(/^supabase\.[0-9a-f]{8}\.js$/);
       expect(rf(join(out, supabaseFile), "utf8")).toBe(rf(join(root, "vendor", "supabase-js", "2.115.0", "supabase.js"), "utf8"));
       for (const page of ["index.html", "exam.html", "grade.html"]) {
         const pageHtml = rf(join(out, page), "utf8");
-        expect(pageHtml, page).toContain(`<script src="/${supabaseFile}"></script>`);
+        expect(pageHtml, page).toContain(`<script src="/${supabaseFile}"${page === "index.html" ? " defer" : ""}></script>`);
         expect(pageHtml, page).not.toContain("cdn.jsdelivr.net/npm/@supabase");
         expect(pageHtml.indexOf(`/${supabaseFile}`), page).toBeLessThan(pageHtml.indexOf('<script type="module"'));
       }
@@ -278,6 +310,8 @@ describe("emitBundle (integration, real repo)", () => {
       });
       const outputs = metafile.outputs;
       const entries = Object.entries(outputs);
+      // #780：只有後台用的 db 方法不進會友 App 的任何一支輸出
+      for (const [path, meta] of entries) expect(Object.keys(meta.inputs), path).not.toContain("js/data/admin-db.mjs");
       const heavyPackage = /(?:^|\/)node_modules\/(?:react(?:-dom)?|framer-motion|motion-dom|motion-utils)\//;
       for (const entryPoint of ["js/app.js", "js/modules/issue-report-launcher.js", "js/modules/issue-report-ui.js"]) {
         const entry = entries.find(([, meta]) => meta.entryPoint === entryPoint);

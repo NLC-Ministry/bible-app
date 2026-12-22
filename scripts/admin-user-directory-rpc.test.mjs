@@ -162,6 +162,7 @@ async function loadDb(client) {
     globalPlans: [{ id: "gp-legacy", presetKey: "legacy-a" }]
   });
   await import("../js/db.js?admin-user-directory-rpc");
+  await import("../js/data/admin-db.mjs?admin-user-directory-rpc");
   return dom.window.db || globalThis.db;
 }
 

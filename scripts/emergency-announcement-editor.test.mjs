@@ -7,7 +7,7 @@ const root = new URL("..", import.meta.url).pathname.replace(/^\/(?:[A-Za-z]:)/,
 const html = readLegacyIndexHtml(root);
 const home = fs.readFileSync(join(root, "js/modules/home.js"), "utf8");
 const admin = fs.readFileSync(join(root, "js/modules/admin.js"), "utf8");
-const db = fs.readFileSync(join(root, "js/db.js"), "utf8");
+const db = fs.readFileSync(join(root, "js/db.js"), "utf8") + "\n" + fs.readFileSync(join(root, "js/data/admin-db.mjs"), "utf8");
 
 describe("公告管理區塊", () => {
   it("與大測驗分離並提供新增與編輯文案", () => {

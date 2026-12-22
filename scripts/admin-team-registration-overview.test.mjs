@@ -5,7 +5,7 @@ import { readLegacyIndexHtml } from "./lib/legacy-markup.mjs";
 
 const migration = currentMigrationSql("0044_remove_group_leader_plan_management.sql");
 const edge = readFileSync("supabase/functions/nlc-data/index.ts", "utf8");
-const db = readFileSync("js/db.js", "utf8");
+const db = readFileSync("js/db.js", "utf8") + "\n" + readFileSync("js/data/admin-db.mjs", "utf8");
 const admin = readFileSync("js/modules/admin.js", "utf8");
 const css = readFileSync("index.css", "utf8");
 const html = readLegacyIndexHtml();

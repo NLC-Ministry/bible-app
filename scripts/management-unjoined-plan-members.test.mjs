@@ -21,7 +21,7 @@ describe("management plan unjoined members", () => {
 
   it("loads, filters, and reminds unjoined members in the management view", () => {
     const admin = read("js/modules/admin.js");
-    const db = read("js/db.js");
+    const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
 
     expect(admin).toContain("renderAdminUnjoinedPlanMembers");
     expect(admin).toContain("memberMatchesManagementOrgFilter");

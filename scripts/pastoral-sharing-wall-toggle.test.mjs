@@ -5,7 +5,7 @@ import { readLegacyIndexHtml } from "./lib/legacy-markup.mjs";
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const html = readLegacyIndexHtml();
 const css = read("index.css");
-const db = read("js/db.js");
+const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
 const home = read("js/modules/home.js");
 const admin = read("js/modules/admin.js");
 const edge = read("supabase/functions/nlc-data/index.ts");

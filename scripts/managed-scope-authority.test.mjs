@@ -9,7 +9,7 @@ const migration = currentMigrationSql("0054_managed_scope_authority.sql");
 const nullWriteFix = currentMigrationSql("0068_fix_managed_scope_null_write.sql");
 const sessionEdge = read("supabase/functions/nlc-session/index.ts");
 const dataEdge = read("supabase/functions/nlc-data/index.ts");
-const db = read("js/db.js");
+const db = read("js/db.js") + "\n" + read("js/data/admin-db.mjs");
 const admin = read("js/modules/admin.js");
 const html = readLegacyIndexHtml();
 

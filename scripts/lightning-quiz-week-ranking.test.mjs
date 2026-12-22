@@ -216,7 +216,7 @@ describe("wiring", () => {
   // 函式換成最新定義（admin_get_lightning_quiz_week_ranking 在 #614 改寫過），換行已統一成 LF
   const migration = currentMigrationSql("20261004015336_lightning_quiz_week_ranking.sql");
   const nlcData = readFileSync("supabase/functions/nlc-data/index.ts", "utf8");
-  const db = readFileSync("js/db.js", "utf8");
+  const db = readFileSync("js/db.js", "utf8") + "\n" + readFileSync("js/data/admin-db.mjs", "utf8");
   const home = readFileSync("js/modules/home.js", "utf8");
   const html = readFileSync("index.html", "utf8");
   const profile = readFileSync("js/modules/profile.js", "utf8");

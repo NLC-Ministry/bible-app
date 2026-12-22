@@ -42,6 +42,8 @@ Tab views are **not** loaded eagerly at boot. `js/app.js` lazy-loads `js/modules
 
 ### Data layer — the dual-client shim (`js/db.js`, ~6,100 lines)
 
+Methods only the back-office console calls live in `js/data/admin-db.mjs` (#780), attached to the same `window.db` by `admin-legacy/legacy-entry.js`; the member app never downloads them. Put new admin-only `db` methods there, not in `js/db.js` (first-load bundle). Query helpers both files use (`fetchAllRows`, …) are in `js/data/db-query-helpers.mjs`.
+
 `db.js` is the entire data-access layer (grown well past its original size — budget accordingly when estimating changes here). The key design: `state.supabase` is **either** a real Supabase client **or** an `NlcDataClient` shim, chosen at runtime by login method. Both expose the same `.from(table).select().eq()...` chainable API so callers don't care which is active:
 
 - **Google/email login (dev/localhost only):** real `@supabase/supabase-js` client, RLS-enforced.
