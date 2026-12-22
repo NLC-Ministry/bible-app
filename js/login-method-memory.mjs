@@ -9,6 +9,7 @@ import {
   isGmailAccount
 } from "./modules/account-switch-hint.mjs";
 import { OFFLINE_IDENTITY_KEY, parseOfflineIdentity } from "./data/offline-identity.mjs";
+import { isIosHomeScreenApp } from "./standalone-login-hint.mjs";
 
 export const LAST_LOGIN_METHOD_KEY = "nlc_last_login_method";
 // 同 auth.js 的 keys.accessToken。
@@ -22,6 +23,7 @@ const CONNECTOR_NAME = /^[a-z0-9_-]{1,20}$/;
 const SOCIAL_LABELS = [["line", "LINE"], ["google", "Google"]];
 // 中英文之間留空格：「輸入手機和密碼」「輸入 Email 和密碼」，所以 Email 自帶空格。
 const CREDENTIAL_LABELS = { phone: "手機", email: " Email " };
+const UNKNOWN_METHOD_HINT = "請用跟上次相同的方式登入，才看得到你的計畫；不確定上次怎麼登入的，請先問小組或牧區同工，不要每種方式都試，以免開出另一個看不到計畫的新帳號。";
 
 function decodeJwtPayload(token) {
   const part = String(token || "").split(".")[1];
@@ -145,30 +147,45 @@ export function readLastLoginMethod({ storage = defaultStorage(), now = Date.now
 }
 
 // #693：token 說得出帳號有沒有密碼、綁了哪些社群登入，就直接說該按哪個。說不準時回 null，走舊的文字。
-function claimHintText(record, copy) {
+function claimHintText(record, copy, nav) {
   if (!record || !Array.isArray(record.social) || typeof record.pw !== "boolean") return null;
-  const socials = SOCIAL_LABELS.filter(([name]) => record.social.includes(name)).map(([, label]) => label);
-  const social = socials.join(" 或 ");
+  const lineInSafari = isIosHomeScreenApp(nav) && record.social.includes("line");
+  const social = SOCIAL_LABELS
+    .filter(([name]) => record.social.includes(name) && !(lineInSafari && name === "line"))
+    .map(([, label]) => label)
+    .join(" 或 ");
+  const suffix = lineInSafari
+    ? copy.standaloneLineSuffix || "要用 LINE 的話，請照下面的說明改用 Safari。"
+    : "";
   const credential = CREDENTIAL_LABELS[record.method] || "";
   const fill = template => template
     .replace(/\{account\}/g, () => record.masked)
     .replace(/\{social\}/g, () => social)
     .replace(/\{credential\}/g, () => credential);
   if (!record.pw) {
-    if (!social) return null;
-    return record.masked
-      ? fill(copy.socialOnly || "上次在這台裝置登入的帳號是 {account}，沒有設密碼。請按 {social} 登入，才看得到你的計畫。")
-      : fill(copy.socialOnlyNoAccount || "上次在這台裝置登入的帳號沒有設密碼。請按 {social} 登入，才看得到你的計畫。");
+    if (!social) {
+      if (!lineInSafari) return null;
+      return record.masked
+        ? fill(copy.standaloneLineOnly || "上次在這台裝置登入的帳號是 {account}，用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。")
+        : copy.standaloneLineOnlyNoAccount || "上次在這台裝置登入的帳號是用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。";
+    }
+    const template = record.masked
+      ? copy.socialOnly || "上次在這台裝置登入的帳號是 {account}，沒有設密碼。請按 {social} 登入，才看得到你的計畫。"
+      : copy.socialOnlyNoAccount || "上次在這台裝置登入的帳號沒有設密碼。請按 {social} 登入，才看得到你的計畫。";
+    return fill(template) + suffix;
   }
-  if (!record.masked || !credential) return null;
-  return social
-    ? fill(copy.socialAndPassword || "上次在這台裝置登入的帳號是 {account}。請按 {social} 登入，或輸入{credential}和密碼，才看得到你的計畫。")
-    : fill(copy.passwordOnly || "上次在這台裝置登入的帳號是 {account}。請輸入{credential}和密碼登入，才看得到你的計畫。");
+  if (!record.masked || !credential) {
+    return lineInSafari ? (copy.unknown || UNKNOWN_METHOD_HINT) + suffix : null;
+  }
+  const template = social
+    ? copy.socialAndPassword || "上次在這台裝置登入的帳號是 {account}。請按 {social} 登入，或輸入{credential}和密碼，才看得到你的計畫。"
+    : copy.passwordOnly || "上次在這台裝置登入的帳號是 {account}。請輸入{credential}和密碼登入，才看得到你的計畫。";
+  return fill(template) + suffix;
 }
 
-export function loginMethodHintText(record) {
+export function loginMethodHintText(record, { nav } = {}) {
   const copy = (typeof window !== "undefined" && window.APP_COPY && window.APP_COPY.loginMethodHint) || {};
-  const fromClaim = claimHintText(record, copy);
+  const fromClaim = claimHintText(record, copy, nav);
   if (fromClaim) return fromClaim;
   const fill = template => template.replace("{account}", () => record.masked);
   // #682：紀錄只知道帳號有手機還是 Email，分不出密碼、Google、LINE，所以不斷定登入方式。
@@ -183,15 +200,15 @@ export function loginMethodHintText(record) {
     }
     return fill(copy.email || "上次在這台裝置登入的帳號是 {account}。請用當時的方式登入，才看得到你的計畫；不確定當時怎麼登入的，請先問小組或牧區同工，不要每種方式都試，以免開出另一個看不到計畫的新帳號。");
   }
-  return copy.unknown || "請用跟上次相同的方式登入，才看得到你的計畫；不確定上次怎麼登入的，請先問小組或牧區同工，不要每種方式都試，以免開出另一個看不到計畫的新帳號。";
+  return copy.unknown || UNKNOWN_METHOD_HINT;
 }
 
 /** 畫在登入卡上；visible=false 用在不是要會友登入的畫面（沒註冊、資料讀不到等）。 */
-export function renderLoginMethodHint(loginGate, { visible = true, storage = defaultStorage(), now = Date.now() } = {}) {
+export function renderLoginMethodHint(loginGate, { visible = true, storage = defaultStorage(), now = Date.now(), nav } = {}) {
   const el = loginGate && typeof loginGate.querySelector === "function"
     ? loginGate.querySelector("[data-login-method-hint]")
     : null;
   if (!el) return;
-  if (visible) el.textContent = loginMethodHintText(readLastLoginMethod({ storage, now }));
+  if (visible) el.textContent = loginMethodHintText(readLastLoginMethod({ storage, now }), { nav });
   el.classList.toggle("hidden", !visible);
 }

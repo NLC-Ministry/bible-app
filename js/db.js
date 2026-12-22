@@ -85,6 +85,7 @@ import {
 import { maybeAutoRedirectToSso } from './login-auto-redirect.mjs';
 import { clearPageLoginError, LOGIN_FLOW_STARTED_AT_KEY, setPageLoginError } from './login-retry-hint.mjs';
 import { rememberLoginMethod, renderLoginMethodHint } from './login-method-memory.mjs';
+import { renderStandaloneLoginHint } from './standalone-login-hint.mjs';
 import { abandonPlanRecovery, finishPlanRecoveryAfterCallback } from './plan-recovery.mjs';
 import { SESSION_EXPIRED_MESSAGE, isAuthExpiredError } from './copy/auth-messages.mjs';
 import { BOOT_FETCH_TIMEOUT_MS, DATA_READ_TIMEOUT_MS, fetchWithTimeout, withSoftTimeout } from './net-timeout.mjs';
@@ -1747,7 +1748,7 @@ const db = {
       buttonEl.dataset.loginGateReason = "";
     }
     // 這張不是登入：不提醒上次的登入方式、不顯示換帳號
-    loginGate.querySelectorAll("[data-login-method-hint], [data-login-retry-hint], [data-login-switch-account]")
+    loginGate.querySelectorAll("[data-login-method-hint], [data-login-retry-hint], [data-login-switch-account], [data-login-standalone-hint]")
       .forEach((el) => el.classList.add("hidden"));
   },
 
@@ -1787,7 +1788,9 @@ const db = {
     document.querySelector("#login-gate [data-login-switch-account]")?.classList.add("hidden");
     document.getElementById("login-gate-refresh-actions")?.classList.add("hidden");
     document.getElementById("gate-status-container")?.classList.remove("hidden");
-    renderLoginMethodHint(document.getElementById("login-gate"));
+    const loginGate = document.getElementById("login-gate");
+    renderLoginMethodHint(loginGate);
+    renderStandaloneLoginHint(loginGate);
 
     const btnGoogleGate = document.getElementById("btn-gate-google-login");
     if (btnGoogleGate) {
@@ -1803,7 +1806,6 @@ const db = {
       gateText.textContent = message;
     }
 
-    const loginGate = document.getElementById("login-gate");
     const appLayout = document.querySelector(".app-layout");
     if (loginGate) loginGate.classList.remove("hidden");
     if (appLayout) appLayout.classList.add("hidden");

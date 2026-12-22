@@ -3403,6 +3403,45 @@ body:not(.dark-theme) .settings-row-btn:hover {
   margin-top: 0;
 }
 
+.login-standalone-hint {
+  width: 100%;
+  margin: 0 0 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-card);
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.login-standalone-hint > p {
+  margin: 0;
+}
+
+.login-standalone-hint .login-standalone-url {
+  margin: 0.35rem 0 0.55rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.login-standalone-hint button.secondary-btn {
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.login-standalone-hint .secondary-btn:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+.login-standalone-hint .login-standalone-copy-status:not(:empty) {
+  margin-top: 0.4rem;
+  color: var(--text-secondary);
+}
+
 .login-gate-refresh-actions {
   width: 100%;
   margin-top: 0.15rem;

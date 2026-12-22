@@ -260,6 +260,32 @@ describe("loginMethodHintText", () => {
       .toBe("上次在這台裝置登入的帳號是 ab***@church.org。請輸入 Email 和密碼登入，才看得到你的計畫。");
   });
 
+  it.each([
+    [
+      { method: "phone", masked: "0912-***-678", pw: false, social: ["line"] },
+      "上次在這台裝置登入的帳號是 0912-***-678，用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。"
+    ],
+    [
+      { method: "", masked: "", pw: false, social: ["line"] },
+      "上次在這台裝置登入的帳號是用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。"
+    ],
+    [
+      { method: "phone", masked: "0912-***-678", pw: true, social: ["line"] },
+      "上次在這台裝置登入的帳號是 0912-***-678。請輸入手機和密碼登入，才看得到你的計畫。要用 LINE 的話，請照下面的說明改用 Safari。"
+    ],
+    [
+      { method: "email", masked: "ab***@gmail.com", pw: false, social: ["google", "line"] },
+      "上次在這台裝置登入的帳號是 ab***@gmail.com，沒有設密碼。請按 Google 登入，才看得到你的計畫。要用 LINE 的話，請照下面的說明改用 Safari。"
+    ],
+    [
+      { method: "", masked: "", pw: true, social: ["line"] },
+      GENERIC_HINT + "要用 LINE 的話，請照下面的說明改用 Safari。"
+    ]
+  ])("#783: standalone adapts the remembered methods for %j", (record, expected) => {
+    expect(loginMethodHintText(record, { nav: { standalone: true } })).toBe(expected);
+    expect(loginMethodHintText(record, { nav: { standalone: false } })).toBe(loginMethodHintText(record));
+  });
+
   it("#693: falls back to the old lines when the claim can't say anything useful", () => {
     // 沒密碼也沒有認得的社群登入（例如只用驗證碼登入）：不知道該叫他按什麼。
     expect(loginMethodHintText({ method: "phone", masked: "0912-***-678", pw: false, social: [] }))
@@ -402,6 +428,21 @@ describe("login card shows the reminder", () => {
     }));
     applyLoginGateView({ block: null, hasTokens: false, ...view });
     expect(hint.textContent).toBe("上次在這台裝置登入的帳號是 0912-***-678，沒有設密碼。請按 LINE 登入，才看得到你的計畫。");
+  });
+
+  it("#783: the iOS home screen points a remembered LINE account to Safari", () => {
+    const { hint, view } = gate(memoryStorage({
+      [LAST_LOGIN_METHOD_KEY]: JSON.stringify({ method: "phone", masked: "0912-***-678", pw: false, social: ["line"] })
+    }));
+    vi.stubGlobal("navigator", { standalone: true });
+    vi.stubGlobal("location", new URL("https://example.test/"));
+    try {
+      applyLoginGateView({ hasTokens: false, ...view });
+      expect(hint.textContent).toContain("請照下面的說明改用 Safari");
+      expect(hint.textContent).not.toContain("請按 LINE");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("a stored value can't inject markup into the card", () => {
