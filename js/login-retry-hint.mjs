@@ -4,6 +4,8 @@
 //
 // 開始時間由 auth._redirectToAuthorization 記（找回計畫的登入不記），和其他登入流程暫存一起
 // 由 _clearFlowState 清掉：登入成功、失敗、登出、再按一次登入都會清。
+import { isIosHomeScreenApp, renderStandaloneLoginHint } from "./standalone-login-hint.mjs";
+
 export const LOGIN_FLOW_STARTED_AT_KEY = "nlc_auth_flow_started_at"; // 同 auth.js 的 keys.flowStartedAt
 const PLAN_RECOVERY_FLOW_KEY = "nlc_auth_plan_recovery"; // 同 auth.js 的 keys.planRecoveryFlow
 // 按下登入到頁面離開之間不算：太快回來多半是跳轉還沒完成，或會友自己馬上按返回。
@@ -13,6 +15,7 @@ export const MAX_AWAY_MS = 12 * 60 * 60 * 1000;
 const CALLBACK_PARAMS = ["code", "state", "error", "auth_error"];
 const DEFAULT_COPY = {
   text: "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。",
+  standalone: "剛才沒有登入成功嗎？如果剛才按的是 LINE，請照下面的說明改用 Safari；其他登入方式可以再按一次「登入」試試。",
   retry: "剛才沒有登入成功，再按一次「登入」就可以了。",
   unavailable: "教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。",
   unresolved: "目前無法讀取這個帳號的會員資料。請稍後再按一次「登入」；還是不行，請聯絡小組或牧區同工。"
@@ -71,14 +74,17 @@ export function loginRetryHintText(kind = "text") {
 }
 
 /** 畫在登入卡上；visible=false 用在不是要會友按登入的畫面（沒註冊、資料讀不到等）。 */
-export function renderLoginRetryHint(loginGate, { visible = true, ...options } = {}) {
+export function renderLoginRetryHint(loginGate, { visible = true, nav, ...options } = {}) {
   const el = loginGate && typeof loginGate.querySelector === "function"
     ? loginGate.querySelector("[data-login-retry-hint]")
     : null;
   if (!el) return;
   const error = getPageLoginError();
   const show = visible && (Boolean(error) || hasAbandonedLoginFlow(options));
-  if (show) el.textContent = loginRetryHintText(error ? classifyAuthError(error) : "text");
+  if (show) {
+    const kind = error ? classifyAuthError(error) : isIosHomeScreenApp(nav) ? "standalone" : "text";
+    el.textContent = loginRetryHintText(kind);
+  }
   el.classList.toggle("hidden", !show);
 }
 
@@ -91,4 +97,5 @@ export function refreshLoginRetryHint(loginGate, options = {}) {
   const button = loginGate.querySelector("#btn-gate-nlc-login");
   const mode = button && button.dataset ? button.dataset.loginGateMode : "";
   renderLoginRetryHint(loginGate, { ...options, visible: !mode || mode === "sso" });
+  renderStandaloneLoginHint(loginGate, { visible: mode === "sso", nav: options.nav });
 }

@@ -129,13 +129,23 @@ window.APP_COPY = {
     socialOnlyNoAccount: "上次在這台裝置登入的帳號沒有設密碼。請按 {social} 登入，才看得到你的計畫。",
     socialAndPassword: "上次在這台裝置登入的帳號是 {account}。請按 {social} 登入，或輸入{credential}和密碼，才看得到你的計畫。",
     passwordOnly: "上次在這台裝置登入的帳號是 {account}。請輸入{credential}和密碼登入，才看得到你的計畫。",
+    standaloneLineOnly: "上次在這台裝置登入的帳號是 {account}，用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。",
+    standaloneLineOnlyNoAccount: "上次在這台裝置登入的帳號是用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。",
+    standaloneLineSuffix: "要用 LINE 的話，請照下面的說明改用 Safari。",
   },
   // #707：剛才開始的登入沒有回來（多半卡在 Logto 的「未找到會話」）。
   loginRetryHint: {
     text: "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。",
+    standalone: "剛才沒有登入成功嗎？如果剛才按的是 LINE，請照下面的說明改用 Safari；其他登入方式可以再按一次「登入」試試。",
     retry: "剛才沒有登入成功，再按一次「登入」就可以了。",
     unavailable: "教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。",
     unresolved: "目前無法讀取這個帳號的會員資料。請稍後再按一次「登入」；還是不行，請聯絡小組或牧區同工。",
+  },
+  loginStandaloneHint: {
+    text: "在主畫面的 App 裡沒辦法用 LINE 登入。要用 LINE 的人，請複製下面的網址，貼到 Safari 的網址列打開，再按「登入」選 LINE。登入後請留在 Safari 使用，主畫面的 App 和 Safari 的登入是分開的。",
+    copy: "複製網址",
+    copied: "已複製，請貼到 Safari",
+    copyFailed: "沒複製成功，請長按上面的網址自己複製。",
   },
   memberHub: {
     cardTitle: "新生命會員中心",

@@ -19,6 +19,7 @@ import { applyLoginGateView } from "../js/login-onboarding-gate.mjs";
 
 const NOW = Date.parse("2026-11-13T12:00:00+08:00");
 const HINT = "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。";
+const STANDALONE = "剛才沒有登入成功嗎？如果剛才按的是 LINE，請照下面的說明改用 Safari；其他登入方式可以再按一次「登入」試試。";
 const UNAVAILABLE = "教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。";
 
 function memoryStorage(entries = {}) {
@@ -148,6 +149,30 @@ describe("登入卡上的提示", () => {
 
     refreshLoginRetryHint(els.loginGate, { storage: startedAgo(30_000) });
     expect(els.hint().classList.contains("hidden")).toBe(false);
+  });
+
+  it("iOS 主畫面 App 的未返回登入，直接渲染及 bfcache 恢復都說明 LINE 要改用 Safari", () => {
+    const els = loginGateDom();
+    const options = { storage: startedAgo(30_000), nav: { standalone: true } };
+    applyLoginGateView({ hasTokens: false, ...els });
+    renderLoginRetryHint(els.loginGate, options);
+    expect(els.hint().textContent).toBe(STANDALONE);
+
+    renderLoginRetryHint(els.loginGate, { ...options, nav: { standalone: false } });
+    expect(els.hint().textContent).toBe(HINT);
+    refreshLoginRetryHint(els.loginGate, options);
+    expect(els.hint().textContent).toBe(STANDALONE);
+  });
+
+  it.each([
+    ["flow_mismatch", "剛才沒有登入成功，再按一次「登入」就可以了。"],
+    ["sso_unavailable", UNAVAILABLE],
+    ["account_unresolved", "目前無法讀取這個帳號的會員資料。請稍後再按一次「登入」；還是不行，請聯絡小組或牧區同工。"]
+  ])("iOS 主畫面 App 的回呼錯誤 %s 保留原文案", (error, message) => {
+    const els = loginGateDom();
+    setPageLoginError(error);
+    renderLoginRetryHint(els.loginGate, { storage: startedAgo(30_000), nav: { standalone: true } });
+    expect(els.hint().textContent).toBe(message);
   });
 
   it("bfcache 回來但登入卡沒顯示、或是會員中心那一步：不動", () => {

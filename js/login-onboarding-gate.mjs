@@ -4,6 +4,7 @@ import {
 } from "./auth-environment.js";
 import { renderLoginMethodHint } from "./login-method-memory.mjs";
 import { renderLoginRetryHint } from "./login-retry-hint.mjs";
+import { renderStandaloneLoginHint } from "./standalone-login-hint.mjs";
 
 export const BIBLE_HUB_CONTINUE_RETURN_TO = "/?resume=plan";
 
@@ -107,6 +108,7 @@ export function applyLoginGateView({
   storage,
 } = {}) {
   const copy = getLoginGateCopy(block, { hasTokens, returnedFromHub });
+  renderStandaloneLoginHint(loginGate, { visible: copy.mode === "sso" });
   if (copy.enterApp) {
     if (loginGate) loginGate.classList.add("hidden");
     if (appLayout) appLayout.classList.remove("hidden");
