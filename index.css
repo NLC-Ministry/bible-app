@@ -3389,7 +3389,11 @@ body:not(.dark-theme) .settings-row-btn:hover {
   line-height: 1.6;
 }
 
-.login-method-hint,
+/* 登入卡一開始沒有說明文字（#787） */
+.login-subtitle:empty {
+  margin-bottom: 1.5rem;
+}
+
 .login-retry-hint {
   margin: -1.5rem 0 1rem;
   font-size: 0.875rem;
@@ -3398,8 +3402,7 @@ body:not(.dark-theme) .settings-row-btn:hover {
   color: var(--text-primary);
 }
 
-/* #707：兩行提示都在時，只有第一行往上收進副標的下邊距。 */
-.login-retry-hint:not(.hidden) + .login-method-hint {
+.login-subtitle:empty + .login-retry-hint {
   margin-top: 0;
 }
 
@@ -3422,7 +3425,6 @@ body:not(.dark-theme) .settings-row-btn:hover {
 .login-line-handoff__button {
   width: 100%;
   min-height: 48px;
-  margin-top: 0.75rem;
   box-sizing: border-box;
   text-decoration: none;
 }
@@ -3433,8 +3435,8 @@ body:not(.dark-theme) .settings-row-btn:hover {
 }
 
 .login-standalone-hint .login-line-handoff__code {
-  margin-top: 0.35rem;
-  font-size: 1rem;
+  margin: 0.35rem 0 0.75rem;
+  font-size: 1.25rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -3448,6 +3450,12 @@ body:not(.dark-theme) .settings-row-btn:hover {
   margin-top: 0.75rem;
   padding-top: 0.75rem;
   border-top: 1px solid var(--border-card);
+}
+
+.login-gate--line-handoff .login-standalone-hint {
+  margin-bottom: 0.75rem;
+  padding-top: 0;
+  border-top: 0;
 }
 
 /* LINE 是主要按鈕時，原本的登入按鈕退成次要 */

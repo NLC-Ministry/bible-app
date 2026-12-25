@@ -3,7 +3,6 @@ import {
   shouldGateInteractiveAuth
 } from "./auth-environment.js";
 import { renderLoginExamEntry } from "./login-exam-entry.mjs";
-import { renderLoginMethodHint } from "./login-method-memory.mjs";
 import { renderLoginRetryHint } from "./login-retry-hint.mjs";
 import { renderStandaloneLoginHint } from "./standalone-login-hint.mjs";
 
@@ -28,7 +27,7 @@ export function getLoginGateCopy(block, { hasTokens, returnedFromHub = false } =
     return {
       enterApp: false,
       title: "新生命聖經速讀計畫",
-      subtitle: "跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。",
+      subtitle: "", // 維護者 2026-12-25（#787）：登入前不放說明
       button: "登入",
       mode: "sso",
     };
@@ -129,7 +128,7 @@ export function applyLoginGateView({
     buttonEl.dataset.loginGateMode = copy.mode;
     buttonEl.dataset.loginGateReason = block?.reason || "";
   }
-  // 放在按鈕之後：主畫面 App 會把登入按鈕改成「用手機、Email 或 Google 登入」（#787）。
+  // 放在按鈕之後：主畫面 App 會把登入按鈕改成「用其他方式登入」（#787）。
   renderStandaloneLoginHint(loginGate, { visible: copy.mode === "sso" });
   if (refreshActionsEl) {
     if (hasTokens && block) refreshActionsEl.classList.remove("hidden");
@@ -145,8 +144,6 @@ export function applyLoginGateView({
   // 紅點狀態只給 showConnectionError（真正的連線錯誤／登入失效）；這裡的畫面已經把原因寫在副標。
   const statusEl = query("#gate-status-container");
   if (statusEl) statusEl.classList.add("hidden");
-  // #677：只有要會友登入的畫面才提醒上次的方式。
-  renderLoginMethodHint(loginGate, { visible: copy.mode === "sso", ...(storage ? { storage } : {}) });
   // #707：剛才的登入沒回來（例如卡在 Logto 的「未找到會話」）時，提醒再按一次登入。
   renderLoginRetryHint(loginGate, { visible: copy.mode === "sso", ...(storage ? { storage } : {}) });
   return copy;

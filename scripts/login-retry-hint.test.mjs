@@ -65,7 +65,6 @@ function loginGateDom() {
       <h2 class="login-title"></h2>
       <p id="login-gate-subtitle"></p>
       <p class="login-retry-hint hidden" data-login-retry-hint role="status"></p>
-      <p class="login-method-hint hidden" data-login-method-hint role="note"></p>
       <button id="btn-gate-nlc-login"></button>
       <button class="hidden" data-login-switch-account></button>
       <div id="login-gate-refresh-actions" class="hidden"></div>

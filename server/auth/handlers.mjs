@@ -312,7 +312,7 @@ export async function handleHandoff(request, deps = {}) {
   const ctx = resolveDeps(deps);
   if (!ctx.config.ok) return notConfigured();
   const cookies = parseCookies(request.headers.get("cookie"));
-  if (request.method === "GET") return handoffStatus(ctx, cookies);
+  if (request.method === "GET") return handoffStatus(ctx, cookies, new URL(request.url).searchParams.get("h"));
   const body = await request.json().catch(() => null);
   if (body?.action === "start") return handoffStart(ctx, cookies);
   if (body?.action === "approve") return handoffApprove(ctx, cookies, body.login_id);
@@ -334,7 +334,7 @@ function readApproveTokenHash(cookies) {
   return SESSION_TOKEN_RE.test(token) ? sha256Hex(token) : "";
 }
 
-async function handoffStatus(ctx, cookies) {
+async function handoffStatus(ctx, cookies, challenge) {
   const approveTokenHash = readApproveTokenHash(cookies);
   if (!approveTokenHash) return json({ state: "none" });
   let row;
@@ -343,7 +343,8 @@ async function handoffStatus(ctx, cookies) {
   } catch (_) {
     return json({ error: "session_store_unavailable" }, 503);
   }
-  if (!row) return json({ state: "none" });
+  // 確認 cookie 只有最近一次登入的；重新整理舊分頁時，不能拿來顯示另一次交接的帳號
+  if (!row || String(challenge || "").split(".")[0] !== row.challenge_hash) return json({ state: "none" });
   const profile = row.member_snapshot?.profile || {};
   return json({
     state: row.state,
@@ -367,15 +368,17 @@ async function handoffApprove(ctx, cookies, loginId) {
 async function handoffClaim(ctx, cookies, request) {
   const cleared = clearCookie(HANDOFF_COOKIE);
   const handoff = readHandoffCookie(cookies[HANDOFF_COOKIE], ctx.encKey, ctx.now());
-  if (!handoff) return json({ state: "expired" }, 200, { "Set-Cookie": cleared });
-  const sessionToken = handoffSessionToken(handoff.secret, ctx.encKey);
+  let sessionToken;
   let state;
   try {
-    // 已經登入了（例如剛用手機登入）：不覆蓋。
+    // 已經登入了（例如剛用手機登入）：不覆蓋。放在密鑰檢查前面：上次領取的 cookie 已經換好、
+    // 只是回應內容沒讀到時，密鑰已經清掉，不能說成過期。
     const current = readSessionToken(request);
     if (current && await ctx.store.touch(sha256Hex(current))) {
       return json({ state: "already_signed_in" }, 200, { "Set-Cookie": cleared });
     }
+    if (!handoff) return json({ state: "expired" }, 200, { "Set-Cookie": cleared });
+    sessionToken = handoffSessionToken(handoff.secret, ctx.encKey);
     state = await ctx.store.claimHandoff(handoff.hash, sha256Hex(sessionToken), request.headers.get("user-agent") || "");
   } catch (err) {
     if (String(err?.detail || "").includes("app_session_profile_inactive")) {
@@ -512,8 +515,17 @@ export async function handleLogout(request, deps = {}) {
   const ctx = resolveDeps(deps);
   if (!ctx.config.ok) return notConfigured();
   // #787：從 LINE 交接領取的登入，回應沒送到時瀏覽器只有密鑰、沒有 session cookie，也要一起撤銷。
-  const handoff = readHandoffCookie(parseCookies(request.headers.get("cookie"))[HANDOFF_COOKIE], ctx.encKey, ctx.now());
+  // 不看期限：在到期前一刻領到的登入，到期後登出仍要撤銷。
+  const handoff = readHandoffCookie(parseCookies(request.headers.get("cookie"))[HANDOFF_COOKIE], ctx.encKey, ctx.now(), Infinity);
   const tokens = new Set([readSessionToken(request), handoff ? handoffSessionToken(handoff.secret, ctx.encKey) : ""].filter(Boolean));
+  if (handoff) {
+    // 要在撤銷之前：先擋住還在途中的領取，再撤銷已經領到的
+    try {
+      await ctx.store.cancelHandoff(handoff.hash);
+    } catch (_) {
+      return json({ error: "session_store_unavailable" }, 503);
+    }
+  }
   for (const token of tokens) {
     try {
       const sealed = await ctx.store.revoke(sha256Hex(token), "logout");

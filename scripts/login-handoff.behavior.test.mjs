@@ -81,15 +81,68 @@ afterEach(() => {
 });
 
 describe("主畫面 App 的登入卡", () => {
-  it("一出現就備好連結：LINE 開 Safari、另有 Chrome，原本的按鈕改成其他登入方式", () => {
+  it("一開始只有兩個按鈕、沒有說明，連結已經備好", () => {
     const path = `${HOST}/api/auth/login?handoff=c1&app=browser`;
     expect(q("data-login-line-open").getAttribute("href")).toBe(`x-safari-https://${path}`);
-    expect(q("data-login-line-chrome").getAttribute("href")).toBe(`googlechromes://${path}`);
-    expect(q("data-login-line-code").textContent).toContain("41");
-    expect(mainButton().textContent).toBe("用手機、Email 或 Google 登入");
+    expect(mainButton().textContent).toBe("用其他方式登入");
+    const visible = gate().cloneNode(true);
+    visible.querySelectorAll(".hidden").forEach((el) => el.remove());
+    expect(visible.textContent.replace(/\s+/g, "")).toBe("新生命聖經速讀計畫用LINE登入用其他方式登入");
     expect(hidden(q("data-login-line-handoff"))).toBe(false);
     expect(hidden(q("data-login-standalone-copy"))).toBe(true);
     expect(calls[0].headers["x-nlc-auth"]).toBe("1");
+  });
+
+  it("按了用 LINE 登入，才出現核對數字、下一步和 Chrome", () => {
+    tapLine();
+    expect(q("data-login-line-code").textContent).toBe("核對數字：41");
+    expect(q("data-login-line-text").textContent).toContain("按「是」");
+    expect(q("data-login-line-chrome").getAttribute("href")).toBe(`googlechromes://${HOST}/api/auth/login?handoff=c1&app=browser`);
+    for (const name of ["code", "text", "chrome"]) expect(hidden(q(`data-login-line-${name}`))).toBe(false);
+  });
+
+  it("連結還沒拿到就按：請會友稍等，拿到後再按一次就能開", async () => {
+    let release;
+    fetch.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    await openCard();
+    expect(hidden(q("data-login-line-open"))).toBe(false);
+    expect(tapLine().defaultPrevented).toBe(true);
+    expect(q("data-login-line-status").textContent).toContain("正在準備");
+    release(new Response(JSON.stringify(api.start())));
+    await flush();
+    expect(q("data-login-line-status").textContent).toContain("請再按一次");
+    expect(tapLine().defaultPrevented).toBe(false);
+  });
+
+  it("連結沒備好就按、切走再回來才連不上：仍顯示複製網址的說明，重畫也不會收掉", async () => {
+    let release;
+    fetch.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    await openCard();
+    tapLine();
+    setVisibility("hidden");
+    setVisibility("visible");
+    expect(q("data-login-line-status").textContent).toContain("正在準備");
+    release(new Response("{}", { status: 503 }));
+    await flush();
+    expect(hidden(q("data-login-standalone-copy"))).toBe(false);
+    api.start = () => null;
+    applyView();
+    await flush();
+    expect(hidden(q("data-login-standalone-copy"))).toBe(false);
+  });
+
+  it("登入卡放久了、回前景換新連結：換好之前舊連結按不下去", async () => {
+    await vi.advanceTimersByTimeAsync(36 * 60_000);
+    let release;
+    fetch.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    setVisibility("visible");
+    expect(q("data-login-line-open").getAttribute("href")).toBe("#");
+    expect(tapLine().defaultPrevented).toBe(true);
+    expect(pending()).toBeNull();
+    release(new Response(JSON.stringify(api.start())));
+    await flush();
+    expect(q("data-login-line-open").getAttribute("href")).toContain("handoff=c2");
+    expect(tapLine().defaultPrevented).toBe(false);
   });
 
   it("重畫登入卡不會重複要連結", async () => {
@@ -97,7 +150,7 @@ describe("主畫面 App 的登入卡", () => {
     applyView();
     await flush();
     expect(actions()).toEqual(["start"]);
-    expect(mainButton().textContent).toBe("用手機、Email 或 Google 登入");
+    expect(mainButton().textContent).toBe("用其他方式登入");
   });
 
   it("不是 iPhone 主畫面 App：完全不發請求，按鈕照舊", async () => {
@@ -109,12 +162,14 @@ describe("主畫面 App 的登入卡", () => {
     expect(hidden(q("data-login-line-handoff"))).toBe(true);
   });
 
-  it("新登入沒開或連不上：退回複製網址的說明", async () => {
+  it("新登入沒開或連不上：按了才顯示複製網址的說明", async () => {
     api.start = () => null;
     await openCard();
-    expect(hidden(q("data-login-line-handoff"))).toBe(true);
+    expect(hidden(q("data-login-standalone-copy"))).toBe(true);
+    expect(tapLine().defaultPrevented).toBe(true);
+    await flush();
     expect(hidden(q("data-login-standalone-copy"))).toBe(false);
-    expect(mainButton().textContent).toBe("登入");
+    expect(mainButton().textContent).toBe("用其他方式登入");
   });
 
   it("連結還沒回來就換成別的畫面：不會蓋掉那個畫面的按鈕", async () => {
@@ -177,6 +232,20 @@ describe("主畫面 App 的登入卡", () => {
     expect(q("data-login-line-open").getAttribute("href")).toContain("handoff=c2");
   });
 
+  it("過期後新連結還沒回來：舊連結按不下去", async () => {
+    tapLine();
+    api.claim = () => ({ state: "expired" });
+    let release;
+    setVisibility("visible");
+    fetch.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    await flush();
+    expect(q("data-login-line-open").getAttribute("href")).toBe("#");
+    expect(tapLine().defaultPrevented).toBe(true);
+    release(new Response(JSON.stringify(api.start())));
+    await flush();
+    expect(tapLine().defaultPrevented).toBe(false);
+  });
+
   it("登入卡開著超過一小時才按：不送出過期的連結", async () => {
     await vi.advanceTimersByTimeAsync(61 * 60_000);
     expect(tapLine().defaultPrevented).toBe(true);
@@ -236,6 +305,7 @@ describe("瀏覽器裡的確認頁", () => {
     expect(card.querySelector("a").getAttribute("href")).toBe("/api/auth/login?handoff=chal&app=browser");
     card.querySelector("button").click();
     await flush();
+    expect(fetch.mock.calls[0][0]).toBe("/api/auth/handoff?h=chal");
     expect(posted).toEqual([{ action: "approve", login_id: "id-1" }]);
     expect(card.textContent).toContain("回到主畫面的 App");
     expect(card.querySelector("button")).toBeNull();

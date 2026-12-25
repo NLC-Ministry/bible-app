@@ -49,7 +49,6 @@ window.APP_COPY = {
     pilgrimageTitle: "牧區讀經排行",
   },
   auth: {
-    loginSubtitle: "跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。",
     loginSwitchAccount: "找不到以前的進度？換回上次的登入方式",
   },
   // #738：開機狀態（GET /api/auth/session）各一張卡。註冊、無法使用沿用現有文字；
@@ -57,7 +56,7 @@ window.APP_COPY = {
   authStates: {
     signedOut: {
       title: "新生命聖經速讀計畫",
-      subtitle: "跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。",
+      subtitle: "",
       button: "登入",
     },
     needsRegistration: {
@@ -117,22 +116,6 @@ window.APP_COPY = {
     dialogTitle: "找回你的計畫",
     dialogOk: "知道了",
   },
-  loginMethodHint: {
-    // #682：分不出當時用密碼、Google 還是 LINE。Gmail 按 Google 會連回同一個帳號，可以直接建議。
-    // #698：其他情況不提密碼、不列按鈕讓人輪流試（多數人沒密碼，猜錯會開出空帳號），請他先問同工。
-    gmail: "上次在這台裝置登入的帳號是 {account}。請按 Google 登入，才看得到你的計畫。",
-    email: "上次在這台裝置登入的帳號是 {account}。請用當時的方式登入，才看得到你的計畫；不確定當時怎麼登入的，請先問小組或牧區同工，不要每種方式都試，以免開出另一個看不到計畫的新帳號。",
-    phone: "上次在這台裝置登入的帳號是 {account}。請用當時的方式登入，才看得到你的計畫；不確定當時怎麼登入的，請先問小組或牧區同工，不要每種方式都試，以免開出另一個看不到計畫的新帳號。",
-    unknown: "請用跟上次相同的方式登入，才看得到你的計畫；不確定上次怎麼登入的，請先問小組或牧區同工，不要每種方式都試，以免開出另一個看不到計畫的新帳號。",
-    // #693：access token 帶了「有沒有密碼、綁了哪些社群登入」時用這幾句；{social} 例如「LINE 或 Google」，{credential} 是「手機」或「 Email 」（自帶空格）。
-    socialOnly: "上次在這台裝置登入的帳號是 {account}，沒有設密碼。請按 {social} 登入，才看得到你的計畫。",
-    socialOnlyNoAccount: "上次在這台裝置登入的帳號沒有設密碼。請按 {social} 登入，才看得到你的計畫。",
-    socialAndPassword: "上次在這台裝置登入的帳號是 {account}。請按 {social} 登入，或輸入{credential}和密碼，才看得到你的計畫。",
-    passwordOnly: "上次在這台裝置登入的帳號是 {account}。請輸入{credential}和密碼登入，才看得到你的計畫。",
-    standaloneLineOnly: "上次在這台裝置登入的帳號是 {account}，用 LINE 登入。請按下面的「用 LINE 登入」，才看得到你的計畫。",
-    standaloneLineOnlyNoAccount: "上次在這台裝置登入的帳號是用 LINE 登入。請按下面的「用 LINE 登入」，才看得到你的計畫。",
-    standaloneLineSuffix: "要用 LINE 的話，請按下面的「用 LINE 登入」。",
-  },
   // #707：剛才開始的登入沒有回來（多半卡在 Logto 的「未找到會話」）。
   loginRetryHint: {
     text: "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。",
@@ -168,11 +151,11 @@ window.APP_COPY = {
   loginLineHandoff: {
     open: "用 LINE 登入",
     chrome: "我平常用 Chrome",
-    other: "用手機、Email 或 Google 登入",
-    ready: "會打開 Safari，請在那裡按 LINE 登入，再回到這裡。",
-    codeReady: "等一下要核對的數字：",
+    other: "用其他方式登入",
+    preparing: "正在準備，請稍等一下。",
+    ready: "準備好了，請再按一次「用 LINE 登入」。",
     code: "核對數字：",
-    waiting: "在 Safari 登入後，看到同樣的數字就按「是，登入主畫面 App」，再回到這裡，會自動登入。",
+    waiting: "請在 Safari 登入。看到同樣的數字就按「是」，再回到這裡，會自動登入。",
     reopen: "重新打開 Safari",
     expired: "剛才的登入已經過期，請再按一次「用 LINE 登入」。",
     inactive: "這個帳號目前無法使用聖經速讀，請聯繫教會同工。",

@@ -20,11 +20,11 @@ const PENDING_GRACE_MS = 30 * 60 * 1000;
 const DEFAULT_COPY = {
   open: "用 LINE 登入",
   chrome: "我平常用 Chrome",
-  other: "用手機、Email 或 Google 登入",
-  ready: "會打開 Safari，請在那裡按 LINE 登入，再回到這裡。",
-  codeReady: "等一下要核對的數字：",
+  other: "用其他方式登入",
+  preparing: "正在準備，請稍等一下。",
+  ready: "準備好了，請再按一次「用 LINE 登入」。",
   code: "核對數字：",
-  waiting: "在 Safari 登入後，看到同樣的數字就按「是，登入主畫面 App」，再回到這裡，會自動登入。",
+  waiting: "請在 Safari 登入。看到同樣的數字就按「是」，再回到這裡，會自動登入。",
   reopen: "重新打開 Safari",
   expired: "剛才的登入已經過期，請再按一次「用 LINE 登入」。",
   inactive: "這個帳號目前無法使用聖經速讀，請聯繫教會同工。",
@@ -82,8 +82,10 @@ async function post(action) {
 }
 
 // 登入卡一出現就先要好：按下去才發請求的話，iPhone 會當成不是使用者按的，不一定打得開 Safari。
+const usableReady = () => (ready && ready.expiresAt - Date.now() > REFRESH_REMAINING_MS ? ready : null);
+
 async function ensureReady() {
-  if (ready && ready.expiresAt - Date.now() > REFRESH_REMAINING_MS) return ready;
+  if (usableReady()) return ready;
   if (!starting) {
     starting = post("start").then((body) => {
       ready = body?.challenge && body.code && body.expires_in > 0
@@ -114,20 +116,25 @@ export function stopLineHandoff(loginGate) {
   loginGate?.classList?.remove("login-gate--line-handoff");
 }
 
+// 一開始只有「用 LINE 登入」一個按鈕，沒有說明；按了之後（waiting）才出現核對數字和下一步。
+// handoff 是 null＝登入連結還沒拿到，按鈕先給會友看，按了再處理（onOpen）。
 function paint(handoff, { waiting = false, status = "", fallback = false } = {}) {
   const { box, fallbackEl, loginGate, button } = view;
   const copy = getCopy();
-  const path = `${location.host}/api/auth/login?handoff=${encodeURIComponent(handoff.challenge)}&app=browser`;
   const open = box.querySelector("[data-login-line-open]");
   const chrome = box.querySelector("[data-login-line-chrome]");
   // x-safari-https:// 不是 Apple 正式文件寫的，2026-12-25 在 iPhone 主畫面 App 實測可用。
-  open.href = `x-safari-https://${path}`;
+  const path = handoff && `${location.host}/api/auth/login?handoff=${encodeURIComponent(handoff.challenge)}&app=browser`;
+  open.href = path ? `x-safari-https://${path}` : "#";
   open.textContent = waiting ? copy.reopen : copy.open;
-  chrome.href = `googlechromes://${path}`;
+  chrome.href = path ? `googlechromes://${path}` : "#";
   chrome.textContent = copy.chrome;
-  // 按下去畫面就切到 Safari 了，所以數字要先給會友看到
-  box.querySelector("[data-login-line-code]").textContent = `${waiting ? copy.code : copy.codeReady}${handoff.code}`;
-  box.querySelector("[data-login-line-text]").textContent = waiting ? copy.waiting : copy.ready;
+  chrome.classList.toggle("hidden", !waiting);
+  for (const [name, text] of [["code", waiting ? `${copy.code}${handoff.code}` : ""], ["text", waiting ? copy.waiting : ""]]) {
+    const el = box.querySelector(`[data-login-line-${name}]`);
+    el.textContent = text;
+    el.classList.toggle("hidden", !text);
+  }
   box.querySelector("[data-login-line-status]").textContent = status;
   box.classList.remove("hidden");
   fallbackEl?.classList.toggle("hidden", !fallback);
@@ -136,8 +143,16 @@ function paint(handoff, { waiting = false, status = "", fallback = false } = {})
 }
 
 function onOpen(event) {
-  if (!view?.handoff) return;
+  if (!view) return;
   const { handoff, storage } = view;
+  if (!handoff) {
+    // 連結還沒拿到：等拿到才開得了 Safari，而且要會友再按一次（自動開會被 iPhone 擋）
+    event.preventDefault();
+    view.tapped = true;
+    view.failed = false;
+    void showReady();
+    return;
+  }
   if (handoff.expiresAt <= Date.now()) {
     // 登入卡放太久：換一組新的，請會友再按一次
     event.preventDefault();
@@ -147,7 +162,7 @@ function onOpen(event) {
   // 會友自己按登入：上次沒撤銷成功的登出不用再補（同 auth.startInteractiveLogin）
   clearPendingLogout(storage);
   writePending(storage, handoff);
-  view.pending = true;
+  Object.assign(view, { pending: true, tapped: false, notice: "" });
   polls = 0;
   paint(handoff, { waiting: true });
   schedulePoll();
@@ -157,30 +172,36 @@ function onOpen(event) {
   }, NOT_OPENED_MS);
 }
 
-async function restart(status) {
+async function restart(notice) {
   if (!view) return;
-  const { loginGate, storage } = view;
-  writePending(storage, null);
+  writePending(view.storage, null);
   ready = null;
-  view.pending = false;
-  view.handoff = null;
+  Object.assign(view, { pending: false, tapped: false, failed: false, notice });
   stopTimers();
-  await showReady(loginGate, status);
+  await showReady();
 }
 
-async function showReady(loginGate, status = "") {
+// 還沒開始等 Safari 的畫面。tapped＝連結沒備好就按過了，要告訴會友現在的情況；沒按過就不多話。
+function paintIdle() {
+  const { handoff, tapped, failed, notice } = view;
+  const copy = getCopy();
+  if (handoff) return paint(handoff, { status: tapped ? copy.ready : notice });
+  // 新登入沒開或連不上：按過的人才看到「複製網址」的說明
+  if (tapped && failed) return paint(null, { fallback: true });
+  return paint(null, { status: tapped ? copy.preparing : notice });
+}
+
+async function showReady() {
   const current = run;
+  // 要換新的連結時，舊的先不能按：密鑰 cookie 會跟著換掉，用舊連結登入就領不到了
+  view.handoff = usableReady();
+  paintIdle();
+  if (view.handoff) return;
   const handoff = await ensureReady();
-  if (current !== run || !view) return;
-  if (!handoff) {
-    // 新登入沒開或連不上：留著原本「複製網址」的說明
-    view.box.classList.add("hidden");
-    view.fallbackEl?.classList.remove("hidden");
-    loginGate.classList.remove("login-gate--line-handoff");
-    return;
-  }
+  if (current !== run || !view || view.pending) return;
   view.handoff = handoff;
-  paint(handoff, { status });
+  view.failed = !handoff;
+  paintIdle();
 }
 
 function schedulePoll() {
@@ -223,7 +244,7 @@ function onVisible() {
   if (!view) return;
   polls = 0;
   if (view.pending) void claim();
-  else void showReady(view.loginGate);
+  else void showReady();
 }
 
 /**
@@ -235,8 +256,10 @@ export function renderLineHandoff(loginGate, { storage = globalThis.localStorage
   if (!box) return;
   run += 1;
   stopTimers();
+  // 同一張卡重畫：按過沒有、要說的那句話都要留著
+  const { tapped = false, failed = false, notice = "" } = view?.loginGate === loginGate ? view : {};
   view = {
-    loginGate, box, storage, reload,
+    loginGate, box, storage, reload, tapped, failed, notice,
     fallbackEl: loginGate.querySelector("[data-login-standalone-fallback]"),
     button: loginGate.querySelector("#btn-gate-nlc-login"),
     handoff: null,
@@ -262,5 +285,5 @@ export function renderLineHandoff(loginGate, { storage = globalThis.localStorage
     queueMicrotask(() => { void claim(); });
     return;
   }
-  void showReady(loginGate);
+  void showReady();
 }
