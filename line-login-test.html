@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#04A9D2">
+  <!-- #787 第一步的 iPhone 實測頁，只放在測試站；測完連同 bundle.mjs 的那段一起移除。
+       不連 manifest.json：它的 start_url 是首頁，加到主畫面後會開成 App 而不是這一頁。 -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="LINE 測試">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
+  <title>LINE 登入測試</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: max(32px, env(safe-area-inset-top)) 24px 32px; background: #fafafa; color: #171717; font: 16px/1.7 -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif; }
+    main { width: min(420px, 100%); margin: 0 auto; }
+    h1 { margin: 0 0 12px; font-size: 24px; font-weight: 500; }
+    section { margin: 0 0 24px; }
+    p, ol { margin: 0 0 12px; }
+    ol { padding-left: 22px; }
+    a.button { display: block; margin: 0 0 8px; padding: 14px 18px; border-radius: 12px; background: #04A9D2; color: #fff; font-weight: 500; text-align: center; text-decoration: none; }
+    #result { padding: 14px 16px; border: 1px solid #ddd; border-radius: 12px; background: #fff; }
+    #info { color: #666; font-size: 14px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>LINE 登入測試</h1>
+    <p id="result" role="status" hidden></p>
+
+    <section id="install" hidden>
+      <p>請先把這一頁加到主畫面：</p>
+      <ol>
+        <li>用 Safari 打開這一頁。</li>
+        <li>按「分享」，選「加入主畫面」。</li>
+        <li>回到主畫面，點「LINE 測試」圖示。</li>
+      </ol>
+    </section>
+
+    <section id="tests" hidden>
+      <p>測試 1：按下去，應該會打開 Safari。</p>
+      <a class="button" id="open-safari">打開 Safari</a>
+      <p>測試 2：按下去會打開 Safari 的登入頁，請選 LINE 登入。</p>
+      <a class="button" id="open-login">用 Safari 登入</a>
+    </section>
+
+    <p id="info"></p>
+  </main>
+  <script>
+    (function () {
+      const TEST_HOSTS = ["bible-speed-reading-staging.vercel.app", "localhost"];
+      const PAGE = "/line-login-test";
+      const $ = (id) => document.getElementById(id);
+      const show = (text) => { $("result").textContent = text; $("result").hidden = false; };
+
+      if (!TEST_HOSTS.includes(location.hostname)) {
+        show("這一頁只在測試站使用。");
+        return;
+      }
+
+      const standalone = navigator.standalone === true;
+      const step = new URLSearchParams(location.search).get("step");
+      const browser = /CriOS/.test(navigator.userAgent) ? "Chrome" : /FxiOS/.test(navigator.userAgent) ? "Firefox"
+        : /\bLine\//.test(navigator.userAgent) ? "LINE" : /Safari/.test(navigator.userAgent) ? "Safari" : "其他";
+      $("info").textContent = `目前開在：${standalone ? "主畫面 App" : browser}`;
+
+      const inSafari = (path) => `x-safari-https://${location.host}${path}`;
+      const loginPath = `/api/auth/login?prompt=login&app=browser&returnTo=${encodeURIComponent(`${PAGE}?step=login`)}`;
+      $("open-safari").href = inSafari(`${PAGE}?step=opened`);
+      $("open-login").href = inSafari(loginPath);
+
+      let timer;
+      for (const id of ["open-safari", "open-login"]) {
+        $(id).addEventListener("click", () => {
+          $("result").hidden = true;
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            if (document.visibilityState === "visible") show("3 秒內沒有離開這一頁：看起來沒有打開 Safari。");
+          }, 3000);
+        });
+      }
+      // 切走就取消，免得回來時才誤報沒有打開。
+      document.addEventListener("visibilitychange", () => { if (document.hidden) clearTimeout(timer); });
+
+      $("tests").hidden = !standalone;
+      $("install").hidden = standalone || Boolean(step);
+
+      if (step === "opened") {
+        show(standalone
+          ? "測試 1 沒過：還在主畫面 App 裡，沒有換到 Safari。"
+          : "這一頁打開了，請確認是不是真的 Safari：看得到分頁按鈕，測試 1 就通過；如果角落有「✕」或「完成」，代表還在 App 裡，不算通過。");
+      } else if (step === "login") {
+        show("正在確認登入結果…");
+        // 從 LINE 回來的第一個頁面請求不帶登入 cookie（SameSite=Strict），載入後的同網域請求才會帶。
+        fetch("/api/auth/session", { headers: { "x-nlc-auth": "1" }, credentials: "same-origin", cache: "no-store" })
+          .then((response) => response.json())
+          .then(({ state }) => {
+            show(state && state !== "signed_out"
+              ? `這個瀏覽器已經登入（狀態：${state}）。如果你剛才選的是 LINE，測試 2 就通過。`
+              : `測試 2 沒過：登入流程走完了，但這個瀏覽器沒有登入狀態（${state || "讀不到"}）。`);
+          })
+          .catch(() => show("登入流程走完了，但讀不到登入狀態。請重新整理一次。"));
+      }
+    })();
+  </script>
+</body>
+</html>
