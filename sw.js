@@ -64,7 +64,11 @@ function shouldBypassCache(request) {
   const isGradePage = url.origin === self.location.origin
     && (url.pathname === "/grade" || url.pathname === "/grade.html" || url.pathname === "/grade/");
 
-  return isRepairPage || isVersionProbe || isExamPage || isGradePage || isSupabaseApiRequest(request) || hostname.includes("logto") || hostname.includes("sso.newlife.org.tw") ||
+  // 瀏覽器裡的「登入主畫面 App」確認頁（#787）同理。
+  const isLoginHandoffPage = url.origin === self.location.origin
+    && (url.pathname === "/login-handoff" || url.pathname === "/login-handoff.html");
+
+  return isRepairPage || isLoginHandoffPage || isVersionProbe || isExamPage || isGradePage || isSupabaseApiRequest(request) || hostname.includes("logto") || hostname.includes("sso.newlife.org.tw") ||
     hasAuthBridgeSignal || hasOauthCallbackSignal || url.pathname.includes("/auth/") || url.pathname.includes("/functions/v1/nlc-");
 }
 

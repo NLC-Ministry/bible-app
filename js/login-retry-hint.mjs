@@ -15,7 +15,7 @@ export const MAX_AWAY_MS = 12 * 60 * 60 * 1000;
 const CALLBACK_PARAMS = ["code", "state", "error", "auth_error"];
 const DEFAULT_COPY = {
   text: "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。",
-  standalone: "剛才沒有登入成功嗎？如果剛才按的是 LINE，請照下面的說明改用 Safari；其他登入方式可以再按一次「登入」試試。",
+  standalone: "剛才沒有登入成功嗎？如果剛才選的是 LINE，請改按下面的「用 LINE 登入」；其他登入方式可以再試一次。",
   retry: "剛才沒有登入成功，再按一次「登入」就可以了。",
   unavailable: "教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。",
   unresolved: "目前無法讀取這個帳號的會員資料。請稍後再按一次「登入」；還是不行，請聯絡小組或牧區同工。"

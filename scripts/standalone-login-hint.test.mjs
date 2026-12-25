@@ -6,8 +6,8 @@ import { applyLoginGateView } from "../js/login-onboarding-gate.mjs";
 import { refreshLoginRetryHint } from "../js/login-retry-hint.mjs";
 
 const SITE = "https://bible-staging.example.test";
-const HINT = "在主畫面的 App 裡沒辦法用 LINE 登入。要用 LINE 的人，請複製下面的網址，貼到 Safari 的網址列打開，再按「登入」選 LINE。登入後請留在 Safari 使用，主畫面的 App 和 Safari 的登入是分開的。";
-const COPIED = "已複製，請貼到 Safari";
+const HINT = "用 LINE 登入：請複製下面的網址，貼到手機的預設瀏覽器（多半是 Safari）打開，再按「登入」選 LINE。登入後請留在那個瀏覽器使用，主畫面的 App 和瀏覽器的登入是分開的。";
+const COPIED = "已複製，請貼到瀏覽器";
 const COPY_FAILED = "沒複製成功，請長按上面的網址自己複製。";
 
 const gate = () => document.getElementById("login-gate");

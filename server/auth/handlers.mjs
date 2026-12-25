@@ -13,6 +13,19 @@ import {
 } from "./cookies.mjs";
 import { decryptSecret, encryptSecret, parseEncKey, pkceChallenge, randomToken, sha256Hex } from "./crypto.mjs";
 import {
+  APPROVE_COOKIE_MAX_AGE_SEC,
+  CHALLENGE_TTL_SEC,
+  CLAIM_GRACE_SEC,
+  HANDOFF_APPROVE_COOKIE,
+  HANDOFF_COOKIE,
+  handoffCode,
+  handoffCookieValue,
+  handoffSessionToken,
+  issueHandoff,
+  readHandoffCookie,
+  verifyChallenge
+} from "./handoff.mjs";
+import {
   callNlcSession,
   decideSessionState,
   memberSnapshotIsStale,
@@ -26,13 +39,18 @@ import {
   revokeRefreshToken,
   verifyIdToken
 } from "./oidc.mjs";
+import { currentLoginMethod } from "../../js/modules/account-switch-hint.mjs";
 import { createSessionStore } from "./store.mjs";
 import { loadTicketSigner } from "./ticket.mjs";
 
 // 前端呼叫 JSON 端點時一定要帶的自訂標頭（RFC 10017 §6.1.3.3.2）：跨站表單和 <img> 帶不了，
 // 跨站 fetch 帶了會觸發預檢，而我們不回 CORS 標頭，瀏覽器就擋下。
 export const CSRF_HEADER = "x-nlc-auth";
+const SESSION_MAX_AGE_SEC = 365 * 24 * 60 * 60;
+// #787：瀏覽器裡「登入主畫面 App」的確認頁（login-handoff.html）。
+const HANDOFF_PAGE = "/login-handoff";
 const SESSION_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MEMBER_REFRESH_BUDGET_MS = 5000;
 const LOGTO_FAILURE_CODES = new Set([
   "access_denied", "login_required", "consent_required", "interaction_required", "invalid_request",
@@ -102,7 +120,7 @@ function loginFailureDetail(error) {
   return /^http_5\d{2}$/.test(error) ? "http_5xx" : "other";
 }
 
-async function errorRedirect(request, store, code, { cookies = [], app = null, error, verifiedSub } = {}) {
+async function errorRedirect(request, store, code, { cookies = [], app = null, error, verifiedSub, handoff = null } = {}) {
   const userAgent = request.headers.get("user-agent") || "";
   const device = loginDevice(userAgent);
   const inApp = /\bLine\/|FBAN|FBAV|Instagram/i.test(userAgent);
@@ -115,6 +133,8 @@ async function errorRedirect(request, store, code, { cookies = [], app = null, e
   } catch (_) {
     // 紀錄失敗仍要把會友送回登入卡。
   }
+  // #787：替主畫面 App 登入時留在確認頁說明，帶著同一個挑戰值可以直接再試。
+  if (handoff) return redirect(`${HANDOFF_PAGE}?error=${encodeURIComponent(code)}&h=${encodeURIComponent(handoff)}`, cookies);
   return redirect(`/?auth_error=${encodeURIComponent(code)}`, cookies);
 }
 
@@ -139,16 +159,22 @@ function notConfigured() {
 // ── GET /api/auth/login ─────────────────────────────────────────────────────
 // ?returnTo=/路徑   登入後回到哪裡
 // ?prompt=login     要 Logto 顯示登入頁（換帳號）；其他值一律忽略
+// ?handoff=挑戰值   #787：替主畫面 App 登入，完成後到確認頁。一律顯示登入頁，由會友自己按 LINE：
+//                   LINE 文件說 iOS 上用程式轉址可能叫不出 LINE App，所以不用 direct_sign_in 跳過這頁。
 export async function handleLogin(request, deps = {}) {
   const ctx = resolveDeps(deps);
   if (!ctx.config.ok) return notConfigured();
   const url = new URL(request.url);
   const app = loginAppMode(url.searchParams.get("app"));
+  const handoff = url.searchParams.has("handoff") ? url.searchParams.get("handoff") : null;
+  if (handoff !== null && !verifyChallenge(handoff, ctx.encKey, ctx.now())) {
+    return redirect(`${HANDOFF_PAGE}?error=handoff_expired`);
+  }
   let discovery;
   try {
     discovery = await getDiscovery(ctx.config.issuer, ctx.fetchImpl, ctx.now());
   } catch (_) {
-    return errorRedirect(request, ctx.store, "sso_unavailable", { app });
+    return errorRedirect(request, ctx.store, "sso_unavailable", { app, handoff });
   }
   const flow = {
     state: randomToken(24),
@@ -156,9 +182,10 @@ export async function handleLogin(request, deps = {}) {
     nonce: randomToken(24),
     returnTo: safeReturnTo(url.searchParams.get("returnTo")),
     createdAt: ctx.now(),
-    app
+    app,
+    ...(handoff ? { handoff } : {})
   };
-  const prompt = url.searchParams.get("prompt") === "login" ? "login consent" : "consent";
+  const prompt = handoff || url.searchParams.get("prompt") === "login" ? "login consent" : "consent";
   const location = buildAuthorizeUrl(discovery, ctx.config, {
     redirectUri: `${url.origin}/api/auth/callback`,
     state: flow.state,
@@ -177,7 +204,11 @@ export async function handleCallback(request, deps = {}) {
   const clearFlow = clearCookie(FLOW_COOKIE, "Lax");
   const flow = decodeFlow(parseCookies(request.headers.get("cookie"))[FLOW_COOKIE]);
   const app = loginAppMode(flow?.app);
-  const fail = (code, diagnostics) => errorRedirect(request, ctx.store, code, { cookies: [clearFlow], app, ...diagnostics });
+  // flow cookie 沒有簽章，挑戰值要重驗（在登入頁停太久也會過期）。
+  const challenge = flow?.handoff ? verifyChallenge(flow.handoff, ctx.encKey, ctx.now()) : null;
+  const handoff = challenge ? flow.handoff : null;
+  const fail = (code, diagnostics) => errorRedirect(request, ctx.store, code, { cookies: [clearFlow], app, handoff, ...diagnostics });
+  if (flow?.handoff && !challenge) return redirect(`${HANDOFF_PAGE}?error=handoff_expired`, [clearFlow]);
 
   const logtoError = url.searchParams.get("error");
   if (logtoError) {
@@ -221,6 +252,30 @@ export async function handleCallback(request, deps = {}) {
   }
 
   const snapshot = pickMemberSnapshot(member.payload);
+  if (challenge) {
+    // 還不建 session：先暫存，會友在確認頁按「是」之後由主畫面 App 領取。
+    const approveToken = randomToken(32);
+    try {
+      const stored = await ctx.store.storeHandoff({
+        challengeHash: challenge.hash,
+        approveTokenHash: sha256Hex(approveToken),
+        profileId: snapshot.profile.id,
+        logtoSub: String(idClaims.sub),
+        refreshTokenEnc: encryptSecret(refreshToken, ctx.encKey),
+        memberSnapshot: snapshot
+      });
+      // 這個挑戰已經核准過：不能再換人，請會友回 App 重新開始。
+      if (!stored) return redirect(`${HANDOFF_PAGE}?error=handoff_used`, [clearFlow]);
+    } catch (err) {
+      const inactive = String(err?.detail || "").includes("app_session_profile_inactive");
+      return fail(inactive ? "account_inactive" : "session_store_unavailable", { verifiedSub: idClaims.sub });
+    }
+    return redirect(`${HANDOFF_PAGE}?h=${encodeURIComponent(handoff)}`, [
+      clearFlow,
+      serializeCookie(HANDOFF_APPROVE_COOKIE, approveToken, { maxAge: APPROVE_COOKIE_MAX_AGE_SEC })
+    ]);
+  }
+
   const sessionToken = randomToken(32);
   try {
     await ctx.store.create({
@@ -238,8 +293,103 @@ export async function handleCallback(request, deps = {}) {
 
   return redirect(flow.returnTo || "/", [
     clearFlow,
-    serializeCookie(SESSION_COOKIE, sessionToken, { maxAge: 365 * 24 * 60 * 60 })
+    // 在同一個 App 裡用一般方式登入了：先前按過的「用 LINE 登入」作廢，不會晚點又換帳號。
+    clearCookie(HANDOFF_COOKIE),
+    serializeCookie(SESSION_COOKIE, sessionToken, { maxAge: SESSION_MAX_AGE_SEC })
   ]);
+}
+
+// ── /api/auth/handoff（#787）────────────────────────────────────────────────
+// GET                      確認頁：這次登入的是誰、核對數字、進行到哪
+// POST {action:"start"}    主畫面 App：拿密鑰 cookie 和挑戰值（不寫資料庫）
+// POST {action:"approve"}  確認頁按「是」；login_id 是畫面上那一次登入
+// POST {action:"claim"}    主畫面 App 領取登入
+export async function handleHandoff(request, deps = {}) {
+  if (request.method !== "GET" && request.method !== "POST") {
+    return json({ error: "method_not_allowed" }, 405, { Allow: "GET, POST" });
+  }
+  if (!passesCsrfCheck(request)) return json({ error: "forbidden" }, 403);
+  const ctx = resolveDeps(deps);
+  if (!ctx.config.ok) return notConfigured();
+  const cookies = parseCookies(request.headers.get("cookie"));
+  if (request.method === "GET") return handoffStatus(ctx, cookies);
+  const body = await request.json().catch(() => null);
+  if (body?.action === "start") return handoffStart(ctx, cookies);
+  if (body?.action === "approve") return handoffApprove(ctx, cookies, body.login_id);
+  if (body?.action === "claim") return handoffClaim(ctx, cookies, request);
+  return json({ error: "invalid_action" }, 400);
+}
+
+function handoffStart(ctx, cookies) {
+  const issued = issueHandoff(cookies[HANDOFF_COOKIE], ctx.encKey, ctx.now());
+  // 給剩餘秒數、不給時刻：手機時間不準的人才不會一直被當成過期
+  const expiresIn = issued.exp - Math.floor(ctx.now() / 1000);
+  return json({ challenge: issued.challenge, code: issued.code, expires_in: expiresIn }, 200, {
+    "Set-Cookie": serializeCookie(HANDOFF_COOKIE, handoffCookieValue(issued), { maxAge: CHALLENGE_TTL_SEC + CLAIM_GRACE_SEC })
+  });
+}
+
+function readApproveTokenHash(cookies) {
+  const token = cookies[HANDOFF_APPROVE_COOKIE] || "";
+  return SESSION_TOKEN_RE.test(token) ? sha256Hex(token) : "";
+}
+
+async function handoffStatus(ctx, cookies) {
+  const approveTokenHash = readApproveTokenHash(cookies);
+  if (!approveTokenHash) return json({ state: "none" });
+  let row;
+  try {
+    row = await ctx.store.getHandoff(approveTokenHash);
+  } catch (_) {
+    return json({ error: "session_store_unavailable" }, 503);
+  }
+  if (!row) return json({ state: "none" });
+  const profile = row.member_snapshot?.profile || {};
+  return json({
+    state: row.state,
+    login_id: row.login_id,
+    code: handoffCode(row.challenge_hash),
+    name: String(profile.name || ""),
+    account: currentLoginMethod(profile).masked
+  });
+}
+
+async function handoffApprove(ctx, cookies, loginId) {
+  const approveTokenHash = readApproveTokenHash(cookies);
+  if (!approveTokenHash || !UUID_RE.test(String(loginId || ""))) return json({ state: "none" });
+  try {
+    return json({ state: await ctx.store.approveHandoff(approveTokenHash, loginId) });
+  } catch (_) {
+    return json({ error: "session_store_unavailable" }, 503);
+  }
+}
+
+async function handoffClaim(ctx, cookies, request) {
+  const cleared = clearCookie(HANDOFF_COOKIE);
+  const handoff = readHandoffCookie(cookies[HANDOFF_COOKIE], ctx.encKey, ctx.now());
+  if (!handoff) return json({ state: "expired" }, 200, { "Set-Cookie": cleared });
+  const sessionToken = handoffSessionToken(handoff.secret, ctx.encKey);
+  let state;
+  try {
+    // 已經登入了（例如剛用手機登入）：不覆蓋。
+    const current = readSessionToken(request);
+    if (current && await ctx.store.touch(sha256Hex(current))) {
+      return json({ state: "already_signed_in" }, 200, { "Set-Cookie": cleared });
+    }
+    state = await ctx.store.claimHandoff(handoff.hash, sha256Hex(sessionToken), request.headers.get("user-agent") || "");
+  } catch (err) {
+    if (String(err?.detail || "").includes("app_session_profile_inactive")) {
+      return json({ state: "inactive" }, 200, { "Set-Cookie": cleared });
+    }
+    return json({ error: "session_store_unavailable" }, 503);
+  }
+  if (state === "signed_in") {
+    return json({ state }, 200, {
+      "Set-Cookie": [cleared, serializeCookie(SESSION_COOKIE, sessionToken, { maxAge: SESSION_MAX_AGE_SEC })]
+    });
+  }
+  if (state === "waiting") return json({ state });
+  return json({ state: "expired" }, 200, { "Set-Cookie": cleared });
 }
 
 // 會員資料超過 24 小時：用保管的 Logto refresh token 換新 token，再問一次 nlc-session。
@@ -361,8 +511,10 @@ export async function handleLogout(request, deps = {}) {
   if (!passesCsrfCheck(request)) return json({ error: "forbidden" }, 403);
   const ctx = resolveDeps(deps);
   if (!ctx.config.ok) return notConfigured();
-  const token = readSessionToken(request);
-  if (token) {
+  // #787：從 LINE 交接領取的登入，回應沒送到時瀏覽器只有密鑰、沒有 session cookie，也要一起撤銷。
+  const handoff = readHandoffCookie(parseCookies(request.headers.get("cookie"))[HANDOFF_COOKIE], ctx.encKey, ctx.now());
+  const tokens = new Set([readSessionToken(request), handoff ? handoffSessionToken(handoff.secret, ctx.encKey) : ""].filter(Boolean));
+  for (const token of tokens) {
     try {
       const sealed = await ctx.store.revoke(sha256Hex(token), "logout");
       const refreshToken = decryptSecret(sealed, ctx.encKey);
@@ -374,5 +526,5 @@ export async function handleLogout(request, deps = {}) {
       return json({ error: "session_store_unavailable" }, 503);
     }
   }
-  return json({ ok: true }, 200, { "Set-Cookie": clearCookie(SESSION_COOKIE) });
+  return json({ ok: true }, 200, { "Set-Cookie": [clearCookie(SESSION_COOKIE), clearCookie(HANDOFF_COOKIE)] });
 }

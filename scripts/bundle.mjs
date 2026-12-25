@@ -414,11 +414,6 @@ export function emitBundle({ root, outDir }) {
   cpDirRecursive(join(root, "manifest.json"), join(outDir, "manifest.json"));
   const repairPage = join(root, "repair.html");
   if (existsSync(repairPage)) cpDirRecursive(repairPage, join(outDir, "repair.html"));
-  // #787 的 iPhone 實測頁只放測試站；測完連同 line-login-test.html 一起移除。
-  const lineLoginTestPage = join(root, "line-login-test.html");
-  if (process.env.VERCEL_ENV !== "production" && existsSync(lineLoginTestPage)) {
-    cpDirRecursive(lineLoginTestPage, join(outDir, "line-login-test.html"));
-  }
   // ── 快速啟動聖經的獨立讀經頁（#416）：read.html + esbuild(js/read-entry.js) 打包成單一 bundle。
   // 要在寫 sw.js 之前打包：SW 要預先快取 /read 和它的 bundle，離線也打得開。
   let readJsFile = "";
@@ -521,6 +516,31 @@ export function emitBundle({ root, outDir }) {
       .replace(CSS_RE, `<link rel="stylesheet" href="/${cssFile}">`));
     writeFileSync(join(outDir, "grade.html"), outGradeHtml, "utf8");
     console.log("DEBUG: grade.html + " + gradeJsFile + " written!");
+  }
+  // ── 瀏覽器裡的「登入主畫面 App」確認頁（#787）：login-handoff.html + esbuild(js/login-handoff-entry.js) ──
+  const handoffHtmlPath = join(root, "login-handoff.html");
+  const handoffEntryPath = join(root, "js", "login-handoff-entry.js");
+  if (existsSync(handoffHtmlPath) && existsSync(handoffEntryPath)) {
+    const handoffTmpDir = mkdtempSync(join(tmpdir(), "bible-handoff-"));
+    const handoffTmpFile = join(handoffTmpDir, "handoff.bundle.js");
+    let handoffJs;
+    try {
+      execSync(
+        `${esbuildCmd} "${handoffEntryPath}" --bundle --minify --target=es2020 --format=esm --outfile="${handoffTmpFile}"`,
+        { encoding: "utf8", cwd: root, stdio: ["ignore", "pipe", "pipe"] }
+      );
+      handoffJs = readFileSync(handoffTmpFile, "utf8");
+    } catch (err) {
+      console.error("esbuild(login-handoff) failed stderr:", err.stderr || err.message);
+      throw new Error(`esbuild login-handoff entry failed: ${err.message}`);
+    } finally {
+      rmDirRecursive(handoffTmpDir);
+    }
+    const handoffJsFile = `login-handoff.${contentHash(handoffJs)}.js`;
+    writeFileSync(join(outDir, handoffJsFile), handoffJs, "utf8");
+    writeFileSync(join(outDir, "login-handoff.html"), readFileSync(handoffHtmlPath, "utf8")
+      .replace(SCRIPT_RE, `<script type="module" src="/${handoffJsFile}"></script>`)
+      .replace(CSS_RE, `<link rel="stylesheet" href="/${cssFile}">`), "utf8");
   }
   console.log("DEBUG: emitBundle complete!");
 

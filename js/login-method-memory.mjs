@@ -155,7 +155,7 @@ function claimHintText(record, copy, nav) {
     .map(([, label]) => label)
     .join(" 或 ");
   const suffix = lineInSafari
-    ? copy.standaloneLineSuffix || "要用 LINE 的話，請照下面的說明改用 Safari。"
+    ? copy.standaloneLineSuffix || "要用 LINE 的話，請按下面的「用 LINE 登入」。"
     : "";
   const credential = CREDENTIAL_LABELS[record.method] || "";
   const fill = template => template
@@ -166,8 +166,8 @@ function claimHintText(record, copy, nav) {
     if (!social) {
       if (!lineInSafari) return null;
       return record.masked
-        ? fill(copy.standaloneLineOnly || "上次在這台裝置登入的帳號是 {account}，用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。")
-        : copy.standaloneLineOnlyNoAccount || "上次在這台裝置登入的帳號是用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。";
+        ? fill(copy.standaloneLineOnly || "上次在這台裝置登入的帳號是 {account}，用 LINE 登入。請按下面的「用 LINE 登入」，才看得到你的計畫。")
+        : copy.standaloneLineOnlyNoAccount || "上次在這台裝置登入的帳號是用 LINE 登入。請按下面的「用 LINE 登入」，才看得到你的計畫。";
     }
     const template = record.masked
       ? copy.socialOnly || "上次在這台裝置登入的帳號是 {account}，沒有設密碼。請按 {social} 登入，才看得到你的計畫。"
