@@ -19,7 +19,7 @@ import { applyLoginGateView } from "../js/login-onboarding-gate.mjs";
 
 const NOW = Date.parse("2026-11-13T12:00:00+08:00");
 const HINT = "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。";
-const STANDALONE = "剛才沒有登入成功嗎？如果剛才按的是 LINE，請照下面的說明改用 Safari；其他登入方式可以再按一次「登入」試試。";
+const STANDALONE = "剛才沒有登入成功嗎？如果剛才選的是 LINE，請改按下面的「用 LINE 登入」；其他登入方式可以再試一次。";
 const UNAVAILABLE = "教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。";
 
 function memoryStorage(entries = {}) {

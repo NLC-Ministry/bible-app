@@ -1675,8 +1675,9 @@ const db = {
       buttonEl.dataset.loginGateReason = "";
     }
     // 這張不是登入：不提醒上次的登入方式、不顯示換帳號
-    loginGate.querySelectorAll("[data-login-method-hint], [data-login-retry-hint], [data-login-switch-account], [data-login-standalone-hint]")
+    loginGate.querySelectorAll("[data-login-method-hint], [data-login-retry-hint], [data-login-switch-account]")
       .forEach((el) => el.classList.add("hidden"));
+    renderStandaloneLoginHint(loginGate, { visible: false });
   },
 
   // 一般登入畫面（歡迎詞＋登入按鈕），跟第一次來的人看到的一樣。

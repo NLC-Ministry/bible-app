@@ -272,6 +272,28 @@
                                     ]
                     },
                     {
+                        "source":  "/login-handoff",
+                        "headers":  [
+                                        {
+                                            "key":  "Cache-Control",
+                                            "value":  "no-store, no-cache, must-revalidate, max-age=0"
+                                        },
+                                        {
+                                            "key":  "Referrer-Policy",
+                                            "value":  "same-origin"
+                                        }
+                                    ]
+                    },
+                    {
+                        "source":  "/login-handoff.(.*).js",
+                        "headers":  [
+                                        {
+                                            "key":  "Cache-Control",
+                                            "value":  "public, max-age=31536000, immutable"
+                                        }
+                                    ]
+                    },
+                    {
                         "source":  "/repair",
                         "headers":  [
                                         {

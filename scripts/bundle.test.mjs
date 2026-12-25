@@ -255,10 +255,13 @@ describe("emitBundle (integration, real repo)", () => {
       expect(html.indexOf(`/${tailwindFile}`)).toBeGreaterThan(html.indexOf(`/${cssFile}`));
       expect(html).not.toContain("cdn.tailwindcss.com");
       expect(html).not.toContain("build:tailwind-css");
-      for (const page of ["exam.html", "grade.html", "read.html", "repair.html"]) {
+      for (const page of ["exam.html", "grade.html", "read.html", "repair.html", "login-handoff.html"]) {
         const pageHtml = rf(join(out, page), "utf8");
         expect(pageHtml, page).not.toContain("tailwind");
       }
+      // #787 確認頁：自己的 bundle、共用樣式
+      expect(rf(join(out, "login-handoff.html"), "utf8")).toMatch(/<script type="module" src="\/login-handoff\.[0-9a-f]{8}\.js"><\/script>/);
+      expect(rf(join(out, "login-handoff.html"), "utf8")).toContain(`href="/${cssFile}"`);
       expect(serviceWorker).not.toContain("__BUILD_TAILWIND_CSS_PATH__");
       expect(serviceWorker).toContain(`"/${tailwindFile}"`);
 

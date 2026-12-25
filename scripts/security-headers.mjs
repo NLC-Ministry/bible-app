@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // 會出現在正式站的 HTML 入口（建置只改 <script src>／<link>，行內腳本原樣保留）
-export const HTML_ENTRY_FILES = ["index.html", "read.html", "exam.html", "grade.html", "repair.html"];
+export const HTML_ENTRY_FILES = ["index.html", "read.html", "exam.html", "grade.html", "repair.html", "login-handoff.html"];
 
 const INLINE_SCRIPT_RE = /<script\b(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/gi;
 

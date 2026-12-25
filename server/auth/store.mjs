@@ -83,6 +83,31 @@ export function createSessionStore(config, fetchImpl = fetch) {
     },
     async revoke(tokenHash, reason = "logout") {
       return rpc("app_session_revoke", { p_token_hash: tokenHash, p_reason: reason });
+    },
+    // #787 主畫面 App 用 LINE 登入（supabase/migrations/*_app_login_handoffs.sql）
+    async storeHandoff({ challengeHash, approveTokenHash, profileId, logtoSub, refreshTokenEnc, memberSnapshot }) {
+      return rpc("app_login_handoff_store", {
+        p_challenge_hash: challengeHash,
+        p_approve_token_hash: approveTokenHash,
+        p_profile_id: profileId,
+        p_logto_sub: logtoSub,
+        p_refresh_token_enc: refreshTokenEnc,
+        p_member_snapshot: memberSnapshot
+      });
+    },
+    async getHandoff(approveTokenHash) {
+      const rows = await rpc("app_login_handoff_get", { p_approve_token_hash: approveTokenHash });
+      return Array.isArray(rows) ? rows[0] || null : null;
+    },
+    async approveHandoff(approveTokenHash, loginId) {
+      return rpc("app_login_handoff_approve", { p_approve_token_hash: approveTokenHash, p_login_id: loginId });
+    },
+    async claimHandoff(challengeHash, tokenHash, userAgent) {
+      return rpc("app_login_handoff_claim", {
+        p_challenge_hash: challengeHash,
+        p_token_hash: tokenHash,
+        p_user_agent: userAgent || null
+      });
     }
   };
 }

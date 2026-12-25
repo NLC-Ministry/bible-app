@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>登入主畫面 App｜新生命聖經速讀計畫</title>
+  <meta name="theme-color" content="#04A9D2">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="assets/bible-reading-icon.ico" sizes="any">
+  <link rel="stylesheet" href="index.css">
+</head>
+
+<body class="light-theme">
+  <!-- #787：iPhone 主畫面 App 按「用 LINE 登入」後，在瀏覽器登入完會到這一頁。內容由 js/login-handoff-page.mjs 畫。 -->
+  <main class="login-handoff-page">
+    <div class="login-card" id="login-handoff" aria-live="polite">
+      <p>正在確認登入結果…如果一直停在這裡，請重新整理。</p>
+    </div>
+  </main>
+  <script type="module" src="js/login-handoff-entry.js"></script>
+</body>
+
+</html>

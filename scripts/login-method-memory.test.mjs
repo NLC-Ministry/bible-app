@@ -263,23 +263,23 @@ describe("loginMethodHintText", () => {
   it.each([
     [
       { method: "phone", masked: "0912-***-678", pw: false, social: ["line"] },
-      "上次在這台裝置登入的帳號是 0912-***-678，用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。"
+      "上次在這台裝置登入的帳號是 0912-***-678，用 LINE 登入。請按下面的「用 LINE 登入」，才看得到你的計畫。"
     ],
     [
       { method: "", masked: "", pw: false, social: ["line"] },
-      "上次在這台裝置登入的帳號是用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。"
+      "上次在這台裝置登入的帳號是用 LINE 登入。請按下面的「用 LINE 登入」，才看得到你的計畫。"
     ],
     [
       { method: "phone", masked: "0912-***-678", pw: true, social: ["line"] },
-      "上次在這台裝置登入的帳號是 0912-***-678。請輸入手機和密碼登入，才看得到你的計畫。要用 LINE 的話，請照下面的說明改用 Safari。"
+      "上次在這台裝置登入的帳號是 0912-***-678。請輸入手機和密碼登入，才看得到你的計畫。要用 LINE 的話，請按下面的「用 LINE 登入」。"
     ],
     [
       { method: "email", masked: "ab***@gmail.com", pw: false, social: ["google", "line"] },
-      "上次在這台裝置登入的帳號是 ab***@gmail.com，沒有設密碼。請按 Google 登入，才看得到你的計畫。要用 LINE 的話，請照下面的說明改用 Safari。"
+      "上次在這台裝置登入的帳號是 ab***@gmail.com，沒有設密碼。請按 Google 登入，才看得到你的計畫。要用 LINE 的話，請按下面的「用 LINE 登入」。"
     ],
     [
       { method: "", masked: "", pw: true, social: ["line"] },
-      GENERIC_HINT + "要用 LINE 的話，請照下面的說明改用 Safari。"
+      GENERIC_HINT + "要用 LINE 的話，請按下面的「用 LINE 登入」。"
     ]
   ])("#783: standalone adapts the remembered methods for %j", (record, expected) => {
     expect(loginMethodHintText(record, { nav: { standalone: true } })).toBe(expected);
@@ -429,16 +429,19 @@ describe("login card shows the reminder", () => {
     expect(hint.textContent).toBe("上次在這台裝置登入的帳號是 0912-***-678，沒有設密碼。請按 LINE 登入，才看得到你的計畫。");
   });
 
-  it("#783: the iOS home screen points a remembered LINE account to Safari", () => {
+  it("#783/#787: the iOS home screen points a remembered LINE account to its own LINE button", () => {
     const { hint, view } = gate(memoryStorage({
       [LAST_LOGIN_METHOD_KEY]: JSON.stringify({ method: "phone", masked: "0912-***-678", pw: false, social: ["line"] })
     }));
     vi.stubGlobal("navigator", { standalone: true });
     vi.stubGlobal("location", new URL("https://example.test/"));
+    vi.stubGlobal("document", view.loginGate.ownerDocument);
+    vi.stubGlobal("window", view.loginGate.ownerDocument.defaultView);
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
     try {
       applyLoginGateView({ hasTokens: false, ...view });
-      expect(hint.textContent).toContain("請照下面的說明改用 Safari");
-      expect(hint.textContent).not.toContain("請按 LINE");
+      expect(hint.textContent).toContain("請按下面的「用 LINE 登入」");
+      expect(hint.textContent).not.toContain("請按 LINE 登入");
     } finally {
       vi.unstubAllGlobals();
     }

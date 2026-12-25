@@ -1,7 +1,10 @@
+import { renderLineHandoff, stopLineHandoff } from "./login-handoff.mjs";
+
+// #787：先試「用 LINE 登入」（自動開 Safari 再帶回來）；拿不到或打不開時才顯示這段複製網址的說明。
 const DEFAULT_COPY = {
-  text: "在主畫面的 App 裡沒辦法用 LINE 登入。要用 LINE 的人，請複製下面的網址，貼到 Safari 的網址列打開，再按「登入」選 LINE。登入後請留在 Safari 使用，主畫面的 App 和 Safari 的登入是分開的。",
+  text: "用 LINE 登入：請複製下面的網址，貼到手機的預設瀏覽器（多半是 Safari）打開，再按「登入」選 LINE。登入後請留在那個瀏覽器使用，主畫面的 App 和瀏覽器的登入是分開的。",
   copy: "複製網址",
-  copied: "已複製，請貼到 Safari",
+  copied: "已複製，請貼到瀏覽器",
   copyFailed: "沒複製成功，請長按上面的網址自己複製。"
 };
 
@@ -22,7 +25,10 @@ export function renderStandaloneLoginHint(loginGate, {
 
   const show = visible && isIosHomeScreenApp(nav);
   hint.classList.toggle("hidden", !show);
-  if (!show) return;
+  if (!show) {
+    stopLineHandoff(loginGate);
+    return;
+  }
 
   const copy = { ...DEFAULT_COPY, ...globalThis.window?.APP_COPY?.loginStandaloneHint };
   const text = hint.querySelector("[data-login-standalone-text]");
@@ -47,4 +53,5 @@ export function renderStandaloneLoginHint(loginGate, {
     });
   }
   copyOptionsByButton.set(button, { clipboard, homeUrl: location.origin + "/", status, copy });
+  renderLineHandoff(loginGate);
 }

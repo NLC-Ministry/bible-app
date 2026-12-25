@@ -111,10 +111,10 @@ export function applyLoginGateView({
   storage,
 } = {}) {
   const copy = getLoginGateCopy(block, { hasTokens, returnedFromHub });
-  renderStandaloneLoginHint(loginGate, { visible: copy.mode === "sso" });
   // #789：已經登入、只是會員資料沒過的人，有開放中的考試時可以直接考。
   void renderLoginExamEntry(loginGate, { visible: Boolean(copy.examEntry) });
   if (copy.enterApp) {
+    renderStandaloneLoginHint(loginGate, { visible: false });
     if (loginGate) loginGate.classList.add("hidden");
     if (appLayout) appLayout.classList.remove("hidden");
     if (refreshActionsEl) refreshActionsEl.classList.add("hidden");
@@ -129,6 +129,8 @@ export function applyLoginGateView({
     buttonEl.dataset.loginGateMode = copy.mode;
     buttonEl.dataset.loginGateReason = block?.reason || "";
   }
+  // 放在按鈕之後：主畫面 App 會把登入按鈕改成「用手機、Email 或 Google 登入」（#787）。
+  renderStandaloneLoginHint(loginGate, { visible: copy.mode === "sso" });
   if (refreshActionsEl) {
     if (hasTokens && block) refreshActionsEl.classList.remove("hidden");
     else refreshActionsEl.classList.add("hidden");
