@@ -141,6 +141,23 @@ window.APP_COPY = {
     unavailable: "教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。",
     unresolved: "目前無法讀取這個帳號的會員資料。請稍後再按一次「登入」；還是不行，請聯絡小組或牧區同工。",
   },
+  // #789：會員資料沒過的人，有開放中的考試時可以先考（js/login-exam-entry.mjs）。
+  loginExamEntry: {
+    open: "正在開放作答。可以先直接考，會員資料考完再處理。",
+    resume: "你有一份還沒交卷的測驗，計時仍在進行。",
+    button: "直接進入測驗",
+  },
+  // #789：考試頁、批改頁的登入說明（js/standalone-login.mjs）。
+  standaloneLogin: {
+    redirecting: { text: "正在前往登入頁。沒有自動打開的話，請按「登入」。", button: "登入" },
+    signedOut: { text: "還沒有登入。登入後會回到這一頁。", button: "登入" },
+    expired: { text: "登入過期了，請再登入一次。登入後會回到這一頁。", button: "重新登入" },
+    unreachable: { text: "暫時連不上，請確認網路後再試一次。", button: "再試一次", loginInstead: "還是不行，直接登入" },
+    offline: { text: "暫時連不上，請確認網路後再試一次。", button: "再試一次" },
+    embedded: { text: "在這個 App 裡沒辦法登入。請複製下面的網址，貼到 Safari 或 Chrome 打開。", button: "複製網址" },
+    copied: "已複製，請貼到 Safari 或 Chrome",
+    copyFailed: "沒複製成功，請長按上面的網址自己複製。",
+  },
   loginStandaloneHint: {
     text: "在主畫面的 App 裡沒辦法用 LINE 登入。要用 LINE 的人，請複製下面的網址，貼到 Safari 的網址列打開，再按「登入」選 LINE。登入後請留在 Safari 使用，主畫面的 App 和 Safari 的登入是分開的。",
     copy: "複製網址",

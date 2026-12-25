@@ -22,6 +22,7 @@ import './db.js';
 import './utils.js';
 import './gamification.js';
 import { mountGradingWorkspace } from './modules/grading.js';
+import { ensureStandaloneLogin, useSignedInDataClient } from './standalone-login.mjs';
 
 const boot = document.getElementById('grade-boot');
 const setBoot = (msg) => { if (boot) boot.textContent = msg; };
@@ -29,27 +30,8 @@ const setBoot = (msg) => { if (boot) boot.textContent = msg; };
 (async () => {
   try { window.initTheme?.(); } catch (_) {}
 
-  try {
-    await window.db.init();
-  } catch (err) {
-    console.warn('[grade-entry] db.init failed', err);
-  }
-
-  // 獨立頁沒有 app.js 的主動續期；批改可能一坐就是一兩小時 → 主動排程續期。
-  try { window.auth?.scheduleProactiveRefresh?.(); } catch (_) {}
-
-  const loggedIn = typeof window.auth?.isLoggedIn === 'function' ? window.auth.isLoggedIn() : false;
-  if (!loggedIn) {
-    setBoot('尚未登入，正在前往登入頁…');
-    // 直接帶著「登入完回這一頁」的 continuation 走正規登入管道——不要再組一個
-    // 沒人讀的 ?return= 網址參數，登入完只會停在首頁，回不到這張卷。
-    if (typeof window.auth?.startInteractiveLogin === 'function') {
-      await window.auth.startInteractiveLogin({ intent: 'login', returnTo: location.pathname + location.search });
-    } else {
-      location.replace('/');
-    }
-    return;
-  }
+  // 沒登入就帶著「登入完回這張卷」去登入（#789）。
+  if (!await ensureStandaloneLogin({ boot })) return;
 
   // 取得 state.currentUser（宣示畫面要顯示姓名）；失敗不致命。skipReadingLogs：
   // 這頁不顯示閱讀紀錄/進度，不用連帶抓那份資料。
@@ -58,6 +40,7 @@ const setBoot = (msg) => { if (boot) boot.textContent = msg; };
   } catch (err) {
     console.warn('[grade-entry] loadUserData failed', err);
   }
+  useSignedInDataClient();
 
   const qs = new URLSearchParams(location.search);
   const paperId = qs.get('paper') || null;

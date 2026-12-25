@@ -203,3 +203,54 @@ describe("expired login never interrupts the exam", () => {
     expect(db.submitExamAttempt.mock.calls[0][3]).toBe("v1.tok");
   });
 });
+
+// #789：登入過期時「重試」沒有用，要能重新登入並回到同一份考卷。
+describe("登入過期：進頁和開始作答", () => {
+  const expired = { success: false, authExpired: true, message: "登入過期了，請再登入一次就能繼續。" };
+  const relogin = () => document.querySelector("[data-standalone-login-button]");
+
+  it("進頁載入失敗：給「重新登入」，登入完回到同一份考卷；不是只有重試", async () => {
+    db.getExamForAttempt.mockResolvedValue(expired);
+    runners.push(mountExamRunner({ paperId: "p1", standalone: true }));
+    await vi.waitFor(() => expect(relogin()).toBeTruthy());
+    expect(relogin().textContent).toBe("重新登入");
+    expect(document.getElementById("exam-retry")).toBeNull();
+    window.authLaunch = { startInteractiveAuth: vi.fn() };
+    relogin().click();
+    expect(window.authLaunch.startInteractiveAuth).toHaveBeenCalledWith({ intent: "login", returnTo: "/exam.html?paper=p1" });
+  });
+
+  it("按開始作答才發現過期：一樣給「重新登入」", async () => {
+    db.getExamForAttempt.mockResolvedValue({ success: true, data: { state: "ready", paper: { id: "p1", title: "測驗", mode: "live", durationMinutes: 120 } } });
+    db.startExamAttempt = vi.fn(async () => expired);
+    vi.stubGlobal("state", { currentUser: { name: "王小明" } });
+    const runner = mountExamRunner({ paperId: "p1", standalone: true });
+    runners.push(runner);
+    await vi.waitFor(() => expect(document.getElementById("exam-pledge-start")).toBeTruthy());
+    await runner.start("王小明");
+    expect(relogin().textContent).toBe("重新登入");
+  });
+
+  it("其他錯誤照舊給重試，而且先換成帶登入票的連線再重試", async () => {
+    db.getExamForAttempt.mockResolvedValueOnce({ success: false, message: "暫時連不上" });
+    db.useNlcDataClient = vi.fn();
+    window.db = db;
+    window.auth.isLoggedIn = () => true;
+    runners.push(mountExamRunner({ paperId: "p1", standalone: true }));
+    await vi.waitFor(() => expect(document.getElementById("exam-retry")).toBeTruthy());
+    expect(relogin()).toBeNull();
+    document.getElementById("exam-retry").click();
+    await vi.waitFor(() => expect(document.querySelector("[data-exam-q]")).toBeTruthy());
+    expect(db.useNlcDataClient).toHaveBeenCalled();
+  });
+
+  it("作答中重新同步遇到登入過期：不打斷，照樣能交卷", async () => {
+    const runner = await mount();
+    db.getExamForAttempt.mockResolvedValue(expired);
+    await runner.resync();
+    expect(relogin()).toBeNull();
+    expect(document.querySelector("[data-exam-q]")).toBeTruthy();
+    await runner.submit();
+    expect(db.submitExamAttempt).toHaveBeenCalled();
+  });
+});

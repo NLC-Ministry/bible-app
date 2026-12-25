@@ -20,37 +20,15 @@ import './db.js';
 import './utils.js';
 import './gamification.js';
 import { mountExamRunner } from './modules/exam.js';
+import { ensureStandaloneLogin, useSignedInDataClient } from './standalone-login.mjs';
 
 const boot = document.getElementById('exam-boot');
-const setBoot = (msg) => { if (boot) boot.textContent = msg; };
 
 (async () => {
   try { window.initTheme?.(); } catch (_) {}
 
-  // 建立 / 還原 session：沿用 app 的 db.init()。exam.html 沒有 login-gate 的 DOM，
-  // 相關 getElementById 會回 null、對應 wiring 安靜略過。
-  try {
-    await window.db.init();
-  } catch (err) {
-    console.warn('[exam-entry] db.init failed', err);
-  }
-
-  // 獨立測驗頁自己沒有 app.js 的主動續期，作答時又不會切分頁 → token 會在
-  // 75 分鐘測驗途中（~60 分）過期，害送出當下失敗。這裡主動排程續期。
-  try { window.auth?.scheduleProactiveRefresh?.(); } catch (_) {}
-
-  const loggedIn = typeof window.auth?.isLoggedIn === 'function' ? window.auth.isLoggedIn() : false;
-  if (!loggedIn) {
-    setBoot('尚未登入，正在前往登入頁…');
-    // 直接帶著「登入完回這一頁」的 continuation 走正規登入管道——不要再組一個
-    // 沒人讀的 ?return= 網址參數，登入完只會停在首頁，回不到這份測驗。
-    if (typeof window.auth?.startInteractiveLogin === 'function') {
-      await window.auth.startInteractiveLogin({ intent: 'login', returnTo: location.pathname + location.search });
-    } else {
-      location.replace('/');
-    }
-    return;
-  }
+  // 建立 / 還原 session：沿用 app 的 db.init()；沒登入就帶著「登入完回這份測驗」去登入（#789）。
+  if (!await ensureStandaloneLogin({ boot })) return;
 
   // 取得 state.currentUser（宣示畫面要顯示姓名）跟 state.globalPlans（測驗綁定
   // 計畫的名稱顯示）；失敗不致命。skipReadingLogs：這頁不顯示閱讀紀錄/進度，
@@ -60,6 +38,7 @@ const setBoot = (msg) => { if (boot) boot.textContent = msg; };
   } catch (err) {
     console.warn('[exam-entry] loadUserData failed', err);
   }
+  useSignedInDataClient();
 
   const qs = new URLSearchParams(location.search);
   const paperId = qs.get('paper') || null;

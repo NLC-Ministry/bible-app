@@ -27,20 +27,20 @@ describe("login continuation actually returns the user to where they were", () =
     }
   });
 
-  it("exam-entry.js and grade-entry.js's not-logged-in boot check goes through startInteractiveLogin with a returnTo continuation", () => {
+  // 登入本身（回到同一頁、只啟動一次、LINE）實際跑過：standalone-login.behavior.test.mjs（#789）。
+  it("exam-entry.js and grade-entry.js sign in through ensureStandaloneLogin before loading anything", () => {
     for (const [name, source] of [["exam-entry.js", examEntry], ["grade-entry.js", gradeEntry]]) {
-      const idx = source.indexOf("if (!loggedIn)");
-      expect(idx, name).toBeGreaterThan(-1);
-      const body = source.slice(idx, idx + 500);
-      expect(body, name).toContain("auth.startInteractiveLogin({ intent: 'login', returnTo: location.pathname + location.search })");
+      const signIn = source.indexOf("if (!await ensureStandaloneLogin({ boot })) return;");
+      expect(signIn, name).toBeGreaterThan(-1);
+      expect(source.indexOf("loadUserData(true"), name).toBeGreaterThan(signIn);
+      expect(source, name).not.toContain("startInteractiveLogin");
     }
   });
 
-  it("grading.js's re-login banner also uses startInteractiveLogin instead of a raw redirect", () => {
+  it("grading.js's re-login banner uses the same launcher instead of a raw redirect", () => {
     const idx = grading.indexOf("[data-g-relogin]");
     expect(idx).toBeGreaterThan(-1);
     const body = grading.slice(idx, idx + 400);
-    expect(body).toContain("window.auth?.startInteractiveLogin");
-    expect(body).toContain('intent: "login"');
+    expect(body).toContain("await launchStandaloneLogin()");
   });
 });

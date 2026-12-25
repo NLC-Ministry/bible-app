@@ -2,6 +2,7 @@ import {
   detectAuthenticationEnvironment,
   shouldGateInteractiveAuth
 } from "./auth-environment.js";
+import { renderLoginExamEntry } from "./login-exam-entry.mjs";
 import { renderLoginMethodHint } from "./login-method-memory.mjs";
 import { renderLoginRetryHint } from "./login-retry-hint.mjs";
 import { renderStandaloneLoginHint } from "./standalone-login-hint.mjs";
@@ -46,6 +47,7 @@ export function getLoginGateCopy(block, { hasTokens, returnedFromHub = false } =
       button: returnedFromHub ? "重新確認" : "去註冊",
       mode: returnedFromHub ? "retry-sync" : "hub-continue",
       switchAccount: true,
+      examEntry: true,
     };
   }
   if (block.reason === "member_context_unavailable") {
@@ -55,6 +57,7 @@ export function getLoginGateCopy(block, { hasTokens, returnedFromHub = false } =
       subtitle: "你已經登入了，只是資料一時讀不到。請再試一次，不用重新註冊。（代碼：MEMBER_CONTEXT_UNAVAILABLE）",
       button: "重新確認會員資料",
       mode: "retry-sync",
+      examEntry: true,
     };
   }
   if (block.reason === "inactive_membership") {
@@ -109,6 +112,8 @@ export function applyLoginGateView({
 } = {}) {
   const copy = getLoginGateCopy(block, { hasTokens, returnedFromHub });
   renderStandaloneLoginHint(loginGate, { visible: copy.mode === "sso" });
+  // #789：已經登入、只是會員資料沒過的人，有開放中的考試時可以直接考。
+  void renderLoginExamEntry(loginGate, { visible: Boolean(copy.examEntry) });
   if (copy.enterApp) {
     if (loginGate) loginGate.classList.add("hidden");
     if (appLayout) appLayout.classList.remove("hidden");

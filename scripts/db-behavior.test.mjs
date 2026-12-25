@@ -3521,6 +3521,53 @@ describe("首頁測驗卡片（#675：不再執行關卷寫入，到時間仍立
   });
 });
 
+// #789：大測驗當天換方式登入，會開出一個會員中心還不認得的新帳號（沒有牧區、沒有計畫）。要能考完，考後再合併。
+describe("沒有會員資料的新帳號考大測驗（#789）", () => {
+  const newcomer = "20000000-0000-4000-8000-000000000789";
+  const call = async (tx, sql, params) => (await tx.query(`SELECT ${sql} AS r`, params)).rows[0].r;
+
+  it("首頁看得到、能開始作答、考到第 95 分鐘照樣能存檔和交卷；合併後成績跟著回原本的帳號", async () => {
+    await withExam(async (tx, seed) => {
+      await seed(async () => {
+        await tx.query(`INSERT INTO public.profiles (id, name, role_id, is_active, member_context_sync_error)
+          SELECT $1, '', role_id, TRUE, 'member_hub_context_not_found' FROM public.profiles WHERE id = $2`, [newcomer, ids.member]);
+        await tx.query(`UPDATE public.exam_papers SET duration_minutes = 120, close_at = now() + interval '4 hours' WHERE id = $1`, [EX.paper]);
+      });
+
+      const cards = await call(tx, `public.exam_home_exams($1)`, [newcomer]);
+      expect(cards.find(card => card.paperId === EX.paper)).toMatchObject({ canEnter: true, myAttemptStatus: null });
+
+      const started = await call(tx, `public.exam_start_attempt($1, '新會友', NULL, $2)`, [EX.paper, newcomer]);
+      expect(started).toMatchObject({ status: "in_progress", resumed: false });
+      expect(started.secondsRemaining).toBeGreaterThan(119 * 60);
+
+      // 時間快轉 95 分鐘
+      await seed(() => tx.query(`UPDATE public.exam_attempts SET started_at = started_at - interval '95 minutes',
+        deadline_at = deadline_at - interval '95 minutes' WHERE id = $1`, [started.attemptId]));
+      const saved = await call(tx, `public.exam_save_progress($1, $2::jsonb, $3)`,
+        [started.attemptId, JSON.stringify({ [EX.q.tf]: true }), newcomer]);
+      expect(saved.saved).toBe(true);
+      expect(saved.secondsRemaining).toBeGreaterThan(24 * 60);
+
+      await call(tx, `public.exam_submit_attempt($1, $2::jsonb, 'manual', $3)`,
+        [started.attemptId, JSON.stringify({ [EX.q.tf]: true, [EX.q.single]: 1, [EX.q.short]: "我的簡答" }), newcomer]);
+      const submitted = await attemptRow(tx, started.attemptId);
+      expect(submitted).toMatchObject({ status: "submitted", submit_reason: "manual" });
+
+      await call(tx, `public.admin_merge_profiles($1, $2, FALSE)`, [newcomer, ids.member]);
+      const { rows } = await tx.query(`SELECT user_id FROM public.exam_attempts WHERE id = $1`, [started.attemptId]);
+      expect(rows).toEqual([{ user_id: ids.member }]);
+      expect(await attemptRow(tx, started.attemptId)).toEqual(submitted);
+      expect((await answerRows(tx, started.attemptId))[EX.q.short].response).toBe("我的簡答");
+
+      // 正式作答收卷才計分：合併在收卷前做，一樣算得到分數
+      await seed(() => tx.query(`UPDATE public.exam_papers SET close_at = now() - interval '1 second' WHERE id = $1`, [EX.paper]));
+      await call(tx, `public.exam_my_papers($1)`, [ids.member]);
+      expect((await attemptRow(tx, started.attemptId)).auto).toBe(5);
+    });
+  });
+});
+
 describe("測驗統計 exam_get_stats（#675 特徵）", () => {
   const statId = n => `f${String(n).padStart(7, "0")}-0000-4000-8000-000000000000`;
   const S = {
