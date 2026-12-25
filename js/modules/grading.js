@@ -8,6 +8,8 @@
 //   L3 正式送出 exam_grade_attempt(_bulk)
 // 樂觀鎖：每張帶 rev，伺服器較新 → exam_grading_stale → 讓使用者選覆蓋 / 重載。
 
+import { launchStandaloneLogin } from "../standalone-login.mjs";
+
 const esc = (s) => (typeof window.escapeHTML === "function"
   ? window.escapeHTML(String(s ?? ""))
   : String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])));
@@ -599,11 +601,7 @@ class GradingWorkspace {
     box.querySelector("[data-g-relogin]").addEventListener("click", async () => {
       this._readInputs();
       this._mirror();
-      if (typeof window.auth?.startInteractiveLogin === "function") {
-        await window.auth.startInteractiveLogin({ intent: "login", returnTo: location.pathname + location.search });
-      } else {
-        location.href = "/";
-      }
+      await launchStandaloneLogin(); // 從 LINE／FB 打開時會先轉到系統瀏覽器（#789）
     });
     document.body.appendChild(box);
   }

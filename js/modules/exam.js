@@ -19,6 +19,7 @@ import { checkExamScheduleWindow, isExamWindowExpired } from "./exam-schedule-wi
 import { isManyToOneMatching } from "./quiz-question-types.mjs";
 import { applyExamMatchClick, examMatchingCardError } from "./exam-matching.mjs";
 import { isResultsReadOnly } from "./admin-results-readonly.mjs";
+import { renderStandaloneLoginCard, useSignedInDataClient } from "../standalone-login.mjs";
 
 const SECTION_ORDER = ["truefalse", "single", "multiple", "matching", "ordering", "shortanswer"];
 const SECTION_TITLE = {
@@ -2219,11 +2220,16 @@ class ExamRunner {
   async boot() {
     this.el.innerHTML = '<div class="admin-user-directory__empty">載入測驗…</div>';
     const res = await db.getExamForAttempt(this.paperId, { attemptKind: this.attemptKind });
+    if (this._showLoginExpired(res)) return;
     if (!res.success) {
       // 網路 / 功能未開等錯誤：不清 active 旗標，保留稍後自動重試的機會
       this.el.innerHTML = `<div class="admin-user-directory__empty">${esc(res.message)}
         <br><button type="button" class="secondary-btn" id="exam-retry" style="margin-top:.6rem;">重試</button></div>`;
-      this.el.querySelector("#exam-retry")?.addEventListener("click", () => this.boot());
+      this.el.querySelector("#exam-retry")?.addEventListener("click", () => {
+        // 進頁時會員資料同步失敗的話，資料連線還沒帶登入票，直接重試每次都會失敗（#789）
+        if (this.standalone) useSignedInDataClient();
+        this.boot();
+      });
       return;
     }
     const d = res.data || {};
@@ -2265,6 +2271,14 @@ class ExamRunner {
     if (this.openState === "not_open") { clearActiveExam(); this.el.innerHTML = this.closedCard(this.attemptKind === "practice" ? "目前無法開始複習。" : "測驗尚未開放作答。"); return; }
     if (this.openState === "closed") { clearActiveExam(); this.el.innerHTML = this.closedCard("測驗已結束。"); return; }
     this.renderPledge();
+  }
+
+  // 登入過期時重試沒有用，要給「重新登入」（登入完回到同一份考卷）（#789）。只用在進頁和開始作答：
+  // 作答中的存檔、交卷用考卷憑證，不需要登入，不打擾。App 內開的測驗由 app.js 顯示登入卡。
+  _showLoginExpired(res) {
+    if (!this.standalone || !res?.authExpired) return false;
+    renderStandaloneLoginCard(this.el, "expired");
+    return true;
   }
 
   // ── 生命週期監聽（只在 in_progress 掛，離開時全部拆掉） ──
@@ -2514,6 +2528,7 @@ class ExamRunner {
   async startPractice() {
     this.el.innerHTML = '<div class="admin-user-directory__empty">載入複習…</div>';
     const res = await db.startExamPractice(this.paper.id, true);
+    if (this._showLoginExpired(res)) return;
     if (!res.success) { toast(res.message || "無法開始複習"); this.renderPracticeGate(); return; }
     return this.boot();
   }
@@ -2558,6 +2573,7 @@ class ExamRunner {
     this.el.innerHTML = '<div class="admin-user-directory__empty">開始作答…</div>';
     const teamId = state.myReadingTeam?.team?.id || state.readingTeam?.team?.id || null;
     const res = await db.startExamAttempt(this.paper.id, pledgeName, teamId);
+    if (this._showLoginExpired(res)) return;
     if (!res.success) { toast(res.message || "無法開始"); this.renderPledge(); return; }
     // 剛開始就沒有剩餘時間（#339）：不要進作答畫面讓倒數立刻自動收卷，直接說明原因
     if (!res.data?.resumed && res.data?.secondsRemaining != null && Number(res.data.secondsRemaining) <= 0) {

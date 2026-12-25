@@ -25,7 +25,7 @@ describe("boot does not wait for the NLC session sync (#398)", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     pending = [];
-    dom = new JSDOM("<!doctype html><body></body>", { url: "https://example.test/" });
+    dom = new JSDOM('<!doctype html><body><div id="login-gate"></div></body>', { url: "https://example.test/" });
     vi.stubGlobal("window", dom.window);
     vi.stubGlobal("document", dom.window.document);
     vi.stubGlobal("localStorage", dom.window.localStorage);

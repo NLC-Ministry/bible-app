@@ -3442,6 +3442,61 @@ body:not(.dark-theme) .settings-row-btn:hover {
   color: var(--text-secondary);
 }
 
+/* #789：會員資料沒過、但有開放中的考試 */
+.login-exam-entry {
+  width: 100%;
+  margin: 0 0 1rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border-card);
+}
+
+.login-exam-entry p {
+  margin: 0 0 0.6rem;
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.login-exam-entry__button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  box-sizing: border-box;
+  text-decoration: none;
+}
+
+.login-exam-entry__button + p {
+  margin-top: 1rem;
+}
+
+/* #789：考試頁、批改頁沒有登入卡，用這張說明＋按鈕 */
+.standalone-login {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+  max-width: 24rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+  color: var(--text-primary);
+  text-align: center;
+}
+
+.standalone-login p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.standalone-login .standalone-login__url {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .login-gate-refresh-actions {
   width: 100%;
   margin-top: 0.15rem;
