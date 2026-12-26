@@ -2386,22 +2386,58 @@ window.changeVerseCardBackground = function () {
   showToast("已成功更換背景");
 };
 
-// 8/30 速讀測驗宣示彈窗。測驗入口本身尚未開放（等 8/30 才會接上真正的測驗
-// 流程），目前點擊只會顯示規則，姓名代入第6條空格，讓每個人看到的是自己
-// 要簽署的版本，不需要手動輸入。
-function openQuizPledgeModal() {
-  const nameEl = document.getElementById("quiz-pledge-name");
-  if (nameEl) {
-    const name = (typeof getDisplayName === "function" ? getDisplayName(state.currentUser) : null)
-      || state.currentUser?.name
-      || "（您的姓名）";
-    nameEl.textContent = name;
-  }
+// 首頁卡片的「測驗宣示」彈窗（開放作答前）：內容讀那份考卷的 pledge，跟作答頁同一份設定（#795）。
+// 讀不到就說讀不到，不放預設的日期或時限。
+let quizPledgeRequest = 0;
+
+function renderQuizPledge(pledge) {
+  const name = (typeof getDisplayName === "function" ? getDisplayName(state.currentUser) : null)
+    || state.currentUser?.name
+    || "（您的姓名）";
+  const openEl = document.getElementById("quiz-pledge-open");
+  openEl.textContent = pledge.openText || "";
+  openEl.classList.toggle("hidden", !pledge.openText);
+
+  const rules = Array.isArray(pledge.rules) ? pledge.rules : [];
+  document.getElementById("quiz-pledge-rules").innerHTML = rules.map(rule => `<li>${escapeHTML(rule)}</li>`).join("");
+
+  const template = String(pledge.consentTemplate || "{name} 已詳閱並同意以上規則。");
+  document.getElementById("quiz-pledge-name-line").innerHTML = template.split("{name}").map(part => escapeHTML(part))
+    .join(`<span style="color: var(--color-brand); font-weight: var(--type-weight-strong);">${escapeHTML(name)}</span>`);
+}
+
+async function openQuizPledgeModal(paperId) {
   const modal = document.getElementById("quiz-pledge-modal");
   if (!modal) return;
+  const request = ++quizPledgeRequest;
+  const statusEl = document.getElementById("quiz-pledge-status");
+  const contentEl = document.getElementById("quiz-pledge-content");
+  if (!statusEl || !contentEl) { // 剛更新時，開著的頁面可能還是舊的 index.html
+    showToast("請重新整理頁面，再打開測驗宣示。");
+    return;
+  }
+  statusEl.textContent = "載入中…";
+  statusEl.classList.remove("hidden");
+  contentEl.classList.add("hidden");
   modal.classList.remove("hidden");
   modal.setAttribute("aria-hidden", "false");
   if (typeof hydrateIcons === "function") hydrateIcons(modal);
+
+  let res = null;
+  try { res = await db.getExamForAttempt(paperId); } catch (_) { res = null; }
+  if (request !== quizPledgeRequest) return; // 已經改開另一份考卷的宣示
+  const pledge = res?.success ? res.data?.paper?.pledge : null;
+  if (!pledge) {
+    statusEl.textContent = res?.authExpired && res.message ? res.message : "讀不到宣示內容，請關掉後再打開一次。";
+    return;
+  }
+  if (!pledge.openText && !pledge.rules?.length) {
+    statusEl.textContent = "這份測驗還沒有設定宣示內容。";
+    return;
+  }
+  renderQuizPledge(pledge);
+  statusEl.classList.add("hidden");
+  contentEl.classList.remove("hidden");
 }
 
 function closeQuizPledgeModal() {
@@ -2409,14 +2445,6 @@ function closeQuizPledgeModal() {
   if (!modal) return;
   modal.classList.add("hidden");
   modal.setAttribute("aria-hidden", "true");
-}
-
-function bindQuizPledgeBanner() {
-  const btn = document.getElementById("btn-open-quiz-pledge");
-  if (btn && !btn.dataset.bound) {
-    btn.dataset.bound = "true";
-    btn.addEventListener("click", openQuizPledgeModal);
-  }
 }
 
 let examHomeCountdownTimer = null;
@@ -2529,7 +2557,7 @@ async function refreshExamHomeBanner() {
       try { location.assign(url); } catch (_) { location.href = url; }
     };
     item.querySelector("[data-exam-primary]")?.addEventListener("click", event => {
-      if (event.currentTarget.dataset.examPrimary === "pledge") openQuizPledgeModal(); else go(false);
+      if (event.currentTarget.dataset.examPrimary === "pledge") openQuizPledgeModal(paperId); else go(false);
     });
     item.querySelector("[data-exam-practice]")?.addEventListener("click", () => go(true));
   });
@@ -2552,7 +2580,6 @@ window.refreshExamHomeBanner = refreshExamHomeBanner;
 
 export function init() {
   initDevotionalControls();
-  bindQuizPledgeBanner();
 
   // ── Subscribe to unified theme change event ──
   window.addEventListener("app:themeChanged", () => {
