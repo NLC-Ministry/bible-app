@@ -2412,6 +2412,10 @@ async function openQuizPledgeModal(paperId) {
   const request = ++quizPledgeRequest;
   const statusEl = document.getElementById("quiz-pledge-status");
   const contentEl = document.getElementById("quiz-pledge-content");
+  if (!statusEl || !contentEl) { // 剛更新時，開著的頁面可能還是舊的 index.html
+    showToast("請重新整理頁面，再打開測驗宣示。");
+    return;
+  }
   statusEl.textContent = "載入中…";
   statusEl.classList.remove("hidden");
   contentEl.classList.add("hidden");
@@ -2425,6 +2429,10 @@ async function openQuizPledgeModal(paperId) {
   const pledge = res?.success ? res.data?.paper?.pledge : null;
   if (!pledge) {
     statusEl.textContent = res?.authExpired && res.message ? res.message : "讀不到宣示內容，請關掉後再打開一次。";
+    return;
+  }
+  if (!pledge.openText && !pledge.rules?.length) {
+    statusEl.textContent = "這份測驗還沒有設定宣示內容。";
     return;
   }
   renderQuizPledge(pledge);

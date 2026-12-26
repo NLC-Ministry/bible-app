@@ -39,6 +39,7 @@ beforeEach(async () => {
   vi.stubGlobal("state", { currentUser: { id: "u1", name: "測試<i>會友" } });
   vi.stubGlobal("escapeHTML", value => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
   vi.stubGlobal("hydrateIcons", () => {});
+  vi.stubGlobal("showToast", vi.fn());
   vi.stubGlobal("changeVerseCardBackground", () => {});
   vi.stubGlobal("db", {
     getExamHomeExams: vi.fn(async () => ({ data: [exam("p1", "第一份"), exam("p2", "第二份")] })),
@@ -82,6 +83,22 @@ describe("首頁測驗宣示彈窗", () => {
     press("p1");
     await flush();
     expect(contentHidden()).toBe(false);
+  });
+
+  it("沒有設定宣示時直接說明", async () => {
+    getExamForAttempt.mockResolvedValueOnce({ success: true, data: { paper: { pledge: { openText: "", rules: [], consentTemplate: "" } } } });
+    press("p1");
+    await flush();
+    expect(document.getElementById("quiz-pledge-status").textContent).toContain("還沒有設定宣示內容");
+    expect(contentHidden()).toBe(true);
+  });
+
+  it("新程式配到舊的 index.html 時提示重新整理，不會出錯", async () => {
+    modal().innerHTML = "<p>舊內容</p>";
+    press("p1");
+    await flush();
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("重新整理"));
+    expect(modal().classList.contains("hidden")).toBe(true);
   });
 
   it("先按的那份比較晚回來時，不會蓋掉後按的那份", async () => {
