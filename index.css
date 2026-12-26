@@ -3429,9 +3429,8 @@ body:not(.dark-theme) .settings-row-btn:hover {
   text-decoration: none;
 }
 
-.login-line-handoff .login-switch-account-link {
-  width: fit-content;
-  margin: 0.25rem auto 0;
+.login-line-handoff__button + .login-line-handoff__button {
+  margin-top: 0.75rem;
 }
 
 .login-standalone-hint .login-line-handoff__code {
@@ -3523,7 +3522,7 @@ body:not(.dark-theme) .settings-row-btn:hover {
   user-select: text;
 }
 
-.login-standalone-hint button.secondary-btn {
+.login-standalone-hint :is(button, a).secondary-btn {
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
