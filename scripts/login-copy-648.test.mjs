@@ -17,10 +17,10 @@ const html = readFileSync("index.html", "utf8");
 const loginCard = html.slice(html.indexOf('<div class="login-gate hidden" id="login-gate">'), html.indexOf("<!-- Verse Note Editor Mount Root"));
 
 describe("login card wording (#648)", () => {
-  it("the sign-in button just says 登入, and first-timers know to start here", () => {
+  it("the sign-in button just says 登入, with no text before signing in (#787)", () => {
     const copy = getLoginGateCopy(null, { hasTokens: false });
     expect(copy.button).toBe("登入");
-    expect(copy.subtitle).toBe("跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。");
+    expect(copy.subtitle).toBe("");
     const dom = new JSDOM(`<!doctype html><body>${loginCard}</body>`);
     const doc = dom.window.document;
     expect(doc.getElementById("btn-gate-nlc-login").textContent.trim()).toBe("登入");

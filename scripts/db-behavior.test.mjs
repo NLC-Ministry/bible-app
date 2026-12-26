@@ -5887,6 +5887,16 @@ describe("app_login_handoffs：主畫面 App 用 LINE 登入的交接（#787）"
     expect(out).toEqual({ first: "signed_in", again: "signed_in", count: 1, otherToken: "expired", late: "expired", afterLogout: "expired" });
   });
 
+  it("登出時刪掉暫存的登入：途中的領取建不了 session（service_role 直接刪，見 store.mjs cancelHandoff）", async () => {
+    const out = await asService(async tx => {
+      await store(tx);
+      await approve(tx, (await get(tx)).login_id);
+      await tx.query(`DELETE FROM public.app_login_handoffs WHERE challenge_hash = $1`, [hash("1")]);
+      return { claimed: await claim(tx), sessions: (await touch(tx)).length };
+    });
+    expect(out).toEqual({ claimed: "waiting", sessions: 0 });
+  });
+
   it("核准後帳號被停用：領不到", async () => {
     const error = await asService(async tx => {
       await store(tx);

@@ -9,7 +9,7 @@ import { BOOT_ACTIONS } from "./boot-state.mjs";
 const DEFAULT_COPY = Object.freeze({
   signedOut: {
     title: "新生命聖經速讀計畫",
-    subtitle: "跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。",
+    subtitle: "",
     button: "登入",
   },
   needsRegistration: {

@@ -34,11 +34,11 @@ function getCopy() {
   return { ...DEFAULT_COPY, ...globalThis.window?.APP_COPY?.loginHandoffPage };
 }
 
-async function request(body) {
+async function request(body, challenge = "") {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(HANDOFF_URL, {
+    const response = await fetch(challenge ? `${HANDOFF_URL}?h=${encodeURIComponent(challenge)}` : HANDOFF_URL, {
       method: body ? "POST" : "GET",
       headers: { "x-nlc-auth": "1", Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
       credentials: "same-origin",
@@ -121,5 +121,5 @@ export async function startHandoffPage(card, { search = location.search } = {}) 
   const error = params.get("error");
   if (error) return showError(card, copy, error, challenge);
   // 從 LINE 回來的第一個頁面請求不帶 SameSite=Strict 的 cookie，載入後的同網域請求才會帶
-  showState(card, copy, await request(), challenge);
+  showState(card, copy, await request(null, challenge), challenge);
 }

@@ -189,11 +189,11 @@ describe("login gate: switch-account link", () => {
     expect(els.linkEl.classList.contains("hidden")).toBe(false);
   });
 
-  it("index.html carries the link and the same-method reminder (#677) inside the login card", () => {
+  it("index.html carries the link inside the login card, without a same-method reminder (#787)", () => {
     const html = readFileSync("index.html", "utf8");
     const card = html.slice(html.indexOf('id="login-gate"'), html.indexOf('id="gate-status-container"'));
     expect(card).toContain("data-login-switch-account");
-    expect(card).toContain("data-login-method-hint");
+    expect(card).not.toContain("data-login-method-hint");
   });
 });
 

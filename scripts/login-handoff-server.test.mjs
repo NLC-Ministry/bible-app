@@ -76,7 +76,8 @@ beforeEach(async () => {
     storeHandoff: vi.fn(async () => true),
     getHandoff: vi.fn(async () => null),
     approveHandoff: vi.fn(async () => "approved"),
-    claimHandoff: vi.fn(async () => "waiting")
+    claimHandoff: vi.fn(async () => "waiting"),
+    cancelHandoff: vi.fn(async () => {})
   };
   if (!keys) {
     keys = await generateKeyPair("RS256");
@@ -181,9 +182,13 @@ describe("確認頁", () => {
       challenge_hash: challenge.split(".")[0], login_id: LOGIN_ID, state: "pending",
       member_snapshot: { profile: { id: "profile-1", name: "王小明", phone: "0912345678" } }
     });
-    const { body } = await call(null, cookies);
-    expect(body).toEqual({ state: "pending", login_id: LOGIN_ID, code, name: "王小明", account: "0912-***-678" });
+    const status = async (h) => (await handleHandoff(get(`/api/auth/handoff?h=${encodeURIComponent(h)}`, cookies, { "x-nlc-auth": "1" }), deps())).json();
+    expect(await status(challenge)).toEqual({ state: "pending", login_id: LOGIN_ID, code, name: "王小明", account: "0912-***-678" });
     expect(store.getHandoff).toHaveBeenCalledWith(sha256Hex(approveToken));
+
+    // 舊分頁重新整理：cookie 已經是另一次交接的，不顯示那個帳號；網址沒帶 h 也不顯示
+    expect(await status((await start()).challenge)).toEqual({ state: "none" });
+    expect(await status("")).toEqual({ state: "none" });
   });
 
   it("核准要確認 cookie 和畫面上的 login_id", async () => {
@@ -236,6 +241,9 @@ describe("主畫面 App 領取", () => {
     store.touch.mockResolvedValueOnce({ id: "s0" });
     expect((await call({ action: "claim" }, { ...cookies, [SESSION_COOKIE]: "t".repeat(43) })).body).toEqual({ state: "already_signed_in" });
     expect(store.claimHandoff).not.toHaveBeenCalled();
+    // 上次領取的 cookie 換好了、回應內容沒讀到：密鑰已清，仍要認得已經登入
+    store.touch.mockResolvedValueOnce({ id: "s0" });
+    expect((await call({ action: "claim" }, { [SESSION_COOKIE]: "t".repeat(43) })).body).toEqual({ state: "already_signed_in" });
 
     store.claimHandoff.mockRejectedValueOnce(Object.assign(new Error("rpc"), { detail: "app_session_profile_inactive" }));
     expect((await call({ action: "claim" }, cookies)).body).toEqual({ state: "inactive" });
@@ -244,13 +252,18 @@ describe("主畫面 App 領取", () => {
     expect([down.status, down.raw]).toEqual([503, []]);
   });
 
-  it("領取的回應沒送到就登出：照樣撤銷那個 session", async () => {
-    const { secretCookie } = await start();
+  it.each([["期限內", 0], ["密鑰剛過期", 91 * 60_000]])("領取的回應沒送到就登出（%s）：照樣撤銷那個 session", async (_label, later) => {
+    const { secretCookie, challenge } = await start();
+    const base = deps();
+    const at = base.now() + later;
     store.revoke.mockResolvedValue(encryptSecret("", encKey));
     const response = await handleLogout(new Request(`${ORIGIN}/api/auth/logout`, {
       method: "POST", headers: { "x-nlc-auth": "1", cookie: cookieHeader({ [HANDOFF_COOKIE]: secretCookie }) }
-    }), deps());
+    }), { ...base, now: () => at });
     expect(store.revoke).toHaveBeenCalledWith(sha256Hex(handoffSessionToken(secretCookie.split(".")[0], encKey)), "logout");
     expect(setCookies(response)[HANDOFF_COOKIE]).toBe("");
+    // 先作廢再撤銷：反過來的話，途中的領取會在撤銷之後才建 session
+    expect(store.cancelHandoff).toHaveBeenCalledWith(challenge.split(".")[0]);
+    expect(store.cancelHandoff.mock.invocationCallOrder[0]).toBeLessThan(store.revoke.mock.invocationCallOrder[0]);
   });
 });

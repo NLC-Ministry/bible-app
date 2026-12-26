@@ -78,7 +78,7 @@ import {
 import { maybeAutoRedirectToSso } from './login-auto-redirect.mjs';
 import { renderLoginExamEntry } from './login-exam-entry.mjs';
 import { clearPageLoginError, LOGIN_FLOW_STARTED_AT_KEY, setPageLoginError } from './login-retry-hint.mjs';
-import { rememberLoginMethod, renderLoginMethodHint } from './login-method-memory.mjs';
+import { rememberLoginMethod } from './login-method-memory.mjs';
 import { renderStandaloneLoginHint } from './standalone-login-hint.mjs';
 import { abandonPlanRecovery, finishPlanRecoveryAfterCallback } from './plan-recovery.mjs';
 import { SESSION_EXPIRED_MESSAGE, isAuthExpiredError } from './copy/auth-messages.mjs';
@@ -1674,8 +1674,8 @@ const db = {
       buttonEl.dataset.loginGateMode = card.mode;
       buttonEl.dataset.loginGateReason = "";
     }
-    // 這張不是登入：不提醒上次的登入方式、不顯示換帳號
-    loginGate.querySelectorAll("[data-login-method-hint], [data-login-retry-hint], [data-login-switch-account]")
+    // 這張不是登入：不提示再登入一次、不顯示換帳號
+    loginGate.querySelectorAll("[data-login-retry-hint], [data-login-switch-account]")
       .forEach((el) => el.classList.add("hidden"));
     renderStandaloneLoginHint(loginGate, { visible: false });
   },
@@ -1717,7 +1717,6 @@ const db = {
     document.getElementById("login-gate-refresh-actions")?.classList.add("hidden");
     document.getElementById("gate-status-container")?.classList.remove("hidden");
     const loginGate = document.getElementById("login-gate");
-    renderLoginMethodHint(loginGate);
     renderStandaloneLoginHint(loginGate);
     void renderLoginExamEntry(loginGate, { visible: false });
 
