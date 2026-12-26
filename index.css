@@ -3389,7 +3389,11 @@ body:not(.dark-theme) .settings-row-btn:hover {
   line-height: 1.6;
 }
 
-.login-method-hint,
+/* 登入卡一開始沒有說明文字（#787） */
+.login-subtitle:empty {
+  margin-bottom: 1.5rem;
+}
+
 .login-retry-hint {
   margin: -1.5rem 0 1rem;
   font-size: 0.875rem;
@@ -3398,8 +3402,7 @@ body:not(.dark-theme) .settings-row-btn:hover {
   color: var(--text-primary);
 }
 
-/* #707：兩行提示都在時，只有第一行往上收進副標的下邊距。 */
-.login-retry-hint:not(.hidden) + .login-method-hint {
+.login-subtitle:empty + .login-retry-hint {
   margin-top: 0;
 }
 
@@ -3414,8 +3417,101 @@ body:not(.dark-theme) .settings-row-btn:hover {
   line-height: 1.6;
 }
 
-.login-standalone-hint > p {
+.login-standalone-hint p {
   margin: 0;
+}
+
+/* #787：主畫面 App 的「用 LINE 登入」 */
+.login-line-handoff__button {
+  width: 100%;
+  min-height: 48px;
+  box-sizing: border-box;
+  text-decoration: none;
+}
+
+.login-line-handoff__button + .login-line-handoff__button {
+  margin-top: 0.75rem;
+}
+
+.login-standalone-hint .login-line-handoff__code {
+  margin: 0.35rem 0 0.75rem;
+  font-size: 1.25rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.login-standalone-hint .login-line-handoff__status:not(:empty) {
+  margin-bottom: 0.5rem;
+  font-weight: 500;
+}
+
+.login-line-handoff:not(.hidden) + [data-login-standalone-fallback]:not(.hidden) {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-card);
+}
+
+.login-gate--line-handoff .login-standalone-hint {
+  margin-bottom: 0.75rem;
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* LINE 是主要按鈕時，原本的登入按鈕退成次要 */
+.login-gate--line-handoff #btn-gate-nlc-login {
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  color: var(--text-primary);
+}
+
+/* 瀏覽器裡的確認頁（login-handoff.html） */
+.login-handoff-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  box-sizing: border-box;
+  background: var(--bg-app);
+}
+
+.login-handoff-page .login-title {
+  font-size: 1.375rem;
+  font-weight: 500;
+}
+
+.login-handoff-page p {
+  margin: 0 0 1rem;
+  color: var(--text-primary);
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+.login-handoff-page .login-handoff__account {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.login-handoff-page .login-handoff__code {
+  font-size: 2.25rem;
+  font-weight: 500;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.login-handoff-page .login-handoff__note {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
+.login-handoff-page .primary-btn,
+.login-handoff-page .secondary-btn {
+  width: 100%;
+  min-height: 48px;
+  margin-bottom: 0.75rem;
+  box-sizing: border-box;
+  box-shadow: none;
+  text-decoration: none;
 }
 
 .login-standalone-hint .login-standalone-url {
@@ -3426,7 +3522,7 @@ body:not(.dark-theme) .settings-row-btn:hover {
   user-select: text;
 }
 
-.login-standalone-hint button.secondary-btn {
+.login-standalone-hint :is(button, a).secondary-btn {
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -3440,6 +3536,61 @@ body:not(.dark-theme) .settings-row-btn:hover {
 .login-standalone-hint .login-standalone-copy-status:not(:empty) {
   margin-top: 0.4rem;
   color: var(--text-secondary);
+}
+
+/* #789：會員資料沒過、但有開放中的考試 */
+.login-exam-entry {
+  width: 100%;
+  margin: 0 0 1rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border-card);
+}
+
+.login-exam-entry p {
+  margin: 0 0 0.6rem;
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.login-exam-entry__button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  box-sizing: border-box;
+  text-decoration: none;
+}
+
+.login-exam-entry__button + p {
+  margin-top: 1rem;
+}
+
+/* #789：考試頁、批改頁沒有登入卡，用這張說明＋按鈕 */
+.standalone-login {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+  max-width: 24rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+  color: var(--text-primary);
+  text-align: center;
+}
+
+.standalone-login p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.standalone-login .standalone-login__url {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .login-gate-refresh-actions {

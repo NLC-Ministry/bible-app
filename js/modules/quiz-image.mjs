@@ -200,6 +200,11 @@ export function openQuizImageViewer(src, alt = "", { fit = false } = {}) {
   return viewer;
 }
 
+/** 關掉目前開著的放大檢視（沒有開就不做事）。 */
+export function closeQuizImageViewer() {
+  if (typeof document !== "undefined") closeViewer(document.querySelector(".quiz-image-viewer"));
+}
+
 /** 掛一次全域的點擊委派：任何 [data-quiz-image-open] 被點就放大裡面的圖。重複呼叫無妨。 */
 export function installQuizImageViewer() {
   if (typeof document === "undefined" || document.documentElement.dataset.quizImageViewer) return;

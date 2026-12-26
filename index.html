@@ -1788,15 +1788,27 @@
         <img src="assets/bible-reading-icon.svg" alt="" width="72" height="72">
       </div>
       <h2 class="login-title">新生命聖經速讀計畫</h2>
-      <p class="login-subtitle" id="login-gate-subtitle">跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。</p>
+      <p class="login-subtitle" id="login-gate-subtitle"></p>
       <p class="login-retry-hint hidden" data-login-retry-hint role="status"></p>
-      <p class="login-method-hint hidden" data-login-method-hint role="note"></p>
       <div class="login-standalone-hint hidden" data-login-standalone-hint role="note">
-        <p data-login-standalone-text></p>
-        <p class="login-standalone-url" data-login-standalone-url></p>
-        <button type="button" class="secondary-btn" data-login-standalone-copy></button>
-        <p class="login-standalone-copy-status" data-login-standalone-copy-status role="status"></p>
+        <!-- #787：js/login-handoff.mjs 填內容。一開始只有按鈕，按了才出現下一步；打不開 Safari 時才顯示下面的複製網址說明 -->
+        <div class="login-line-handoff hidden" data-login-line-handoff>
+          <p class="login-line-handoff__status" data-login-line-status role="status"></p>
+          <p data-login-line-text></p>
+          <p class="login-line-handoff__code" data-login-line-code></p>
+          <a class="primary-btn login-line-handoff__button" data-login-line-open></a>
+          <a class="secondary-btn login-line-handoff__button" data-login-line-chrome></a>
+        </div>
+        <div class="hidden" data-login-standalone-fallback>
+          <p data-login-standalone-text></p>
+          <p class="login-standalone-url" data-login-standalone-url></p>
+          <button type="button" class="secondary-btn" data-login-standalone-copy></button>
+          <p class="login-standalone-copy-status" data-login-standalone-copy-status role="status"></p>
+        </div>
       </div>
+
+      <!-- #789：會員資料沒過、但有開放中的考試時，js/login-exam-entry.mjs 在這裡放「直接進入測驗」 -->
+      <div class="login-exam-entry hidden" data-login-exam-entry></div>
 
       <!-- Primary: sign in (church SSO) -->
       <button class="primary-btn" id="btn-gate-nlc-login"

@@ -6,9 +6,11 @@
 // - LINE／FB 等內建瀏覽器：照現有規則先顯示「請用瀏覽器開啟」。
 // - 離線：照現有規則走離線閱讀。
 // - 5 分鐘內已經自動轉過一次：轉過去回來還是失效，就改顯示登入卡，不會無限轉。
-// - 上次確認身分超過 14 天（#677）：先顯示登入卡，讓會友看到上次用的登入方式。
+// - iPhone 主畫面 App（#787）：直接轉過去的話，選 LINE 一定回不來；登入卡上有「用 LINE 登入」可以按。
+// - 上次確認身分超過 14 天（#677）：先顯示登入卡，由會友自己選登入方式，不要自動帶進別的帳號。
 // 會員中心阻擋狀態（缺姓名等）不會走到這裡，那是 applyLoginGateView 的畫面。
 import { detectAuthenticationEnvironment, shouldGateInteractiveAuth } from "./auth-environment.js";
+import { isIosHomeScreenApp } from "./standalone-login-hint.mjs";
 import { OFFLINE_IDENTITY_KEY, parseOfflineIdentity, resolveUsableOfflineIdentity } from "./data/offline-identity.mjs";
 
 export const AUTO_SSO_REDIRECT_KEY = "nlc_auto_sso_redirect_at";
@@ -46,11 +48,12 @@ export function maybeAutoRedirectToSso({
   storage = typeof localStorage !== "undefined" ? localStorage : null,
   online = typeof navigator === "undefined" || navigator.onLine !== false,
   embedded = isEmbeddedBrowser(),
+  homeScreenApp = isIosHomeScreenApp(),
   now = Date.now(),
   launch = defaultLaunch,
   beforeLaunch = null
 } = {}) {
-  if (!storage) return false;
+  if (!storage || homeScreenApp) return false;
   let identity = null;
   let lastRedirectAt = 0;
   try {

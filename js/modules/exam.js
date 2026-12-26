@@ -18,7 +18,10 @@ import { resolveSafeReturnPath } from "./safe-return-path.mjs";
 import { checkExamScheduleWindow, isExamWindowExpired } from "./exam-schedule-window.mjs";
 import { isManyToOneMatching } from "./quiz-question-types.mjs";
 import { applyExamMatchClick, examMatchingCardError } from "./exam-matching.mjs";
+import { examOptionOrder, examQuestionOrder, keepExamDisplayFields } from "./exam-display.mjs";
+import { closeQuizImageViewer, installQuizImageViewer, questionImageHtml } from "./quiz-image.mjs";
 import { isResultsReadOnly } from "./admin-results-readonly.mjs";
+import { renderStandaloneLoginCard, useSignedInDataClient } from "../standalone-login.mjs";
 
 const SECTION_ORDER = ["truefalse", "single", "multiple", "matching", "ordering", "shortanswer"];
 const SECTION_TITLE = {
@@ -322,6 +325,7 @@ function openExamScheduleModal(paper, { reschedule = false, rehearsalCount = 0 }
 
 export async function renderExamPanel(root) {
   if (!root) return;
+  installQuizImageViewer();
 
   // 外殼只建一次；重繪時不清空整塊（避免整頁閃動），並記住捲動位置最後還原
   let body = root.querySelector("#exam-admin-body");
@@ -1299,7 +1303,7 @@ function renderExamQuestionBank(host, paper, questions, rerender) {
   const wire = (card) => {
     const sec = card.closest("[data-section]").dataset.section;
     wireSaveButton(card.querySelector("[data-q-save]"), card, async () => {
-      const built = collectQCard(card, sec, cfg[sec]);
+      const built = collectQCard(card, sec, cfg[sec], questions.find((q) => q.id === card.dataset.qid)?.payload);
       if (built.error) return { success: false, message: built.error };
       return db.upsertExamQuestion({
         id: card.dataset.qid || undefined, paper_id: paper.id, section: sec,
@@ -1343,7 +1347,7 @@ function qEditCard(sec, q, secCfg, { allowDelete = true } = {}) {
   const pl = (q && q.payload) || {};
   const ak = q ? q.answer_key : undefined;
   const idAttr = q ? `data-qid="${esc(q.id)}" data-qpos="${q.position}"` : "";
-  let body = `<label>題幹<textarea class="form-control" data-p="stem" rows="2">${esc(pl.stem || "")}</textarea></label>`;
+  let body = `<label>題幹<textarea class="form-control" data-p="stem" rows="2">${esc(pl.stem || "")}</textarea></label>${questionImageHtml(pl)}`;
 
   if (sec === "truefalse") {
     body += `<label>正解<select class="form-control" data-a="tf">
@@ -1383,10 +1387,10 @@ function qEditCard(sec, q, secCfg, { allowDelete = true } = {}) {
   </div>`;
 }
 
-function collectQCard(card, sec, secCfg) {
+function collectQCard(card, sec, secCfg, savedPayload) {
   const stem = card.querySelector('[data-p="stem"]').value.trim();
   if (!stem) return { error: "題幹不能空白" };
-  let payload = { stem };
+  let payload = { stem, ...keepExamDisplayFields(savedPayload) };
   let answer_key = null;
   let points = (secCfg && Number(secCfg.pointsPer)) || (sec === "shortanswer" ? 10 : 1);
 
@@ -1468,6 +1472,7 @@ function answerKeyCard(q, ordinal) {
   }
   return `<div class="exam-admin__ak-card" data-qid="${esc(q.id)}" data-section="${sec}">
     <p class="exam-admin__ak-stem"><strong>${ordinal}.</strong> ${esc(pl.stem || "")}</p>
+    ${questionImageHtml(pl)}
     ${ctrl}
     <div class="exam-admin__ak-actions">
       <button type="button" class="secondary-btn" data-ak-save>儲存正解</button>
@@ -1543,7 +1548,7 @@ function lockedQuestionCard(q, ordinal, keysEditable) {
   const pl = q.payload || {};
   const keyPart = keysEditable && q.section !== "shortanswer"
     ? answerKeyCard(q, ordinal)
-    : `<p class="exam-admin__ak-stem"><strong>${ordinal}.</strong> ${esc(pl.stem || "")}</p>`;
+    : `<p class="exam-admin__ak-stem"><strong>${ordinal}.</strong> ${esc(pl.stem || "")}</p>${questionImageHtml(pl)}`;
   return `<div class="exam-admin__q-card exam-admin__q-card--locked">
     ${keyPart}
     <div class="exam-admin__explain" data-explain-card data-qid="${esc(q.id)}">
@@ -2143,6 +2148,7 @@ function gradeCard(it, grouped = false, paperId = "") {
 
 // ────────────────────────────────────────────────────────────── 滿版作答頁
 export function mountExamRunner({ paperId = null, standalone = false, attemptKind = "official" } = {}) {
+  installQuizImageViewer();
   document.getElementById("exam-fullscreen")?.remove();
   const host = document.createElement("div");
   host.id = "exam-fullscreen";
@@ -2219,11 +2225,16 @@ class ExamRunner {
   async boot() {
     this.el.innerHTML = '<div class="admin-user-directory__empty">載入測驗…</div>';
     const res = await db.getExamForAttempt(this.paperId, { attemptKind: this.attemptKind });
+    if (this._showLoginExpired(res)) return;
     if (!res.success) {
       // 網路 / 功能未開等錯誤：不清 active 旗標，保留稍後自動重試的機會
       this.el.innerHTML = `<div class="admin-user-directory__empty">${esc(res.message)}
         <br><button type="button" class="secondary-btn" id="exam-retry" style="margin-top:.6rem;">重試</button></div>`;
-      this.el.querySelector("#exam-retry")?.addEventListener("click", () => this.boot());
+      this.el.querySelector("#exam-retry")?.addEventListener("click", () => {
+        // 進頁時會員資料同步失敗的話，資料連線還沒帶登入票，直接重試每次都會失敗（#789）
+        if (this.standalone) useSignedInDataClient();
+        this.boot();
+      });
       return;
     }
     const d = res.data || {};
@@ -2267,6 +2278,14 @@ class ExamRunner {
     this.renderPledge();
   }
 
+  // 登入過期時重試沒有用，要給「重新登入」（登入完回到同一份考卷）（#789）。只用在進頁和開始作答：
+  // 作答中的存檔、交卷用考卷憑證，不需要登入，不打擾。App 內開的測驗由 app.js 顯示登入卡。
+  _showLoginExpired(res) {
+    if (!this.standalone || !res?.authExpired) return false;
+    renderStandaloneLoginCard(this.el, "expired");
+    return true;
+  }
+
   // ── 生命週期監聽（只在 in_progress 掛，離開時全部拆掉） ──
   attachLifecycle() {
     document.addEventListener("visibilitychange", this._onVis);
@@ -2284,6 +2303,7 @@ class ExamRunner {
     }
   }
   detachLifecycle() {
+    closeQuizImageViewer();
     document.removeEventListener("visibilitychange", this._onVis);
     window.removeEventListener("pageshow", this._onPageShow);
     window.removeEventListener("beforeunload", this._onBeforeUnload);
@@ -2514,6 +2534,7 @@ class ExamRunner {
   async startPractice() {
     this.el.innerHTML = '<div class="admin-user-directory__empty">載入複習…</div>';
     const res = await db.startExamPractice(this.paper.id, true);
+    if (this._showLoginExpired(res)) return;
     if (!res.success) { toast(res.message || "無法開始複習"); this.renderPracticeGate(); return; }
     return this.boot();
   }
@@ -2558,6 +2579,7 @@ class ExamRunner {
     this.el.innerHTML = '<div class="admin-user-directory__empty">開始作答…</div>';
     const teamId = state.myReadingTeam?.team?.id || state.readingTeam?.team?.id || null;
     const res = await db.startExamAttempt(this.paper.id, pledgeName, teamId);
+    if (this._showLoginExpired(res)) return;
     if (!res.success) { toast(res.message || "無法開始"); this.renderPledge(); return; }
     // 剛開始就沒有剩餘時間（#339）：不要進作答畫面讓倒數立刻自動收卷，直接說明原因
     if (!res.data?.resumed && res.data?.secondsRemaining != null && Number(res.data.secondsRemaining) <= 0) {
@@ -2579,8 +2601,7 @@ class ExamRunner {
     const sectionsHtml = SECTION_ORDER.map((sec) => {
       const list = bySection[sec] || [];
       if (!list.length) return "";
-      const order = Array.isArray(qOrder[sec]) && qOrder[sec].length
-        ? qOrder[sec] : list.slice().sort((a, b) => a.position - b.position).map((q) => q.id);
+      const order = examQuestionOrder(list, qOrder[sec]);
       const items = order.map((qid, i) => this.renderQuestion(this.questionsById[qid], i, layout)).join("");
       return `<section class="exam-section">
         <h2 class="exam-section__title">${esc(SECTION_TITLE[sec])}</h2>
@@ -2625,7 +2646,7 @@ class ExamRunner {
 
   renderQuestion(q, idx, layout) {
     if (!q) return "";
-    const head = `<p class="exam-q__stem"><span class="exam-q__num">${idx + 1}.</span>${esc(q.payload?.stem || "")}</p>`;
+    const head = `<p class="exam-q__stem"><span class="exam-q__num">${idx + 1}.</span>${esc(q.payload?.stem || "")}</p>${questionImageHtml(q.payload)}`;
     const wrap = (inner) => `<div class="glass-card exam-q" data-exam-q="${esc(q.id)}" data-section="${q.section}" data-qidx="${idx}">${head}${inner}</div>`;
 
     if (q.section === "truefalse") {
@@ -2637,7 +2658,7 @@ class ExamRunner {
     }
     if (q.section === "single" || q.section === "multiple") {
       const opts = q.payload?.options || [];
-      const order = (layout.optionOrder || {})[q.id] || opts.map((_, i) => i);
+      const order = examOptionOrder(q.payload, (layout.optionOrder || {})[q.id]);
       const multi = q.section === "multiple";
       const cur = multi ? (Array.isArray(this.RESP[q.id]) ? this.RESP[q.id] : []) : this.RESP[q.id];
       const rows = order.map((ci) => {
@@ -2852,6 +2873,9 @@ class ExamRunner {
     const idx = Number(node.dataset.qidx) || 0;
     const fresh = document.createElement("div");
     fresh.innerHTML = this.renderQuestion(q, idx, this.attempt.layout || {});
+    // 沿用已載入的附圖：重建 <img> 會先塌掉再撐開，拖曳排序時畫面會跳
+    const image = node.querySelector(".quiz-question-image");
+    if (image) fresh.querySelector(".quiz-question-image")?.replaceWith(image);
     node.replaceWith(fresh.firstElementChild);
     this.bindQuestion(this.el.querySelector(`[data-exam-q="${cssAttr(qid)}"]`), this.attempt.layout || {});
   }
@@ -2902,6 +2926,7 @@ class ExamRunner {
 
   // 時間到但還沒送出成功：鎖住作答區，不讓再改，並顯示「送出中 / 可離開」
   _lockForTimeout() {
+    closeQuizImageViewer();   // 看大圖時時間到：別蓋住收卷畫面（#792）
     if (this._timedOutLocked) return;
     this._timedOutLocked = true;
     try {
@@ -3389,7 +3414,7 @@ function describeExamValue(section, payload, value) {
 
 function examResultQuestionBody(a) {
   const p = a.payload || {};
-  const stem = p.stem ? `<p class="exam-result__stem">${esc(p.stem)}</p>` : "";
+  const stem = (p.stem ? `<p class="exam-result__stem">${esc(p.stem)}</p>` : "") + questionImageHtml(p);
   if (a.section === "truefalse") {
     return `${stem}<ol class="exam-result__choices"><li>O（對）</li><li>X（錯）</li></ol>`;
   }

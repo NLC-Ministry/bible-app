@@ -49,7 +49,6 @@ window.APP_COPY = {
     pilgrimageTitle: "牧區讀經排行",
   },
   auth: {
-    loginSubtitle: "跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。",
     loginSwitchAccount: "找不到以前的進度？換回上次的登入方式",
   },
   // #738：開機狀態（GET /api/auth/session）各一張卡。註冊、無法使用沿用現有文字；
@@ -57,7 +56,7 @@ window.APP_COPY = {
   authStates: {
     signedOut: {
       title: "新生命聖經速讀計畫",
-      subtitle: "跟弟兄姊妹一起速讀聖經。登入後，換裝置也能接著讀。第一次使用也從這裡開始。",
+      subtitle: "",
       button: "登入",
     },
     needsRegistration: {
@@ -117,35 +116,73 @@ window.APP_COPY = {
     dialogTitle: "找回你的計畫",
     dialogOk: "知道了",
   },
-  loginMethodHint: {
-    // #682：分不出當時用密碼、Google 還是 LINE。Gmail 按 Google 會連回同一個帳號，可以直接建議。
-    // #698：其他情況不提密碼、不列按鈕讓人輪流試（多數人沒密碼，猜錯會開出空帳號），請他先問同工。
-    gmail: "上次在這台裝置登入的帳號是 {account}。請按 Google 登入，才看得到你的計畫。",
-    email: "上次在這台裝置登入的帳號是 {account}。請用當時的方式登入，才看得到你的計畫；不確定當時怎麼登入的，請先問小組或牧區同工，不要每種方式都試，以免開出另一個看不到計畫的新帳號。",
-    phone: "上次在這台裝置登入的帳號是 {account}。請用當時的方式登入，才看得到你的計畫；不確定當時怎麼登入的，請先問小組或牧區同工，不要每種方式都試，以免開出另一個看不到計畫的新帳號。",
-    unknown: "請用跟上次相同的方式登入，才看得到你的計畫；不確定上次怎麼登入的，請先問小組或牧區同工，不要每種方式都試，以免開出另一個看不到計畫的新帳號。",
-    // #693：access token 帶了「有沒有密碼、綁了哪些社群登入」時用這幾句；{social} 例如「LINE 或 Google」，{credential} 是「手機」或「 Email 」（自帶空格）。
-    socialOnly: "上次在這台裝置登入的帳號是 {account}，沒有設密碼。請按 {social} 登入，才看得到你的計畫。",
-    socialOnlyNoAccount: "上次在這台裝置登入的帳號沒有設密碼。請按 {social} 登入，才看得到你的計畫。",
-    socialAndPassword: "上次在這台裝置登入的帳號是 {account}。請按 {social} 登入，或輸入{credential}和密碼，才看得到你的計畫。",
-    passwordOnly: "上次在這台裝置登入的帳號是 {account}。請輸入{credential}和密碼登入，才看得到你的計畫。",
-    standaloneLineOnly: "上次在這台裝置登入的帳號是 {account}，用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。",
-    standaloneLineOnlyNoAccount: "上次在這台裝置登入的帳號是用 LINE 登入。主畫面的 App 沒辦法用 LINE 登入，請照下面的說明改用 Safari，才看得到你的計畫。",
-    standaloneLineSuffix: "要用 LINE 的話，請照下面的說明改用 Safari。",
-  },
   // #707：剛才開始的登入沒有回來（多半卡在 Logto 的「未找到會話」）。
   loginRetryHint: {
     text: "剛才沒有登入成功嗎？再按一次「登入」就可以了。登入頁如果出現「未找到會話」，也是這樣處理。",
-    standalone: "剛才沒有登入成功嗎？如果剛才按的是 LINE，請照下面的說明改用 Safari；其他登入方式可以再按一次「登入」試試。",
+    standalone: "剛才沒有登入成功嗎？如果剛才選的是 LINE，請改按下面的「用 LINE 登入」；其他登入方式可以再試一次。",
     retry: "剛才沒有登入成功，再按一次「登入」就可以了。",
     unavailable: "教會的登入系統暫時連不上，請過幾分鐘再按一次「登入」。",
     unresolved: "目前無法讀取這個帳號的會員資料。請稍後再按一次「登入」；還是不行，請聯絡小組或牧區同工。",
   },
-  loginStandaloneHint: {
-    text: "在主畫面的 App 裡沒辦法用 LINE 登入。要用 LINE 的人，請複製下面的網址，貼到 Safari 的網址列打開，再按「登入」選 LINE。登入後請留在 Safari 使用，主畫面的 App 和 Safari 的登入是分開的。",
-    copy: "複製網址",
-    copied: "已複製，請貼到 Safari",
+  // #789：會員資料沒過的人，有開放中的考試時可以先考（js/login-exam-entry.mjs）。
+  loginExamEntry: {
+    open: "正在開放作答。可以先直接考，會員資料考完再處理。",
+    resume: "你有一份還沒交卷的測驗，計時仍在進行。",
+    button: "直接進入測驗",
+  },
+  // #789：考試頁、批改頁的登入說明（js/standalone-login.mjs）。
+  standaloneLogin: {
+    redirecting: { text: "正在前往登入頁。沒有自動打開的話，請按「登入」。", button: "登入" },
+    signedOut: { text: "還沒有登入。登入後會回到這一頁。", button: "登入" },
+    expired: { text: "登入過期了，請再登入一次。登入後會回到這一頁。", button: "重新登入" },
+    unreachable: { text: "暫時連不上，請確認網路後再試一次。", button: "再試一次", loginInstead: "還是不行，直接登入" },
+    offline: { text: "暫時連不上，請確認網路後再試一次。", button: "再試一次" },
+    embedded: { text: "在這個 App 裡沒辦法登入。請複製下面的網址，貼到 Safari 或 Chrome 打開。", button: "複製網址" },
+    copied: "已複製，請貼到 Safari 或 Chrome",
     copyFailed: "沒複製成功，請長按上面的網址自己複製。",
+  },
+  loginStandaloneHint: {
+    text: "用 LINE 登入：請複製下面的網址，貼到手機的預設瀏覽器（多半是 Safari）打開，再按「登入」選 LINE。登入後請留在那個瀏覽器使用，主畫面的 App 和瀏覽器的登入是分開的。",
+    copy: "複製網址",
+    copied: "已複製，請貼到瀏覽器",
+    copyFailed: "沒複製成功，請長按上面的網址自己複製。",
+  },
+  // #787：主畫面 App 的「用 LINE 登入」（js/login-handoff.mjs）與 Safari 裡的確認頁（js/login-handoff-page.mjs）。
+  loginLineHandoff: {
+    open: "用 LINE 登入",
+    chrome: "改用 Chrome",
+    other: "用其他方式登入",
+    preparing: "正在準備，請稍等一下。",
+    ready: "準備好了，請再按一次「用 LINE 登入」。",
+    code: "核對數字：",
+    waiting: "請在 Safari 登入。看到同樣的數字就按「是」，再回到這裡，會自動登入。",
+    reopen: "重新打開 Safari",
+    expired: "剛才的登入已經過期，請再按一次「用 LINE 登入」。",
+    inactive: "這個帳號目前無法使用聖經速讀，請聯繫教會同工。",
+    notOpened: "如果 Safari 沒有打開，請照下面的說明登入。",
+  },
+  loginHandoffPage: {
+    confirmTitle: "要登入主畫面的 App 嗎？",
+    account: "登入的帳號：",
+    unnamed: "（沒有姓名）",
+    codeLabel: "請切回主畫面的 App，確認那裡顯示的數字也是：",
+    warning: "如果這個連結是別人傳給你的，或主畫面的 App 沒有這個數字，請不要按「是」，直接關掉這一頁。",
+    approve: "是，登入主畫面 App",
+    switchAccount: "不是我，換帳號",
+    approving: "處理中…",
+    doneTitle: "好了，請回到主畫面的 App",
+    doneText: "請在 5 分鐘內回到主畫面，打開聖經速讀的 App，會自動登入。這一頁可以關掉。",
+    claimedTitle: "主畫面的 App 已經登入了",
+    claimedText: "這一頁可以關掉。",
+    failedTitle: "這次沒有登入成功",
+    retry: "再試一次",
+    reload: "重新整理",
+    restart: "請回到主畫面的 App，再按一次「用 LINE 登入」。",
+    tryAgain: "請再試一次；還是不行，請回到主畫面的 App 重新按「用 LINE 登入」。",
+    unavailable: "教會的登入系統暫時連不上，請過幾分鐘再試一次。",
+    unresolved: "目前無法讀取這個帳號的會員資料。請稍後再試；還是不行，請聯絡小組或牧區同工。",
+    inactive: "這個帳號目前無法使用聖經速讀，請聯繫教會同工。",
+    network: "暫時連不上，請確認網路後重新整理。",
   },
   memberHub: {
     cardTitle: "新生命會員中心",

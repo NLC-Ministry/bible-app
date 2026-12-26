@@ -46,6 +46,14 @@ describe("vercel.json", () => {
     expect(headerFor("/repair")).toContain("no-store");
   });
 
+  it("never caches the sign-in confirmation page, and keeps its Origin header (#787)", () => {
+    expect(headerFor("/login-handoff")).toContain("no-store");
+    // no-referrer can turn the Origin of a same-origin POST into "null", which the CSRF check rejects.
+    const rule = cfg.headers.find((header) => header.source === "/login-handoff");
+    expect(rule.headers.find((entry) => entry.key === "Referrer-Policy").value).toBe("same-origin");
+    expect(headerFor("/login-handoff.(.*).js")).toContain("immutable");
+  });
+
   it("caches content-hashed app JS immutably", () => {
     const value = headerFor("/app.(.*).js");
 expect(value).toContain("public");

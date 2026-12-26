@@ -3521,6 +3521,53 @@ describe("首頁測驗卡片（#675：不再執行關卷寫入，到時間仍立
   });
 });
 
+// #789：大測驗當天換方式登入，會開出一個會員中心還不認得的新帳號（沒有牧區、沒有計畫）。要能考完，考後再合併。
+describe("沒有會員資料的新帳號考大測驗（#789）", () => {
+  const newcomer = "20000000-0000-4000-8000-000000000789";
+  const call = async (tx, sql, params) => (await tx.query(`SELECT ${sql} AS r`, params)).rows[0].r;
+
+  it("首頁看得到、能開始作答、考到第 95 分鐘照樣能存檔和交卷；合併後成績跟著回原本的帳號", async () => {
+    await withExam(async (tx, seed) => {
+      await seed(async () => {
+        await tx.query(`INSERT INTO public.profiles (id, name, role_id, is_active, member_context_sync_error)
+          SELECT $1, '', role_id, TRUE, 'member_hub_context_not_found' FROM public.profiles WHERE id = $2`, [newcomer, ids.member]);
+        await tx.query(`UPDATE public.exam_papers SET duration_minutes = 120, close_at = now() + interval '4 hours' WHERE id = $1`, [EX.paper]);
+      });
+
+      const cards = await call(tx, `public.exam_home_exams($1)`, [newcomer]);
+      expect(cards.find(card => card.paperId === EX.paper)).toMatchObject({ canEnter: true, myAttemptStatus: null });
+
+      const started = await call(tx, `public.exam_start_attempt($1, '新會友', NULL, $2)`, [EX.paper, newcomer]);
+      expect(started).toMatchObject({ status: "in_progress", resumed: false });
+      expect(started.secondsRemaining).toBeGreaterThan(119 * 60);
+
+      // 時間快轉 95 分鐘
+      await seed(() => tx.query(`UPDATE public.exam_attempts SET started_at = started_at - interval '95 minutes',
+        deadline_at = deadline_at - interval '95 minutes' WHERE id = $1`, [started.attemptId]));
+      const saved = await call(tx, `public.exam_save_progress($1, $2::jsonb, $3)`,
+        [started.attemptId, JSON.stringify({ [EX.q.tf]: true }), newcomer]);
+      expect(saved.saved).toBe(true);
+      expect(saved.secondsRemaining).toBeGreaterThan(24 * 60);
+
+      await call(tx, `public.exam_submit_attempt($1, $2::jsonb, 'manual', $3)`,
+        [started.attemptId, JSON.stringify({ [EX.q.tf]: true, [EX.q.single]: 1, [EX.q.short]: "我的簡答" }), newcomer]);
+      const submitted = await attemptRow(tx, started.attemptId);
+      expect(submitted).toMatchObject({ status: "submitted", submit_reason: "manual" });
+
+      await call(tx, `public.admin_merge_profiles($1, $2, FALSE)`, [newcomer, ids.member]);
+      const { rows } = await tx.query(`SELECT user_id FROM public.exam_attempts WHERE id = $1`, [started.attemptId]);
+      expect(rows).toEqual([{ user_id: ids.member }]);
+      expect(await attemptRow(tx, started.attemptId)).toEqual(submitted);
+      expect((await answerRows(tx, started.attemptId))[EX.q.short].response).toBe("我的簡答");
+
+      // 正式作答收卷才計分：合併在收卷前做，一樣算得到分數
+      await seed(() => tx.query(`UPDATE public.exam_papers SET close_at = now() - interval '1 second' WHERE id = $1`, [EX.paper]));
+      await call(tx, `public.exam_my_papers($1)`, [ids.member]);
+      expect((await attemptRow(tx, started.attemptId)).auto).toBe(5);
+    });
+  });
+});
+
 describe("測驗統計 exam_get_stats（#675 特徵）", () => {
   const statId = n => `f${String(n).padStart(7, "0")}-0000-4000-8000-000000000000`;
   const S = {
@@ -5751,6 +5798,127 @@ describe("app_sessions：速讀自己的登入狀態（#736）", () => {
     )).rejects.toThrow(/permission denied/);
     await expect(as("anon", {}, tx => tx.query(`SELECT * FROM public.app_sessions`))).rejects.toThrow(/permission denied/);
     await expect(as("authenticated", { sub: ids.memberAuth }, tx => tx.query(`SELECT * FROM public.app_sessions`))).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe("app_login_handoffs：主畫面 App 用 LINE 登入的交接（#787）", () => {
+  const hash = (ch) => ch.repeat(64);
+  const store = async (tx, { challenge = hash("1"), approve = hash("2"), profileId = ids.member, sub = "logto-sub-1" } = {}) =>
+    (await tx.query(
+      `SELECT public.app_login_handoff_store($1, $2, $3, $4, 'v1.sealed', '{"profile":{"id":"x"}}'::jsonb) AS ok`,
+      [challenge, approve, profileId, sub]
+    )).rows[0].ok;
+  const get = async (tx, approve = hash("2")) => (await tx.query(`SELECT * FROM public.app_login_handoff_get($1)`, [approve])).rows[0];
+  const approve = async (tx, loginId, token = hash("2")) =>
+    (await tx.query(`SELECT public.app_login_handoff_approve($1, $2) AS state`, [token, loginId])).rows[0].state;
+  const claim = async (tx, challenge = hash("1"), token = hash("9")) =>
+    (await tx.query(`SELECT public.app_login_handoff_claim($1, $2, 'iPhone') AS state`, [challenge, token])).rows[0].state;
+  const touch = async (tx, token = hash("9")) => (await tx.query(`SELECT * FROM public.app_session_touch($1)`, [token])).rows;
+  const set = (tx, sql) => tx.query(`UPDATE public.app_login_handoffs SET ${sql} WHERE challenge_hash = $1`, [hash("1")]);
+
+  it("登入 → 核准 → 領取：按「是」之前沒有 session；領取後暫存的 token 搬走", async () => {
+    const out = await asService(async tx => {
+      const beforeLogin = await claim(tx);
+      await store(tx);
+      const row = await get(tx);
+      const beforeApprove = [await claim(tx), (await touch(tx)).length];
+      const approved = await approve(tx, row.login_id);
+      const claimed = await claim(tx);
+      const [session] = await touch(tx);
+      const { rows: [stored] } = await tx.query(`SELECT logto_refresh_token_enc, session_id FROM public.app_login_handoffs WHERE challenge_hash = $1`, [hash("1")]);
+      return { beforeLogin, row, beforeApprove, approved, claimed, session, stored, after: (await get(tx)).state };
+    });
+    expect(out.beforeLogin).toBe("waiting");
+    expect(out.row).toMatchObject({ challenge_hash: hash("1"), state: "pending", member_snapshot: { profile: { id: "x" } } });
+    expect(out.row).not.toHaveProperty("logto_refresh_token_enc");
+    expect(out.beforeApprove).toEqual(["waiting", 0]);
+    expect(out.approved).toBe("approved");
+    expect(out.claimed).toBe("signed_in");
+    expect(out.session).toMatchObject({ profile_id: ids.member, logto_sub: "logto-sub-1", logto_refresh_token_enc: "v1.sealed" });
+    expect(out.stored).toEqual({ logto_refresh_token_enc: null, session_id: out.session.id });
+    expect(out.after).toBe("claimed");
+  });
+
+  it("換帳號重登會換掉版本：舊分頁按「是」不會核准到新的帳號；核准後不能再換人", async () => {
+    const out = await asService(async tx => {
+      await store(tx);
+      const first = await get(tx);
+      await store(tx, { approve: hash("3"), sub: "logto-sub-2" });
+      const oldTab = [await approve(tx, first.login_id), await approve(tx, first.login_id, hash("3"))];
+      const waiting = await claim(tx);
+      const second = await get(tx, hash("3"));
+      await approve(tx, second.login_id, hash("3"));
+      const replaced = await store(tx, { approve: hash("4"), sub: "logto-sub-3" });
+      await claim(tx);
+      return { oldTab, waiting, replaced, sub: (await touch(tx))[0].logto_sub };
+    });
+    expect(out).toEqual({ oldTab: ["none", "none"], waiting: "waiting", replaced: false, sub: "logto-sub-2" });
+  });
+
+  it("期限：15 分鐘內要核准、5 分鐘內要領取；重送核准不延長", async () => {
+    const out = await asService(async tx => {
+      await store(tx);
+      const { login_id: id } = await get(tx);
+      await set(tx, `approve_expires_at = now() - interval '1 second'`);
+      const lateApprove = await approve(tx, id);
+      await set(tx, `approve_expires_at = now() + interval '1 minute', approved_at = now() - interval '4 minutes'`);
+      const resent = await approve(tx, id);
+      const { rows: [{ kept }] } = await tx.query(`SELECT approved_at < now() - interval '3 minutes' AS kept FROM public.app_login_handoffs WHERE challenge_hash = $1`, [hash("1")]);
+      await set(tx, `approved_at = now() - interval '6 minutes'`);
+      return { lateApprove, resent, kept, lateClaim: await claim(tx), sessions: (await touch(tx)).length };
+    });
+    expect(out).toEqual({ lateApprove: "expired", resent: "approved", kept: true, lateClaim: "expired", sessions: 0 });
+  });
+
+  it("回應沒送到可以重領同一個 session；登出後、超過 10 分鐘、密鑰不同都不行", async () => {
+    const out = await asService(async tx => {
+      await store(tx);
+      await approve(tx, (await get(tx)).login_id);
+      const first = await claim(tx);
+      const again = await claim(tx);
+      const { rows: [{ count }] } = await tx.query(`SELECT count(*)::int AS count FROM public.app_sessions WHERE token_hash = $1`, [hash("9")]);
+      const otherToken = await claim(tx, hash("1"), hash("8"));
+      await set(tx, `claimed_at = now() - interval '11 minutes'`);
+      const late = await claim(tx);
+      await set(tx, `claimed_at = now()`);
+      await tx.query(`SELECT public.app_session_revoke($1, 'logout')`, [hash("9")]);
+      return { first, again, count, otherToken, late, afterLogout: await claim(tx) };
+    });
+    expect(out).toEqual({ first: "signed_in", again: "signed_in", count: 1, otherToken: "expired", late: "expired", afterLogout: "expired" });
+  });
+
+  it("登出時刪掉暫存的登入：途中的領取建不了 session（service_role 直接刪，見 store.mjs cancelHandoff）", async () => {
+    const out = await asService(async tx => {
+      await store(tx);
+      await approve(tx, (await get(tx)).login_id);
+      await tx.query(`DELETE FROM public.app_login_handoffs WHERE challenge_hash = $1`, [hash("1")]);
+      return { claimed: await claim(tx), sessions: (await touch(tx)).length };
+    });
+    expect(out).toEqual({ claimed: "waiting", sessions: 0 });
+  });
+
+  it("核准後帳號被停用：領不到", async () => {
+    const error = await asService(async tx => {
+      await store(tx);
+      await approve(tx, (await get(tx)).login_id);
+      await tx.exec(`SET LOCAL ROLE postgres`);
+      await tx.query(`UPDATE public.profiles SET is_active = false WHERE id = $1`, [ids.member]);
+      return claim(tx).then(() => null, (err) => String(err.message));
+    });
+    expect(error).toMatch(/app_session_profile_inactive/);
+  });
+
+  it("只有 service_role 碰得到；沒人領的列有排程清掉", async () => {
+    await expect(as("authenticated", { sub: ids.memberAuth }, tx => claim(tx))).rejects.toThrow(/permission denied/);
+    await expect(as("anon", {}, tx => tx.query(`SELECT * FROM public.app_login_handoffs`))).rejects.toThrow(/permission denied/);
+    const { rows: [job] } = await db.query(`SELECT command FROM cron.job WHERE jobname = 'app-login-handoffs-cleanup'`);
+    const left = await asService(async tx => {
+      await store(tx);
+      await set(tx, `created_at = now() - interval '3 hours'`);
+      await tx.exec(job.command);
+      return (await tx.query(`SELECT 1 FROM public.app_login_handoffs`)).rows.length;
+    });
+    expect(left).toBe(0);
   });
 });
 

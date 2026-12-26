@@ -517,6 +517,31 @@ export function emitBundle({ root, outDir }) {
     writeFileSync(join(outDir, "grade.html"), outGradeHtml, "utf8");
     console.log("DEBUG: grade.html + " + gradeJsFile + " written!");
   }
+  // ── 瀏覽器裡的「登入主畫面 App」確認頁（#787）：login-handoff.html + esbuild(js/login-handoff-entry.js) ──
+  const handoffHtmlPath = join(root, "login-handoff.html");
+  const handoffEntryPath = join(root, "js", "login-handoff-entry.js");
+  if (existsSync(handoffHtmlPath) && existsSync(handoffEntryPath)) {
+    const handoffTmpDir = mkdtempSync(join(tmpdir(), "bible-handoff-"));
+    const handoffTmpFile = join(handoffTmpDir, "handoff.bundle.js");
+    let handoffJs;
+    try {
+      execSync(
+        `${esbuildCmd} "${handoffEntryPath}" --bundle --minify --target=es2020 --format=esm --outfile="${handoffTmpFile}"`,
+        { encoding: "utf8", cwd: root, stdio: ["ignore", "pipe", "pipe"] }
+      );
+      handoffJs = readFileSync(handoffTmpFile, "utf8");
+    } catch (err) {
+      console.error("esbuild(login-handoff) failed stderr:", err.stderr || err.message);
+      throw new Error(`esbuild login-handoff entry failed: ${err.message}`);
+    } finally {
+      rmDirRecursive(handoffTmpDir);
+    }
+    const handoffJsFile = `login-handoff.${contentHash(handoffJs)}.js`;
+    writeFileSync(join(outDir, handoffJsFile), handoffJs, "utf8");
+    writeFileSync(join(outDir, "login-handoff.html"), readFileSync(handoffHtmlPath, "utf8")
+      .replace(SCRIPT_RE, `<script type="module" src="/${handoffJsFile}"></script>`)
+      .replace(CSS_RE, `<link rel="stylesheet" href="/${cssFile}">`), "utf8");
+  }
   console.log("DEBUG: emitBundle complete!");
 
   return { jsFile, cssFile, tailwindFile, supabaseFile: supabaseVendor ? supabaseVendor.file : null };

@@ -224,7 +224,7 @@ describe("提示卡", () => {
   it("zh-Hant 的文案也不提帳號、合併，而且和程式內的預設相同", () => {
     const copy = readFileSync("js/copy/zh-Hant.js", "utf8");
     const block = copy.slice(copy.indexOf("recoverBody:"), copy.indexOf("memberHub:"));
-    const texts = block.slice(0, block.indexOf("loginMethodHint:"));
+    const texts = block.slice(0, block.indexOf("loginRetryHint:"));
     expect(texts).not.toMatch(/帳號|合併/);
     const hintSource = readFileSync("js/modules/account-switch-hint.mjs", "utf8");
     expect(hintSource).toContain("你之前在這台裝置上是用 {account} 登入的");
@@ -590,7 +590,7 @@ describe("登入舊的方式回來", () => {
       expect(planRecoveryConfirmBody(claims)).toMatch(/^你已完成身分確認/);
     }
     const copy = readFileSync("js/copy/zh-Hant.js", "utf8");
-    const block = copy.slice(copy.indexOf("confirmTitle:"), copy.indexOf("loginMethodHint:"));
+    const block = copy.slice(copy.indexOf("confirmTitle:"), copy.indexOf("loginRetryHint:"));
     expect(block).toContain("確認找回");
     expect(block).not.toMatch(/帳號|合併/);
   });

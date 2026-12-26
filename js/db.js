@@ -76,8 +76,9 @@ import {
   launchMemberHubContinue
 } from './login-onboarding-gate.mjs';
 import { maybeAutoRedirectToSso } from './login-auto-redirect.mjs';
+import { renderLoginExamEntry } from './login-exam-entry.mjs';
 import { clearPageLoginError, LOGIN_FLOW_STARTED_AT_KEY, setPageLoginError } from './login-retry-hint.mjs';
-import { rememberLoginMethod, renderLoginMethodHint } from './login-method-memory.mjs';
+import { rememberLoginMethod } from './login-method-memory.mjs';
 import { renderStandaloneLoginHint } from './standalone-login-hint.mjs';
 import { abandonPlanRecovery, finishPlanRecoveryAfterCallback } from './plan-recovery.mjs';
 import { SESSION_EXPIRED_MESSAGE, isAuthExpiredError } from './copy/auth-messages.mjs';
@@ -635,8 +636,12 @@ const db = {
         state.isSupabaseMode = true;
 
         // Update Status Badge
-        statusBadge.className = "status-badge online";
-        statusBadge.querySelector(".status-text").textContent = "線上模式";
+        // 獨立頁（exam.html、grade.html）沒有這個元件；這裡出錯的話，後面的登入判斷整段都不會跑（#789）。
+        if (statusBadge) {
+          statusBadge.className = "status-badge online";
+          const statusLabel = statusBadge.querySelector(".status-text");
+          if (statusLabel) statusLabel.textContent = "線上模式";
+        }
         if (placeholder) placeholder.classList.add("hidden");
 
         const hasOAuthCallback = urlParams.has("code") || urlParams.has("state") || urlParams.has("error") || urlParams.has("error_description");
@@ -1458,11 +1463,19 @@ const db = {
 
   // token \u5931\u6548\uff08\u88ab Logto \u62d2\u7d55\u3001nlc-session 401\uff09\uff1a\u767b\u5165\u904e\u7684\u4eba\u76f4\u63a5\u8f49 SSO\uff0c5 \u5206\u9418\u5167\u7b2c\u4e8c\u6b21\u624d\u986f\u793a\u767b\u5165\u5361\uff08#645\uff09\u3002
   showSessionLostGate(message = SESSION_EXPIRED_MESSAGE) {
+    if (!this._hasLoginGate()) return;
     if (this.autoRedirectToSso()) return;
     this.showConnectionError(message);
   },
 
+  // 考試頁、批改頁沒有登入卡：登入由 standalone-login.mjs 處理。這裡不能轉走——
+  // 會回到首頁而不是考卷，作答中的人也會被帶離考卷（存檔、交卷用考卷憑證，不需要登入）（#789）。
+  _hasLoginGate() {
+    return !!document.getElementById("login-gate");
+  },
+
   autoRedirectToSso() {
+    if (!this._hasLoginGate()) return false;
     return maybeAutoRedirectToSso({ beforeLaunch: () => this.showSignInGate() });
   },
 
@@ -1541,7 +1554,9 @@ const db = {
     }
   },
 
+  authNavigationStarted: false,
   _navigateForAuth(url) {
+    this.authNavigationStarted = true;
     window.location.assign(url);
   },
 
@@ -1659,9 +1674,10 @@ const db = {
       buttonEl.dataset.loginGateMode = card.mode;
       buttonEl.dataset.loginGateReason = "";
     }
-    // 這張不是登入：不提醒上次的登入方式、不顯示換帳號
-    loginGate.querySelectorAll("[data-login-method-hint], [data-login-retry-hint], [data-login-switch-account], [data-login-standalone-hint]")
+    // 這張不是登入：不提示再登入一次、不顯示換帳號
+    loginGate.querySelectorAll("[data-login-retry-hint], [data-login-switch-account]")
       .forEach((el) => el.classList.add("hidden"));
+    renderStandaloneLoginHint(loginGate, { visible: false });
   },
 
   // 一般登入畫面（歡迎詞＋登入按鈕），跟第一次來的人看到的一樣。
@@ -1701,8 +1717,8 @@ const db = {
     document.getElementById("login-gate-refresh-actions")?.classList.add("hidden");
     document.getElementById("gate-status-container")?.classList.remove("hidden");
     const loginGate = document.getElementById("login-gate");
-    renderLoginMethodHint(loginGate);
     renderStandaloneLoginHint(loginGate);
+    void renderLoginExamEntry(loginGate, { visible: false });
 
     const btnGoogleGate = document.getElementById("btn-gate-google-login");
     if (btnGoogleGate) {

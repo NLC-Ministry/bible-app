@@ -83,6 +83,47 @@ export function createSessionStore(config, fetchImpl = fetch) {
     },
     async revoke(tokenHash, reason = "logout") {
       return rpc("app_session_revoke", { p_token_hash: tokenHash, p_reason: reason });
+    },
+    // #787 主畫面 App 用 LINE 登入（supabase/migrations/*_app_login_handoffs.sql）
+    async storeHandoff({ challengeHash, approveTokenHash, profileId, logtoSub, refreshTokenEnc, memberSnapshot }) {
+      return rpc("app_login_handoff_store", {
+        p_challenge_hash: challengeHash,
+        p_approve_token_hash: approveTokenHash,
+        p_profile_id: profileId,
+        p_logto_sub: logtoSub,
+        p_refresh_token_enc: refreshTokenEnc,
+        p_member_snapshot: memberSnapshot
+      });
+    },
+    async getHandoff(approveTokenHash) {
+      const rows = await rpc("app_login_handoff_get", { p_approve_token_hash: approveTokenHash });
+      return Array.isArray(rows) ? rows[0] || null : null;
+    },
+    async approveHandoff(approveTokenHash, loginId) {
+      return rpc("app_login_handoff_approve", { p_approve_token_hash: approveTokenHash, p_login_id: loginId });
+    },
+    async claimHandoff(challengeHash, tokenHash, userAgent) {
+      return rpc("app_login_handoff_claim", {
+        p_challenge_hash: challengeHash,
+        p_token_hash: tokenHash,
+        p_user_agent: userAgent || null
+      });
+    },
+    // 登出時作廢：直接刪掉暫存的登入。刪除和 app_login_handoff_claim 搶同一個列鎖，兩種順序都安全：
+    // 領取先完成 → 登出接著撤銷那個 session；刪除先完成 → 途中的領取找不到列，建不了 session。
+    async cancelHandoff(challengeHash) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
+      try {
+        const response = await fetchImpl(`${config.supabaseUrl}/rest/v1/app_login_handoffs?challenge_hash=eq.${encodeURIComponent(challengeHash)}`, {
+          method: "DELETE",
+          headers: { ...serviceRoleHeaders(config.serviceRoleKey), Prefer: "return=minimal" },
+          signal: controller.signal
+        });
+        if (!response.ok) throw Object.assign(new Error("handoff_cancel_failed"), { status: response.status });
+      } finally {
+        clearTimeout(timer);
+      }
     }
   };
 }
