@@ -99,6 +99,9 @@ describe("主畫面 App 的登入卡", () => {
     expect(q("data-login-line-text").textContent).toContain("按「是」");
     expect(q("data-login-line-chrome").getAttribute("href")).toBe(`googlechromes://${HOST}/api/auth/login?handoff=c1&app=browser`);
     for (const name of ["code", "text", "chrome"]) expect(hidden(q(`data-login-line-${name}`))).toBe(false);
+    // Chrome 要看得出來是按鈕，不是一行文字連結
+    expect(q("data-login-line-chrome").textContent).toBe("改用 Chrome");
+    expect(q("data-login-line-chrome").classList.contains("secondary-btn")).toBe(true);
   });
 
   it("連結還沒拿到就按：請會友稍等，拿到後再按一次就能開", async () => {

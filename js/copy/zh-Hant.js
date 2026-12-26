@@ -150,7 +150,7 @@ window.APP_COPY = {
   // #787：主畫面 App 的「用 LINE 登入」（js/login-handoff.mjs）與 Safari 裡的確認頁（js/login-handoff-page.mjs）。
   loginLineHandoff: {
     open: "用 LINE 登入",
-    chrome: "我平常用 Chrome",
+    chrome: "改用 Chrome",
     other: "用其他方式登入",
     preparing: "正在準備，請稍等一下。",
     ready: "準備好了，請再按一次「用 LINE 登入」。",
