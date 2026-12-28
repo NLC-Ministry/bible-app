@@ -97,6 +97,7 @@ const state = {
   activePlan: null,
   planDetailOpen: false,
   activePlans: [], // Array of multiple joined plans
+  ownPlansLoaded: false, // true = the server has answered with this member's plan list (an empty activePlans is real, not still loading)
   adminManagementPlan: null, // Plan currently selected in 系統管理 → 計畫篩選; kept separate from activePlan so browsing plans as admin never changes the member's own active plan (home dashboard, resume-reading, etc.)
   readingLogs: [], // Array of { book: string, chapter: number, read_at: string, plan_id?: string, presetKey?: string }
   // #474 打卡紀錄按需載入：readingLogs 涵蓋哪些計畫（js/data/reading-log-scope.mjs），

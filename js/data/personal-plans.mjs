@@ -25,17 +25,29 @@ function isDateKey(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ""));
 }
 
-function addDays(dateKey, days) {
+export function addDays(dateKey, days) {
   const [year, month, day] = dateKey.split("-").map(Number);
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
-function dayCount(startKey, endKey) {
+export function dayCount(startKey, endKey) {
   const toUtc = key => {
     const [year, month, day] = key.split("-").map(Number);
     return Date.UTC(year, month - 1, day);
   };
   return Math.round((toUtc(endKey) - toUtc(startKey)) / 86400000) + 1;
+}
+
+// 日期鍵是星期幾（0＝週日），跟裝置時區無關。
+export function weekdayOf(dateKey) {
+  const [year, month, day] = dateKey.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+}
+
+// 休息星期：0～6 的整數、去重、排序（資料庫要求數量＝7 − 每週讀經天數）。
+export function normalizeRestWeekdays(value) {
+  return [...new Set((Array.isArray(value) ? value : []).map(Number)
+    .filter(day => Number.isInteger(day) && day >= 0 && day <= 6))].sort((a, b) => a - b);
 }
 
 export function isPersonalPlan(plan) {
@@ -102,30 +114,40 @@ export function buildPersonalPlanFields(input = {}, todayISO = taipeiTodayISO())
     endDate = addDays(startDate, days - 1);
   }
 
-  return {
-    ok: true,
-    fields: {
-      name,
-      start_date: startDate,
-      end_date: endDate,
-      target_books: books,
-      is_fixed: isFixed
-    }
+  const fields = {
+    name,
+    start_date: startDate,
+    end_date: endDate,
+    target_books: books,
+    is_fixed: isFixed
   };
+  // 休息星期（#801）是選填：沒給就不動這兩欄（新增時預設每天讀，編輯時維持原本的安排）。
+  if (Array.isArray(input.restWeekdays)) {
+    const rest = normalizeRestWeekdays(input.restWeekdays);
+    if (rest.length === 7) return { ok: false, message: "一週至少要選一天讀經。" };
+    const span = Math.min(7, dayCount(startDate, endDate));
+    const hasReadingDay = Array.from({ length: span }, (_, offset) => weekdayOf(addDays(startDate, offset)))
+      .some(day => !rest.includes(day));
+    if (!hasReadingDay) return { ok: false, message: "這段日期都是休息日，請調整日期。" };
+    fields.reading_days_per_week = 7 - rest.length;
+    fields.rest_weekdays = rest;
+  }
+
+  return { ok: true, fields };
 }
 
 // 新增時寫進 reading_plans 的整列。user_id 正式站由 nlc-data 強制成呼叫者。
 export function buildPersonalPlanInsert(userId, fields) {
   return {
     user_id: userId,
+    reading_days_per_week: 7,
+    rest_weekdays: [],
     ...fields,
     is_personal: true,
     global_plan_id: null,
     preset_key: null,
     current_round: 1,
-    upgrade_prompt_handled: false,
-    reading_days_per_week: 7,
-    rest_weekdays: []
+    upgrade_prompt_handled: false
   };
 }
 

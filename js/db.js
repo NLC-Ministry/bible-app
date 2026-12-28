@@ -2342,6 +2342,7 @@ const db = {
         state.activePlan = null;
         state.activePlans = [];
       }
+      if (!fromSnapshot) state.ownPlansLoaded = true;
       // #677：計畫清單真的拿到了才記登入方式；要靠它判斷是不是分裂開出來的空帳號。
       if (user.oidc && !fromSnapshot) {
         rememberLoginMethod({
@@ -2548,6 +2549,7 @@ const db = {
         state.readingLogScope = null;
         state.readingLogDigest = null;
         state.activePlans = [];
+        state.ownPlansLoaded = false;
         state.activePlan = null;
         if (typeof updateAdminNavVisibility === 'function') {
           updateAdminNavVisibility();

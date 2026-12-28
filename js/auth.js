@@ -335,6 +335,7 @@ const auth = {
     state.readingLogScope = null;
     state.readingLogDigest = null;
     state.activePlans = [];
+    state.ownPlansLoaded = false;
     state.activePlan = null;
     state.currentProfileId = null;
     state.profileLockedFields = [];

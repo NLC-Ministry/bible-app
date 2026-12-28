@@ -25,6 +25,7 @@ import { isPlanProgressLocked } from "../data/plan-progress-availability.mjs";
 import { hasPastoralZone, isAwaitingMemberHubReview } from "../data/pastoral-zone-gate.mjs";
 import { canCreatePersonalPlan, isPersonalPlan, personalPlanErrorMessage } from "../data/personal-plans.mjs";
 import { openPersonalPlanDialog } from "./personal-plan-dialog.mjs";
+import { openPersonalPlanStartDialog } from "./personal-plan-start-dialog.mjs";
 import { applyDeletePlanButtonKind } from "./plan-options-menu.mjs";
 import {
   countLateCompletedDays,
@@ -818,15 +819,31 @@ function updatePersonalPlanButtonState() {
   button.setAttribute("aria-disabled", full ? "true" : "false");
   button.classList.toggle("is-disabled", full);
   button.title = full ? PERSONAL_PLAN_LIMIT_MESSAGE : "新增個人計畫";
+  // #801：探索計畫最上面的「自己安排讀經」卡片，同一套規則。
+  const card = document.getElementById("personal-plan-entry");
+  if (card) forceHidden(card, !state.isSupabaseMode);
+  document.getElementById("btn-personal-plan-entry")?.setAttribute("aria-disabled", full ? "true" : "false");
 }
 
+// 所有入口（＋、探索計畫的卡片、首頁）共用；開著或正在建立時再按一次不重開。
+let personalPlanCreating = false;
 async function createPersonalPlanFromDialog() {
+  if (personalPlanCreating) return;
+  personalPlanCreating = true;
+  try {
+    await runPersonalPlanCreation();
+  } finally {
+    personalPlanCreating = false;
+  }
+}
+
+async function runPersonalPlanCreation() {
   if (typeof db === "undefined" || typeof db.createPersonalPlan !== "function") return;
   if (!canCreatePersonalPlan(state.activePlans)) {
     showToast(PERSONAL_PLAN_LIMIT_MESSAGE);
     return;
   }
-  const input = await openPersonalPlanDialog();
+  const input = await openPersonalPlanStartDialog();
   if (!input) return;
   loader.show("正在建立個人計畫...");
   let result;
@@ -841,6 +858,8 @@ async function createPersonalPlanFromDialog() {
     return;
   }
   showToast("個人計畫已建立。");
+  // 建立途中已經切到別的分頁：不要把共用的 activePlan 換成新計畫。
+  if (typeof appRouter !== "undefined" && appRouter.currentTab && appRouter.currentTab !== "plan-view") return;
   if (result.plan) {
     await openJoinedPlanProgress(result.plan);
   } else {
@@ -1100,14 +1119,15 @@ function initPlanControls() {
     });
   }
 
-  const addPersonalPlanButton = document.getElementById("btn-add-personal-plan");
-  if (addPersonalPlanButton && !addPersonalPlanButton.dataset.listenerBound) {
+  ["btn-add-personal-plan", "btn-personal-plan-entry"].forEach(id => {
+    const addPersonalPlanButton = document.getElementById(id);
+    if (!addPersonalPlanButton || addPersonalPlanButton.dataset.listenerBound) return;
     addPersonalPlanButton.dataset.listenerBound = "true";
     addPersonalPlanButton.addEventListener("click", event => {
       event.preventDefault();
       void createPersonalPlanFromDialog();
     });
-  }
+  });
 
   // Abandon Plan Button inside options dropdown
   const deleteBtn = document.getElementById("delete-plan-btn");
@@ -5480,7 +5500,7 @@ window.initPlanControls = init;
 if (typeof renderPlanView === 'function') {
   window.renderPlanView = renderPlanView;
 }
-export { renderPlanView, showDiscoverPlans };
+export { renderPlanView, showDiscoverPlans, createPersonalPlanFromDialog };
 // 給 plan-admin.js（管理員專用 chunk）用。
 export { renderPresetPlansList, renderJoinedPlansList, renderPlanScheduleTracker };
 
