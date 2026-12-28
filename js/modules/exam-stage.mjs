@@ -48,6 +48,13 @@ export function formatExamTime(iso) {
   return `${parts.month}/${parts.day}（${WEEKDAYS[EN_WEEKDAYS.indexOf(parts.weekday)]}）${parts.hour}:${parts.minute}`;
 }
 
+// 統計頁上那一句「何時計分」（#797）：正式作答等收卷才統一計分，只在還沒收卷時顯示。
+// 不寫「截止前都沒有分數」：超過作答時限沒交的人，可能提早被收卷計分。
+export function examScoringNoteText(status, hasShort) {
+  if (status !== "published") return "";
+  return `選擇題等會在截止後自動計分${hasShort ? "，簡答題需要人工批改" : ""}。`;
+}
+
 // 進度條旁邊那一句「下一步」
 export function examNextStepText(stage, paper, { checklistDone = false, officialAttemptCount = 0 } = {}) {
   const openAt = formatExamTime(paper?.open_at ?? paper?.openAt);

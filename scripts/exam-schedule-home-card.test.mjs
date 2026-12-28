@@ -144,7 +144,7 @@ describe("migration: rehearsal attempts while preparing or scheduled, cleared at
 
 describe("admin UI (#298)", () => {
   it("derives the stage with the shared examStage (#300, see exam-stage.test.mjs)", () => {
-    expect(exam).toContain('import { EXAM_STAGES, examStage, examNextStepText, formatExamTime } from "./exam-stage.mjs";');
+    expect(exam).toContain('import { EXAM_STAGES, examStage, examNextStepText, examScoringNoteText, formatExamTime } from "./exam-stage.mjs";');
     expect(exam).toContain("const stage = examStage(paper);");
   });
 

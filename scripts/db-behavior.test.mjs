@@ -3419,6 +3419,18 @@ describe("首頁測驗卡片（#675：不再執行關卷寫入，到時間仍立
     });
   });
 
+  it("管理員試作過，開放後首頁仍能進入正式作答——首頁是管理員唯一的作答入口（#797）", async () => {
+    await withExam(async (tx, seed) => {
+      await seed(async () => {
+        await onlyPaper(tx, EX.paper);
+        await seedExamAttempt(tx, EX.rehearsal, EX.paper, ids.admin, { status: "graded", isTest: true });
+      });
+      expect((await homeExams(tx, ids.admin))[0]).toMatchObject({
+        paperId: EX.paper, stage: "open", canEnter: true, myAttemptStatus: null, officialAttemptId: null
+      });
+    });
+  });
+
   it("已排程未開放：顯示 scheduled，不能進入", async () => {
     await withExam(async (tx, seed) => {
       await seed(async () => {

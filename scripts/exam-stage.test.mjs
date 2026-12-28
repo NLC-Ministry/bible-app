@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { EXAM_STAGES, examNextStepText, examStage, formatExamTime } from "../js/modules/exam-stage.mjs";
+import { EXAM_STAGES, examNextStepText, examScoringNoteText, examStage, formatExamTime } from "../js/modules/exam-stage.mjs";
 
 // #300（大測驗 R3，屬於 #297）：五格進度條＋一顆主按鈕＋用語統一。
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -108,5 +108,30 @@ describe("terminology (#300)", () => {
     const codeOnly = exam.split("\n").filter(line => !line.trim().startsWith("//")).join("\n");
     expect(codeOnly).not.toContain("公告");
     expect(codeOnly).not.toContain("預告");
+  });
+});
+
+describe("examScoringNoteText：作答中的統計頁說明何時計分（#797）", () => {
+  it("作答中、有簡答題：自動計分的時間＋簡答要人工批改", () => {
+    expect(examScoringNoteText("published", true)).toBe("選擇題等會在截止後自動計分，簡答題需要人工批改。");
+  });
+
+  it("作答中、沒有簡答題：不提簡答題", () => {
+    expect(examScoringNoteText("published", false)).toBe("選擇題等會在截止後自動計分。");
+  });
+
+  it("收卷後（含已公布，狀態都是 closed）和狀態不明時不顯示", () => {
+    expect(examScoringNoteText("closed", true)).toBe("");
+    expect(examScoringNoteText("draft", true)).toBe("");
+    expect(examScoringNoteText(undefined, true)).toBe("");
+  });
+
+  it("統計頁把說明放在數字方塊上方，狀態用統計資料自己回傳的", () => {
+    const fn = exam.slice(exam.indexOf("async function renderExamStats("));
+    const call = fn.indexOf("examScoringNoteText(d.paper && d.paper.status, hasShort)");
+    const note = fn.indexOf("${scoringNote ?");
+    expect(call).toBeGreaterThan(-1);
+    expect(note).toBeGreaterThan(call);
+    expect(note).toBeLessThan(fn.indexOf('<div class="exam-stats__tiles">'));
   });
 });
