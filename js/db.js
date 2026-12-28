@@ -58,9 +58,11 @@ import {
 } from './data/personal-plans.mjs';
 import { getUserOnboardingBlock } from './member-journey.mjs';
 import { BOOT_ACTIONS } from './auth/boot-state.mjs';
-import { fetchAuthSession, recordSilentUpgradeError, resolveBootAction } from './auth/boot-session.mjs';
+import { fetchAuthSession, isNewLoginOffCached, recordSilentUpgradeError, resolveBootAction } from './auth/boot-session.mjs';
 import { clearPendingLogout, hasPendingLogout, postAuthLogout } from './auth/app-ticket.mjs';
 import { getBootCardCopy } from './auth/boot-copy.mjs';
+import { takeBridgeParams } from './auth/bridge-params.mjs';
+import { clearLoginReturned, hasLoginReturned } from './auth/login-return.mjs';
 import { globalPlanScheduleFields, resolveGlobalPlanCampaign } from '../supabase/functions/_shared/progress/plan-schedule.mjs';
 import {
   OFFLINE_IDENTITY_KEY,
@@ -75,7 +77,7 @@ import {
   getLoginGateCopy,
   launchMemberHubContinue
 } from './login-onboarding-gate.mjs';
-import { maybeAutoRedirectToSso } from './login-auto-redirect.mjs';
+import { isEmbeddedBrowser, markAutoSsoRedirect, maybeAutoRedirectToSso } from './login-auto-redirect.mjs';
 import { renderLoginExamEntry } from './login-exam-entry.mjs';
 import { clearPageLoginError, LOGIN_FLOW_STARTED_AT_KEY, setPageLoginError } from './login-retry-hint.mjs';
 import { rememberLoginMethod } from './login-method-memory.mjs';
@@ -459,6 +461,8 @@ const db = {
   // "trust a recently-verified local identity" logic either way — only
   // the offline-specific chrome/lock differs.
   applyCachedIdentitySnapshot({ markAsOffline }) {
+    // 剛登入回來、還沒問到伺服器是誰：本機的快照可能是上一個人的，不能先拿來開畫面（#798）。
+    if (this.signInUnconfirmed) return false;
     const identity = this._readUsableOfflineIdentity();
     if (!identity) return false;
 
@@ -510,7 +514,8 @@ const db = {
   },
 
   // Initialize Supabase Connection
-  async init() {
+  // bridged：獨立頁已經先把 LINE 轉瀏覽器的參數取走時，告訴這裡「這次是轉過來的」（#798）。
+  async init({ bridged = false } = {}) {
     const urlParams = new URLSearchParams(window.location.search);
     const returnedWithAuthError = urlParams.has("auth_error");
     const hostname = window.location.hostname;
@@ -569,7 +574,7 @@ const db = {
         if (appSession && btnNlcGate.dataset.loginGateReason === "member_not_registered") {
           if (mode === "retry-sync") {
             btnNlcGate.disabled = true;
-            auth.startInteractiveLogin({ intent: "login", returnTo: BIBLE_HUB_CONTINUE_RETURN_TO });
+            auth.startInteractiveLogin({ intent: "login", returnTo: BIBLE_HUB_CONTINUE_RETURN_TO }, { trigger: "recheck" });
             return;
           }
           if (mode === "hub-continue") {
@@ -608,7 +613,7 @@ const db = {
           return;
         }
         if (typeof authLaunch !== "undefined" && typeof authLaunch.startInteractiveAuth === "function") {
-          authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/" });
+          authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/", trigger: "button" });
         } else if (typeof auth !== "undefined") {
           auth.login();
         } else {
@@ -648,6 +653,14 @@ const db = {
         // 上次按了找回計畫卻沒有回來（#664）：這次的登入流程不留到下一步。
         if (!hasOAuthCallback) abandonPlanRecovery();
 
+        // #798：從 LINE 轉過來的接續登入參數先取出、從網址拿掉，登入狀態確認後才決定要不要接續。
+        const bridge = hasOAuthCallback ? { bridged: false, continuation: null } : takeBridgeParams();
+        if (bridged) bridge.bridged = true;
+        // #798：剛從登入頁成功回來。確認伺服器說的是誰之前，不用本機留著的登入資料。
+        // 登入後又登出、伺服器還沒撤銷成功的不算。
+        const justSignedIn = !hasOAuthCallback && hasLoginReturned() && !hasPendingLogout(localStorage);
+        this.signInUnconfirmed = justSignedIn;
+
         if (navigator.onLine === false && this.tryRestoreOfflineSession()) {
           return true;
         }
@@ -658,9 +671,13 @@ const db = {
         // 放在「從瀏覽器接續登入」之前：接續時就知道該走新登入還是舊登入。
         // 剛從舊版 Logto 登入回來（有 code／state）不問：讓下面的 handleCallback 收尾。
         // 已經在用的裝置：會員狀態的重查在開機完成後背景做（app.js 呼叫 refreshAppSessionState）。
+        // 剛登入回來的一定要問：本機的標記可能是上一個人的。
         if (!hasOAuthCallback && typeof auth !== "undefined" && typeof auth.isAppSessionActive === "function") {
-          if (!auth.isAppSessionActive()) {
-            const appBoot = await this._bootAppSession();
+          if (justSignedIn || !auth.isAppSessionActive()) {
+            const appBoot = await this._bootAppSession({
+              justSignedIn,
+              allowSilentUpgrade: !(bridge.bridged && isEmbeddedBrowser())
+            });
             if (appBoot !== undefined) return appBoot;
           } else {
             // 網址上的 /?auth_error=… 不留著（重新整理不會再看到）
@@ -668,11 +685,16 @@ const db = {
           }
         }
 
-        if (!hasOAuthCallback && typeof authLaunch !== "undefined" && typeof authLaunch.maybeResumeInteractiveAuthFromBridge === "function") {
-          const resumed = await authLaunch.maybeResumeInteractiveAuthFromBridge();
-          if (resumed) {
-            return false;
-          }
+        // 從 LINE 轉到瀏覽器：沒登入才接續。問不到伺服器時不接續，他可能其實登入著（#798）。
+        // 上次登出還沒撤銷成功時也不接續：自動去登入會先把「待登出」的標記清掉。
+        if (bridge.continuation && !justSignedIn && !hasPendingLogout(localStorage)
+          && typeof auth !== "undefined" && typeof authLaunch !== "undefined" && typeof authLaunch.resumeFromBridge === "function"
+          && (auth.isAppLoginAvailable?.() || isNewLoginOffCached(localStorage))
+          && authLaunch.resumeFromBridge(bridge.continuation, { signedIn: auth.isLoggedIn() })) {
+          // 按返回回來時看到登入卡，不會又自動轉去登入
+          markAutoSsoRedirect();
+          this.showSignInGate();
+          return false;
         }
 
         // 快速啟動聖經不再走這裡：開著時 index.html 一開頭就轉到獨立讀經頁 /read（#416）。
@@ -763,8 +785,9 @@ const db = {
 
         // #645：token 已失效（被拒時清掉了）但這台裝置登入過 → 直接轉 SSO，不先顯示登入卡；
         // 上次確認身分超過 14 天就先顯示登入卡（#677，見 login-auto-redirect.mjs）。
-        // 剛從 Logto 回來（取消或失敗）不轉，免得又被送回去。
-        if (!hasOAuthCallback && !returnedWithAuthError && typeof auth !== "undefined" && !auth.isLoggedIn() && this.autoRedirectToSso()) {
+        // 剛從 Logto 回來（取消或失敗、或成功了但瀏覽器沒收下 cookie）不轉，免得又被送回去。
+        // 從 LINE 轉過來的由上面的接續決定，這裡不再轉一次。
+        if (!hasOAuthCallback && !returnedWithAuthError && !justSignedIn && !bridge.bridged && typeof auth !== "undefined" && !auth.isLoggedIn() && this.autoRedirectToSso()) {
           return false;
         }
 
@@ -1249,6 +1272,8 @@ const db = {
 
   async syncNlcSessionWithSupabase(force = false) {
     if (typeof auth === "undefined" || !auth.isLoggedIn()) return null;
+    // 還沒確認這次是誰登入的（#798）：暫存和本機的登入標記都可能是上一個人的
+    if (this.signInUnconfirmed) return null;
 
     const cachedExpiresAt = Number(localStorage.getItem("nlc_edge_session_expires_at") || "0");
     const cachedProfile = localStorage.getItem("nlc_supabase_profile");
@@ -1481,7 +1506,9 @@ const db = {
 
   // #738：還沒在用新登入的裝置開機時問一次伺服器（判斷見 js/auth/boot-state.mjs）。
   // 回傳 true／false＝init() 的結果；undefined＝繼續原本的流程（舊路徑或已啟用的新 session）。
-  async _bootAppSession() {
+  // justSignedIn：剛從登入頁成功回來（#798），問不到伺服器時請他再試一次，不是叫他再登入一次。
+  signInUnconfirmed: false,
+  async _bootAppSession({ justSignedIn = false, allowSilentUpgrade = true } = {}) {
     if (typeof auth.getAppTicketClient !== "function") return undefined;
     window.__bootMark?.("app-session-check-start");
     const online = navigator.onLine !== false;
@@ -1511,13 +1538,38 @@ const db = {
         location: window.location,
         navigate: (url) => this._navigateForAuth(url),
         pendingLogout,
-        wasOnAppSession: this._offlineIdentityIsAppSession()
+        wasOnAppSession: this._offlineIdentityIsAppSession(),
+        justSignedIn,
+        allowSilentUpgrade
       });
     } catch (err) {
       console.warn("[auth] app session check failed; using the existing sign-in path", err);
+      if (justSignedIn) {
+        this._showBootOfflineCard({ justSignedIn });
+        return false;
+      }
       return undefined;
     }
     window.__bootMark?.("app-session-check-done");
+    // 分不清現在是誰登入的：跟剛登入回來一樣，確認之前不用本機的資料（#798）
+    if (decision.reason === "profile_mismatch") {
+      justSignedIn = true;
+      this.signInUnconfirmed = true;
+    }
+    if (justSignedIn && decision.action !== BOOT_ACTIONS.OFFLINE) {
+      // 有明確答案了
+      this.signInUnconfirmed = false;
+      clearLoginReturned();
+      // 沒登入成功：本機留著的標記是之前的登入，跟著作廢
+      if (!decision.useAppSession) auth.deactivateAppSession();
+      // 留著的舊版登入可能是另一個人的，不能拿來頂替
+      if (decision.action === BOOT_ACTIONS.LOGIN_CARD) {
+        auth._retireLegacyTokens();
+        // 他重新整理時也不要馬上又自動轉一次
+        markAutoSsoRedirect();
+      }
+    }
+    if (decision.useAppSession) this._dropOtherMemberCache(decision.profileId);
     if (decision.loginAvailable) auth.setAppLoginAvailable(true);
 
     // 剛才的新登入被伺服器以「帳號停用」擋下：顯示無法使用，不是登入卡（進得去的話就照常進）
@@ -1546,11 +1598,21 @@ const db = {
       case BOOT_ACTIONS.OFFLINE:
         // 連不上又沒有任何登入憑證：有身分快照就離線讀，沒有就說暫時連不上（不叫登入）
         if (this.tryRestoreOfflineSession()) return true;
-        this._showBootOfflineCard();
+        this._showBootOfflineCard({ justSignedIn });
         return false;
       default:
         // LOGIN_CARD／LEGACY：原本的流程（沒有 token 會顯示登入卡；登入按鈕依 loginAvailable 走新或舊登入）
         return undefined;
+    }
+  },
+
+  // 10 分鐘的會員資料暫存沒有記是誰的：跟伺服器說的不是同一個人就丟掉，重新同步。
+  _dropOtherMemberCache(profileId) {
+    let cachedId = null;
+    try { cachedId = JSON.parse(localStorage.getItem("nlc_supabase_profile") || "null")?.id || null; } catch (_) {}
+    if (cachedId && cachedId === profileId) return;
+    for (const key of ["nlc_edge_session_expires_at", "nlc_supabase_profile", "nlc_profile_locked_fields"]) {
+      try { localStorage.removeItem(key); } catch (_) {}
     }
   },
 
@@ -1581,7 +1643,7 @@ const db = {
     if (typeof auth === "undefined" || typeof auth.isAppSessionActive !== "function" || !auth.isAppSessionActive()) {
       return Promise.resolve(null);
     }
-    if (navigator.onLine === false) return Promise.resolve(null);
+    if (navigator.onLine === false || this.signInUnconfirmed) return Promise.resolve(null);
     if (!force) {
       let last = 0;
       try { last = Number(localStorage.getItem(APP_SESSION_CHECKED_KEY) || 0); } catch (_) {}
@@ -1649,10 +1711,11 @@ const db = {
   },
 
   // 開機連不上、也沒有身分快照：說明暫時連不上，按鈕重新整理（getBootCardCopy 的離線卡）。
-  _showBootOfflineCard() {
+  // justSignedIn：剛登入完，說明他已經登入、不用再登入一次（#798）。
+  _showBootOfflineCard({ justSignedIn = false } = {}) {
     const loginGate = document.getElementById("login-gate");
     const appLayout = document.querySelector(".app-layout");
-    const card = getBootCardCopy(BOOT_ACTIONS.OFFLINE);
+    const card = getBootCardCopy(BOOT_ACTIONS.OFFLINE, { justSignedIn });
     if (!loginGate || !card) return;
     applyLoginGateView({
       block: null,
@@ -2383,6 +2446,7 @@ const db = {
   },
 
   async loadUserData(force = false, { skipReadingLogs = false } = {}) {
+    if (this.signInUnconfirmed) return undefined;
     if (force) {
       this._userDataPromise = null;
     }

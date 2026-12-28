@@ -1,9 +1,12 @@
 // #736 /api/auth/* 的處理邏輯。api/auth/*.mjs 只是把 Vercel 的請求轉進來；
 // 相依（設定、fetch、資料表、時間）都可注入，測試不用打真的 Logto／Supabase。
+import { randomUUID } from "node:crypto";
 import { readAuthConfig } from "./config.mjs";
 import {
   FLOW_COOKIE,
   FLOW_MAX_AGE_SEC,
+  LOGIN_RETURNED_COOKIE,
+  LOGIN_RETURNED_MAX_AGE_SEC,
   SESSION_COOKIE,
   clearCookie,
   decodeFlow,
@@ -60,6 +63,11 @@ const FAILURE_DETAILS = new Set([
   "profile_resolution_failed", "invalid_logto_token", "missing_access_token", "timeout", "network"
 ]);
 
+// 登入是怎麼觸發的（前端 buildLoginUrl 的 trigger），只用在登入診斷（#798）。
+const LOGIN_TRIGGERS = new Set([
+  "button", "bridge", "auto", "silent_upgrade", "standalone_auto", "standalone_button", "recheck"
+]);
+
 const NO_STORE = { "Cache-Control": "no-store", Pragma: "no-cache" };
 
 function json(body, status = 200, extraHeaders = {}) {
@@ -84,7 +92,9 @@ export function safeReturnTo(raw) {
   try {
     const url = new URL(value, "https://example.invalid");
     if (url.origin !== "https://example.invalid" || url.pathname.startsWith("/api/")) return "/";
-    return `${url.pathname}${url.search}${url.hash}`;
+    const path = `${url.pathname}${url.search}${url.hash}`;
+    // 整理過的路徑再驗一次開頭
+    return path.startsWith("//") ? "/" : path;
   } catch (_) {
     return "/";
   }
@@ -120,19 +130,51 @@ function loginFailureDetail(error) {
   return /^http_5\d{2}$/.test(error) ? "http_5xx" : "other";
 }
 
-async function errorRedirect(request, store, code, { cookies = [], app = null, error, verifiedSub, handoff = null } = {}) {
+function loginClient(request) {
   const userAgent = request.headers.get("user-agent") || "";
-  const device = loginDevice(userAgent);
-  const inApp = /\bLine\/|FBAN|FBAV|Instagram/i.test(userAgent);
-  const detail = loginFailureDetail(error);
-  console.warn(JSON.stringify({ event: "auth_failure", code, detail, device, in_app: inApp, app }));
+  return { device: loginDevice(userAgent), inApp: /\bLine\/|FBAN|FBAV|Instagram/i.test(userAgent) };
+}
+
+// #798 登入診斷：寫不進去、逾時、函式還沒部署，都不影響登入。
+async function startAttempt(ctx, request, url, { app, handoff }) {
+  const id = randomUUID();
+  const sessionToken = readSessionToken(request);
+  const trigger = url.searchParams.get("from");
   try {
-    await store.recordFailure?.({
-      code, detail, subHash: verifiedSub ? sha256Hex(verifiedSub) : null, device, inApp, app
+    await ctx.store.startAttempt?.({
+      id,
+      trigger: handoff ? "handoff" : LOGIN_TRIGGERS.has(trigger) ? trigger : "unknown",
+      app,
+      ...loginClient(request),
+      cookiePresent: SESSION_COOKIE in parseCookies(request.headers.get("cookie")),
+      tokenHash: sessionToken ? sha256Hex(sessionToken) : null,
+      knownDevice: url.searchParams.get("known") === "1",
+      forcedPrompt: Boolean(handoff) || url.searchParams.get("prompt") === "login"
     });
   } catch (_) {
-    // 紀錄失敗仍要把會友送回登入卡。
+    // 照常登入
   }
+  return id;
+}
+
+async function finishAttempt(store, id, result) {
+  if (!id) return;
+  try {
+    await store.finishAttempt?.(id, result);
+  } catch (_) {
+    // 照常登入
+  }
+}
+
+async function errorRedirect(request, store, code, { cookies = [], app = null, error, verifiedSub, handoff = null, attempt = null } = {}) {
+  const { device, inApp } = loginClient(request);
+  const detail = loginFailureDetail(error);
+  console.warn(JSON.stringify({ event: "auth_failure", code, detail, device, in_app: inApp, app }));
+  const recordFailure = async () => store.recordFailure?.({
+    code, detail, subHash: verifiedSub ? sha256Hex(verifiedSub) : null, device, inApp, app
+  });
+  // 紀錄失敗仍要把會友送回登入卡。
+  await Promise.all([recordFailure().catch(() => {}), finishAttempt(store, attempt, code)]);
   // #787：替主畫面 App 登入時留在確認頁說明，帶著同一個挑戰值可以直接再試。
   if (handoff) return redirect(`${HANDOFF_PAGE}?error=${encodeURIComponent(code)}&h=${encodeURIComponent(handoff)}`, cookies);
   return redirect(`/?auth_error=${encodeURIComponent(code)}`, cookies);
@@ -159,6 +201,7 @@ function notConfigured() {
 // ── GET /api/auth/login ─────────────────────────────────────────────────────
 // ?returnTo=/路徑   登入後回到哪裡
 // ?prompt=login     要 Logto 顯示登入頁（換帳號）；其他值一律忽略
+// ?from=、?known=1  登入診斷（#798）：怎麼觸發的、這台裝置登入過；不影響登入
 // ?handoff=挑戰值   #787：替主畫面 App 登入，完成後到確認頁。一律顯示登入頁，由會友自己按 LINE：
 //                   LINE 文件說 iOS 上用程式轉址可能叫不出 LINE App，所以不用 direct_sign_in 跳過這頁。
 export async function handleLogin(request, deps = {}) {
@@ -170,12 +213,11 @@ export async function handleLogin(request, deps = {}) {
   if (handoff !== null && !verifyChallenge(handoff, ctx.encKey, ctx.now())) {
     return redirect(`${HANDOFF_PAGE}?error=handoff_expired`);
   }
-  let discovery;
-  try {
-    discovery = await getDiscovery(ctx.config.issuer, ctx.fetchImpl, ctx.now());
-  } catch (_) {
-    return errorRedirect(request, ctx.store, "sso_unavailable", { app, handoff });
-  }
+  const [discovery, attempt] = await Promise.all([
+    getDiscovery(ctx.config.issuer, ctx.fetchImpl, ctx.now()).catch(() => null),
+    startAttempt(ctx, request, url, { app, handoff })
+  ]);
+  if (!discovery) return errorRedirect(request, ctx.store, "sso_unavailable", { app, handoff, attempt });
   const flow = {
     state: randomToken(24),
     verifier: randomToken(32),
@@ -183,6 +225,7 @@ export async function handleLogin(request, deps = {}) {
     returnTo: safeReturnTo(url.searchParams.get("returnTo")),
     createdAt: ctx.now(),
     app,
+    attempt,
     ...(handoff ? { handoff } : {})
   };
   const prompt = handoff || url.searchParams.get("prompt") === "login" ? "login consent" : "consent";
@@ -201,14 +244,22 @@ export async function handleCallback(request, deps = {}) {
   const ctx = resolveDeps(deps);
   if (!ctx.config.ok) return notConfigured();
   const url = new URL(request.url);
-  const clearFlow = clearCookie(FLOW_COOKIE, "Lax");
   const flow = decodeFlow(parseCookies(request.headers.get("cookie"))[FLOW_COOKIE]);
+  const state = url.searchParams.get("state");
+  // state 對得上才算這個流程的回呼。同一個瀏覽器先後開始兩次登入、先開始的那次晚回來時，cookie 是另一次的：
+  // 不清掉、不用它的交接資料、也不記到它的結果（#798）。沒用到的 cookie 15 分鐘後自己失效。
+  const ownFlow = Boolean(flow && state === flow.state);
+  const clearFlow = flow && !ownFlow ? [] : [clearCookie(FLOW_COOKIE, "Lax")];
+  const attempt = ownFlow && UUID_RE.test(String(flow.attempt || "")) ? flow.attempt : null;
   const app = loginAppMode(flow?.app);
   // flow cookie 沒有簽章，挑戰值要重驗（在登入頁停太久也會過期）。
-  const challenge = flow?.handoff ? verifyChallenge(flow.handoff, ctx.encKey, ctx.now()) : null;
+  const challenge = ownFlow && flow.handoff ? verifyChallenge(flow.handoff, ctx.encKey, ctx.now()) : null;
   const handoff = challenge ? flow.handoff : null;
-  const fail = (code, diagnostics) => errorRedirect(request, ctx.store, code, { cookies: [clearFlow], app, handoff, ...diagnostics });
-  if (flow?.handoff && !challenge) return redirect(`${HANDOFF_PAGE}?error=handoff_expired`, [clearFlow]);
+  const fail = (code, diagnostics) => errorRedirect(request, ctx.store, code, { cookies: clearFlow, app, handoff, attempt, ...diagnostics });
+  if (ownFlow && flow.handoff && !challenge) {
+    await finishAttempt(ctx.store, attempt, "handoff_expired");
+    return redirect(`${HANDOFF_PAGE}?error=handoff_expired`, clearFlow);
+  }
 
   const logtoError = url.searchParams.get("error");
   if (logtoError) {
@@ -216,8 +267,7 @@ export async function handleCallback(request, deps = {}) {
     return fail(`logto_${LOGTO_FAILURE_CODES.has(logtoError) ? logtoError : "other"}`);
   }
   const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  if (!flow || !code || !state || state !== flow.state) return fail("flow_mismatch");
+  if (!ownFlow || !code) return fail("flow_mismatch");
   if (!Number.isFinite(flow.createdAt) || ctx.now() - flow.createdAt > FLOW_MAX_AGE_SEC * 1000) {
     return fail("flow_expired");
   }
@@ -265,13 +315,17 @@ export async function handleCallback(request, deps = {}) {
         memberSnapshot: snapshot
       });
       // 這個挑戰已經核准過：不能再換人，請會友回 App 重新開始。
-      if (!stored) return redirect(`${HANDOFF_PAGE}?error=handoff_used`, [clearFlow]);
+      if (!stored) {
+        await finishAttempt(ctx.store, attempt, "handoff_used");
+        return redirect(`${HANDOFF_PAGE}?error=handoff_used`, clearFlow);
+      }
     } catch (err) {
       const inactive = String(err?.detail || "").includes("app_session_profile_inactive");
       return fail(inactive ? "account_inactive" : "session_store_unavailable", { verifiedSub: idClaims.sub });
     }
+    await finishAttempt(ctx.store, attempt, "handoff_parked");
     return redirect(`${HANDOFF_PAGE}?h=${encodeURIComponent(handoff)}`, [
-      clearFlow,
+      ...clearFlow,
       serializeCookie(HANDOFF_APPROVE_COOKIE, approveToken, { maxAge: APPROVE_COOKIE_MAX_AGE_SEC })
     ]);
   }
@@ -291,11 +345,14 @@ export async function handleCallback(request, deps = {}) {
     return fail(inactive ? "account_inactive" : "session_store_unavailable", { verifiedSub: idClaims.sub });
   }
 
-  return redirect(flow.returnTo || "/", [
-    clearFlow,
+  await finishAttempt(ctx.store, attempt, "success");
+  // flow cookie 沒有簽章，回去的路徑要重驗
+  return redirect(safeReturnTo(flow.returnTo), [
+    ...clearFlow,
     // 在同一個 App 裡用一般方式登入了：先前按過的「用 LINE 登入」作廢，不會晚點又換帳號。
     clearCookie(HANDOFF_COOKIE),
-    serializeCookie(SESSION_COOKIE, sessionToken, { maxAge: SESSION_MAX_AGE_SEC })
+    serializeCookie(SESSION_COOKIE, sessionToken, { maxAge: SESSION_MAX_AGE_SEC }),
+    serializeCookie(LOGIN_RETURNED_COOKIE, "1", { maxAge: LOGIN_RETURNED_MAX_AGE_SEC, sameSite: "Lax", httpOnly: false })
   ]);
 }
 

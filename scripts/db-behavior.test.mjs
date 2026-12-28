@@ -5975,6 +5975,81 @@ describe("app_login_failures：新登入失敗紀錄（#773）", () => {
   });
 });
 
+describe("app_login_attempts：登入診斷（#798）", () => {
+  const ID = "44444444-4444-4444-8444-444444444444";
+  const PROFILE = "55555555-5555-4555-8555-555555555555";
+  const start = (tx, { id = ID, trigger = "button", cookie = false, hash = null, known = false } = {}) => tx.query(
+    `SELECT public.app_login_attempt_start($1, $2, 'browser', 'ios', false, $3, $4, $5, false)`, [id, trigger, cookie, hash, known]
+  );
+  const one = async (tx) => (await tx.query(`SELECT * FROM public.app_login_attempts WHERE id = $1`, [ID])).rows[0];
+  const session = (tx, column = "", value = "") => tx.exec(`
+    INSERT INTO public.profiles (id, name, role_id) VALUES ('${PROFILE}', '測試', '10000000-0000-4000-8000-000000000001');
+    INSERT INTO public.app_sessions (token_hash, profile_id, logto_sub, last_seen_at, idle_expires_at, absolute_expires_at)
+      VALUES ('${"a".repeat(64)}', '${PROFILE}', 'sub-798', now() - interval '1 day', now() + interval '1 day', now() + interval '2 days');
+    ${column ? `UPDATE ${column === "is_active" ? "public.profiles" : "public.app_sessions"} SET ${column} = ${value} WHERE ${column === "is_active" ? "id" : "profile_id"} = '${PROFILE}';` : ""}`);
+  const withCookie = (column, value) => as("postgres", {}, async tx => {
+    await session(tx, column, value);
+    await tx.exec("SET LOCAL ROLE service_role");
+    await start(tx, { cookie: true, hash: "a".repeat(64), known: true });
+    const row = await one(tx);
+    await tx.exec("RESET ROLE");
+    const seen = (await tx.query(`SELECT last_seen_at < now() - interval '23 hours' AS untouched FROM public.app_sessions WHERE profile_id = '${PROFILE}'`)).rows;
+    return { row, untouched: seen.every(r => r.untouched) };
+  });
+
+  it("有效的登入 cookie 記 valid，而且不更新使用時間", async () => {
+    const { row, untouched } = await withCookie();
+    expect(row).toMatchObject({ trigger_source: "button", app_mode: "browser", device: "ios", cookie_state: "valid", known_device: true, result: null });
+    expect(untouched).toBe(true);
+  });
+
+  it.each([
+    ["revoked_at", "now()"],
+    ["idle_expires_at", "now() - interval '1 minute'"],
+    ["absolute_expires_at", "now() - interval '1 minute'"],
+    ["is_active", "false"]
+  ])("登入已經不能用（%s）記 invalid", async (column, value) => {
+    expect((await withCookie(column, value)).row.cookie_state).toBe("invalid");
+  });
+
+  it("沒帶是 none、格式不對是 invalid、來源不認得是 unknown；結果以成功為準", async () => {
+    await asService(async tx => {
+      await start(tx, { trigger: "x" });
+      expect(await one(tx)).toMatchObject({ trigger_source: "unknown", cookie_state: "none", result: null });
+      await tx.query(`SELECT public.app_login_attempt_finish($1, 'Bad Result')`, [ID]);
+      expect((await one(tx)).result).toBeNull();
+      await tx.query(`SELECT public.app_login_attempt_finish($1, 'code_rejected')`, [ID]);
+      await tx.query(`SELECT public.app_login_attempt_finish($1, 'success')`, [ID]);
+      await tx.query(`SELECT public.app_login_attempt_finish($1, 'flow_mismatch')`, [ID]);
+      expect((await one(tx)).result).toBe("success");
+      const other = "66666666-6666-4666-8666-666666666666";
+      await start(tx, { id: other, cookie: true });
+      expect((await tx.query(`SELECT cookie_state FROM public.app_login_attempts WHERE id = $1`, [other])).rows[0].cookie_state).toBe("invalid");
+    });
+  });
+
+  it("一小時內滿 2000 筆就不再記；90 天前的清掉", async () => {
+    const counts = await as("postgres", {}, async tx => {
+      const seed = (n, age) => tx.exec(`INSERT INTO public.app_login_attempts (id, created_at, trigger_source, cookie_state, known_device, forced_prompt)
+        SELECT gen_random_uuid(), now() - interval '${age}', 'button', 'none', false, false FROM generate_series(1, ${n})`);
+      const count = async () => (await tx.query(`SELECT count(*)::int AS n FROM public.app_login_attempts`)).rows[0].n;
+      await seed(1, "91 days");
+      await seed(1999, "1 minute");
+      await start(tx);
+      const kept = await count();
+      await start(tx, { id: "66666666-6666-4666-8666-666666666666" });
+      return [kept, await count()];
+    });
+    expect(counts).toEqual([2000, 2000]);
+  });
+
+  it.each(["anon", "authenticated"])("%s 不能呼叫也不能讀", async (role) => {
+    await expect(as(role, {}, tx => start(tx))).rejects.toThrow(/permission denied/);
+    await expect(as(role, {}, tx => tx.query(`SELECT public.app_login_attempt_finish($1, 'success')`, [ID]))).rejects.toThrow(/permission denied/);
+    await expect(as(role, {}, tx => tx.query(`SELECT * FROM public.app_login_attempts`))).rejects.toThrow(/permission denied/);
+  });
+});
+
 describe("app_boot_perf：開機效能樣本（#776）", () => {
   const boot = {
     kind: "boot", logged_in: false, snapshot_hit: false, device: "ios", standalone: true,

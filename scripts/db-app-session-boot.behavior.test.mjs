@@ -200,7 +200,7 @@ describe("_bootAppSession", () => {
     window.history.replaceState({}, "", "/?tab=plan");
     expect(await db._bootAppSession()).toBe(false);
     expect(fakeAuth.refreshTokens).toHaveBeenCalledTimes(1);
-    expect(db._navigateForAuth).toHaveBeenCalledWith(`/api/auth/login?returnTo=${encodeURIComponent("/?tab=plan")}&app=browser`);
+    expect(db._navigateForAuth).toHaveBeenCalledWith(`/api/auth/login?returnTo=${encodeURIComponent("/?tab=plan")}&from=silent_upgrade&app=browser`);
     expect(sessionStorage.getItem(SILENT_UPGRADE_GUARD_KEY)).toBeTruthy();
   });
 

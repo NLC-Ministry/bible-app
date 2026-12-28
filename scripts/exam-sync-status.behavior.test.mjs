@@ -217,7 +217,7 @@ describe("登入過期：進頁和開始作答", () => {
     expect(document.getElementById("exam-retry")).toBeNull();
     window.authLaunch = { startInteractiveAuth: vi.fn() };
     relogin().click();
-    expect(window.authLaunch.startInteractiveAuth).toHaveBeenCalledWith({ intent: "login", returnTo: "/exam.html?paper=p1" });
+    expect(window.authLaunch.startInteractiveAuth).toHaveBeenCalledWith({ intent: "login", returnTo: "/exam.html?paper=p1", trigger: "standalone_button" });
   });
 
   it("按開始作答才發現過期：一樣給「重新登入」", async () => {

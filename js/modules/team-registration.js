@@ -791,7 +791,7 @@ import {
         panel.querySelector("[data-team-retry]").onclick = isAuthExpired ? () => {
           close();
           if (typeof authLaunch !== "undefined" && typeof authLaunch.startInteractiveAuth === "function") {
-            authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/" });
+            authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/", trigger: "button" });
           } else if (typeof auth !== "undefined") {
             auth.login();
           }

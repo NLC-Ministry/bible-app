@@ -171,7 +171,7 @@ describe("decideBootAction：signed_out 與舊使用者悄悄升級", () => {
       returnPath: "/read?book=JHN&chapter=3"
     });
     expect(result.action).toBe(BOOT_ACTIONS.SILENT_UPGRADE);
-    expect(result.url).toBe(`/api/auth/login?returnTo=${encodeURIComponent("/read?book=JHN&chapter=3")}`);
+    expect(result.url).toBe(`/api/auth/login?returnTo=${encodeURIComponent("/read?book=JHN&chapter=3")}&from=silent_upgrade`);
   });
 
   it("續期被 Logto 拒絕：登入卡", () => {
@@ -197,6 +197,37 @@ describe("decideBootAction：signed_out 與舊使用者悄悄升級", () => {
   });
 });
 
+describe("剛從登入頁回來（justSignedIn，#798）", () => {
+  const signedOut = { ok: true, state: "signed_out" };
+  const out = { ok: false, reason: "signed_out" };
+  const decide = (input) => decideBootAction({ justSignedIn: true, ...input });
+
+  it("問不到（離線、5xx、票暫時拿不到）：請他再試一次，有沒有舊 token 都一樣", () => {
+    for (const hasLegacyTokens of [true, false]) {
+      expect(decide({ online: false, hasLegacyTokens }).action).toBe(BOOT_ACTIONS.OFFLINE);
+      expect(decide({ session: { ok: false, reason: "unavailable" }, hasLegacyTokens }).action).toBe(BOOT_ACTIONS.OFFLINE);
+      expect(decide({ session: signedOut, ticket: { ok: false, reason: "unavailable" }, hasLegacyTokens }).action).toBe(BOOT_ACTIONS.OFFLINE);
+    }
+  });
+
+  it("明確沒登入：登入卡，不用手上的舊 token", () => {
+    expect(decide({ session: signedOut, ticket: out, hasLegacyTokens: true }).action).toBe(BOOT_ACTIONS.LOGIN_CARD);
+    expect(decide({ session: signedOut, ticket: out, hasLegacyTokens: true, upgradeAttempted: true }).action).toBe(BOOT_ACTIONS.LOGIN_CARD);
+  });
+
+  it("會員狀態和短效票說的不是同一個人（重問過還是不同）：不進 App", () => {
+    const input = { session: { ok: true, state: "signed_in", profile_id: "a" }, ticket: { ok: true, ticket: "t", profileId: "b" } };
+    expect(decide(input).action).toBe(BOOT_ACTIONS.OFFLINE);
+    expect(decideBootAction({ ...input, hasLegacyTokens: true })).toMatchObject({ action: BOOT_ACTIONS.OFFLINE, reason: "profile_mismatch" });
+  });
+
+  it("新登入被關掉：沒有舊 token 就走舊的登入；有的話不直接拿來用", () => {
+    const off = { ok: false, reason: "not_configured" };
+    expect(decide({ session: off })).toMatchObject({ action: BOOT_ACTIONS.LEGACY, newLoginOff: true });
+    expect(decide({ session: off, hasLegacyTokens: true }).action).toBe(BOOT_ACTIONS.OFFLINE);
+  });
+});
+
 describe("currentReturnPath／buildLoginUrl：只帶本站路徑", () => {
   it("取 pathname＋search＋hash", () => {
     expect(currentReturnPath({ pathname: "/read", search: "?book=GEN", hash: "#v3" })).toBe("/read?book=GEN#v3");
@@ -218,17 +249,18 @@ describe("currentReturnPath／buildLoginUrl：只帶本站路徑", () => {
 
   it("悄悄升級不帶 prompt（要 Logto 自動放行）", () => {
     const url = buildSilentLoginUrl("/?resume=plan");
-    expect(url).toBe("/api/auth/login?returnTo=%2F%3Fresume%3Dplan");
+    expect(url).toBe("/api/auth/login?returnTo=%2F%3Fresume%3Dplan&from=silent_upgrade");
     expect(url).not.toContain("prompt");
   });
 
   it("換帳號帶 prompt=login，其他值不帶", () => {
     expect(buildLoginUrl("/", { prompt: "login" })).toBe("/api/auth/login?returnTo=%2F&prompt=login");
     expect(buildLoginUrl("/", { prompt: "consent" })).toBe("/api/auth/login?returnTo=%2F");
+    expect(buildLoginUrl("/", { trigger: "button" })).toBe("/api/auth/login?returnTo=%2F&from=button");
   });
 
   it("不合法的 returnTo 改成 /", () => {
-    expect(buildSilentLoginUrl("https://evil.example/")).toBe("/api/auth/login?returnTo=%2F");
+    expect(buildSilentLoginUrl("https://evil.example/")).toBe("/api/auth/login?returnTo=%2F&from=silent_upgrade");
   });
 
   it.each([
@@ -239,7 +271,7 @@ describe("currentReturnPath／buildLoginUrl：只帶本站路徑", () => {
     vi.stubGlobal("window", browser);
     try {
       expect(buildLoginUrl("/")).toBe(`/api/auth/login?returnTo=%2F&app=${mode}`);
-      expect(buildSilentLoginUrl("/")).toBe(`/api/auth/login?returnTo=%2F&app=${mode}`);
+      expect(buildSilentLoginUrl("/")).toBe(`/api/auth/login?returnTo=%2F&from=silent_upgrade&app=${mode}`);
     } finally {
       vi.unstubAllGlobals();
     }

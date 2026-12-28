@@ -181,7 +181,7 @@ describe("attemptSilentUpgrade", () => {
     });
     expect(result.action).toBe(BOOT_ACTIONS.SILENT_UPGRADE);
     expect(navigate).toHaveBeenCalledTimes(1);
-    expect(order[0][1]).toBe(`/api/auth/login?returnTo=${encodeURIComponent("/read?book=JHN")}`);
+    expect(order[0][1]).toBe(`/api/auth/login?returnTo=${encodeURIComponent("/read?book=JHN")}&from=silent_upgrade`);
     expect(order[0][2]).toBeTruthy();
     // 跨分頁、跨冷啟動的退避標記也在導向前寫好
     expect(JSON.parse(order[0][3])).toMatchObject({ attempt: 1 });
@@ -297,7 +297,7 @@ describe("resolveBootAction：整段開機流程", () => {
     const { deps, result } = run();
     expect((await result).action).toBe(BOOT_ACTIONS.SILENT_UPGRADE);
     expect(deps.auth.refreshTokens).toHaveBeenCalledTimes(1);
-    expect(deps.navigate).toHaveBeenCalledWith(`/api/auth/login?returnTo=${encodeURIComponent("/read?book=JHN")}`);
+    expect(deps.navigate).toHaveBeenCalledWith(`/api/auth/login?returnTo=${encodeURIComponent("/read?book=JHN")}&from=silent_upgrade`);
     expect(deps.localStorage.has("nlc_refresh_token")).toBe(true);
   });
 

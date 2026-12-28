@@ -45,19 +45,7 @@ const authLaunch = {
       return true;
     }
 
-    return window.auth.startInteractiveLogin(continuation);
-  },
-
-  continueInteractiveAuth(continuation) {
-    if (typeof window === "undefined" || !window.auth) {
-      return false;
-    }
-
-    if (validateContinuation(continuation)) {
-      return window.auth.startInteractiveLogin(continuation);
-    }
-
-    return false;
+    return window.auth.startInteractiveLogin(continuation, { trigger: input?.trigger });
   },
 
   renderBridge(continuation, authEnvironment) {
@@ -79,18 +67,17 @@ const authLaunch = {
     return parseContinuationFromSearchParams(search);
   },
 
-  async maybeResumeInteractiveAuthFromBridge() {
+  /**
+   * 從內建瀏覽器轉過來後接續登入（continuation 由 takeBridgeParams 從網址取出）。
+   * 已經登入就不接續（#798）；還在內建瀏覽器裡（轉不出去）也不再自動轉，留在登入卡讓會友自己按。
+   * 回傳 true＝已經去登入了。
+   */
+  resumeFromBridge(continuation, { signedIn = false } = {}) {
+    if (!continuation || signedIn) return false;
+    if (shouldGateInteractiveAuth(detectAuthenticationEnvironment(), { authEnvironmentAcknowledged: false })) return false;
     if (typeof window === "undefined" || !window.auth) return false;
-
-    const continuation = parseContinuationFromSearchParams(window.location.search);
-    if (!continuation) return false;
-
-    const authEnvironment = detectAuthenticationEnvironment();
-    if (shouldGateInteractiveAuth(authEnvironment, { authEnvironmentAcknowledged: false })) {
-      return this.renderBridge(continuation, authEnvironment);
-    }
-
-    return this.continueInteractiveAuth(continuation);
+    window.auth.startInteractiveLogin(continuation, { trigger: "bridge" });
+    return true;
   }
 };
 
