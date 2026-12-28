@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authLaunch } from "../js/auth-launch.mjs";
-import { createAuthContinuation, serializeAuthContinuation } from "../js/auth-continuation.mjs";
+import { createAuthContinuation } from "../js/auth-continuation.mjs";
 
 describe("auth-launch boundary", () => {
   const originalNavigator = globalThis.navigator;
@@ -57,36 +57,26 @@ describe("auth-launch boundary", () => {
     expect(window.auth.showEmbeddedBrowserAuthDialog).not.toHaveBeenCalled();
   });
 
-  it("resumes bridge continuation when environment allows", async () => {
+  it("從 LINE 轉過來、沒登入：接續登入（#798）", () => {
     const continuation = createAuthContinuation({ intent: "login", returnTo: "/member" });
     setUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Version/17.5 Mobile/15E148 Safari/604.1");
 
-    window.history.replaceState({}, "", `/?auth_continuation=${serializeAuthContinuation(continuation)}`);
-
-    const resumed = await authLaunch.maybeResumeInteractiveAuthFromBridge();
-
-    expect(resumed).toBe(true);
+    expect(authLaunch.resumeFromBridge(continuation)).toBe(true);
     expect(window.auth.startInteractiveLogin).toHaveBeenCalledTimes(1);
-    const inputArg = window.auth.startInteractiveLogin.mock.calls[0][0];
-    expect(inputArg.intent).toBe("login");
-    expect(inputArg.returnTo).toBe("/member");
+    const [input, options] = window.auth.startInteractiveLogin.mock.calls[0];
+    expect(input).toMatchObject({ intent: "login", returnTo: "/member" });
+    expect(options).toEqual({ trigger: "bridge" });
   });
 
-  it("does not retry OAuth in embedded context and auto-resumes after manual browser open", async () => {
+  it("已經登入、沒有接續資料、還在內建瀏覽器裡：都不登入", () => {
     const continuation = createAuthContinuation({ intent: "login", returnTo: "/member" });
-    window.history.replaceState({}, "", `/?auth_continuation=${serializeAuthContinuation(continuation)}`);
+    setUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Version/17.5 Mobile/15E148 Safari/604.1");
+    expect(authLaunch.resumeFromBridge(continuation, { signedIn: true })).toBe(false);
+    expect(authLaunch.resumeFromBridge(null)).toBe(false);
 
     setUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Line/14.12.0");
-    const blocked = await authLaunch.maybeResumeInteractiveAuthFromBridge();
-    expect(blocked).toBe(true);
-
-    expect(window.auth.showEmbeddedBrowserAuthDialog).toHaveBeenCalledTimes(1);
+    expect(authLaunch.resumeFromBridge(continuation)).toBe(false);
     expect(window.auth.startInteractiveLogin).not.toHaveBeenCalled();
-
-    setUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Version/17.5 Mobile/15E148 Safari/604.1");
-    const resumed = await authLaunch.maybeResumeInteractiveAuthFromBridge();
-
-    expect(resumed).toBe(true);
-    expect(window.auth.startInteractiveLogin).toHaveBeenCalledTimes(1);
+    expect(window.auth.showEmbeddedBrowserAuthDialog).not.toHaveBeenCalled();
   });
 });

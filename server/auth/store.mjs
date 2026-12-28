@@ -1,6 +1,8 @@
 // #736 app_sessions 的讀寫：一律走 service_role 專用的 SQL 函式（supabase/migrations/*_app_sessions.sql）。
 const RPC_TIMEOUT_MS = 6000;
 const FAILURE_TIMEOUT_MS = 800;
+// 登入診斷會讓登入多等一下，上限要短
+const ATTEMPT_TIMEOUT_MS = 500;
 let earlyFailureWritePending = false;
 
 /**
@@ -55,6 +57,23 @@ export function createSessionStore(config, fetchImpl = fetch) {
       } finally {
         if (early) earlyFailureWritePending = false;
       }
+    },
+    // #798 登入診斷（supabase/migrations/*_app_login_attempts.sql）
+    async startAttempt({ id, trigger, app, device, inApp, cookiePresent, tokenHash, knownDevice, forcedPrompt }) {
+      await rpc("app_login_attempt_start", {
+        p_id: id,
+        p_trigger: trigger,
+        p_app_mode: app,
+        p_device: device,
+        p_in_app: inApp,
+        p_cookie_present: cookiePresent,
+        p_token_hash: tokenHash,
+        p_known_device: knownDevice,
+        p_forced_prompt: forcedPrompt
+      }, ATTEMPT_TIMEOUT_MS);
+    },
+    async finishAttempt(id, result) {
+      await rpc("app_login_attempt_finish", { p_id: id, p_result: result }, ATTEMPT_TIMEOUT_MS);
     },
     async create({ tokenHash, profileId, logtoSub, refreshTokenEnc, memberSnapshot, userAgent }) {
       const rows = await rpc("app_session_create", {

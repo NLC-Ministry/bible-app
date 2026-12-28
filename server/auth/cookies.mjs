@@ -7,6 +7,10 @@ export const SESSION_COOKIE = "__Host-nlc_session";
 // 登入流程（state／PKCE／nonce）：從 Logto 回來是跨站的頂層導向（staging 在 vercel.app），要 Lax 才會帶回來。
 export const FLOW_COOKIE = "__Host-nlc_auth_flow";
 export const FLOW_MAX_AGE_SEC = 15 * 60;
+// #798 剛登入成功的標記：給前端看的（js/auth/login-return.mjs），所以不是 HttpOnly；裡面沒有身分，
+// 只決定問不到伺服器時顯示「再試一次」還是登入卡。伺服器不讀它。
+export const LOGIN_RETURNED_COOKIE = "nlc_login_returned";
+export const LOGIN_RETURNED_MAX_AGE_SEC = 10 * 60;
 
 export function parseCookies(header) {
   const out = {};
@@ -20,8 +24,8 @@ export function parseCookies(header) {
   return out;
 }
 
-export function serializeCookie(name, value, { maxAge, sameSite = "Strict" } = {}) {
-  const parts = [`${name}=${value}`, "Path=/", "Secure", "HttpOnly", `SameSite=${sameSite}`];
+export function serializeCookie(name, value, { maxAge, sameSite = "Strict", httpOnly = true } = {}) {
+  const parts = [`${name}=${value}`, "Path=/", "Secure", ...(httpOnly ? ["HttpOnly"] : []), `SameSite=${sameSite}`];
   if (Number.isFinite(maxAge)) parts.push(`Max-Age=${Math.max(0, Math.floor(maxAge))}`);
   return parts.join("; ");
 }

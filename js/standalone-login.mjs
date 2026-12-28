@@ -5,12 +5,12 @@
 // - 連不上：不叫會友登入，給「再試一次」。
 import { detectAuthenticationEnvironment, shouldGateInteractiveAuth } from "./auth-environment.js";
 import { isNewLoginOffCached } from "./auth/boot-session.mjs";
+import { takeBridgeParams } from "./auth/bridge-params.mjs";
+import { hasLoginReturned } from "./auth/login-return.mjs";
+import { hasPendingLogout } from "./auth/app-ticket.mjs";
 
 export const AUTO_LOGIN_KEY = "nlc_standalone_auto_login_at";
 export const AUTO_LOGIN_COOLDOWN_MS = 5 * 60 * 1000;
-
-// auth._buildBridgeUrl 加在網址上的參數。
-const BRIDGE_PARAMS = ["auth_continuation", "auth_bridge_attempted", "openExternalBrowser", "version"];
 
 const DEFAULT_COPY = {
   redirecting: { text: "正在前往登入頁。沒有自動打開的話，請按「登入」。", button: "登入" },
@@ -27,28 +27,15 @@ function getCopy() {
   return { ...DEFAULT_COPY, ...globalThis.window?.APP_COPY?.standaloneLogin };
 }
 
-/**
- * 從 LINE 轉過來的網址帶著「接續登入」的參數。進頁先拿掉：
- * 留著的話 db.init() 會接續一次、這裡又登入一次，而且回程網址也帶著它，登入回來又再登入。
- */
-function takeBridgeParams() {
-  const url = new URL(window.location.href);
-  const bridged = url.searchParams.has("auth_bridge_attempted") || url.searchParams.has("auth_continuation");
-  if (!bridged && !url.searchParams.has("openExternalBrowser")) return false;
-  BRIDGE_PARAMS.forEach((name) => url.searchParams.delete(name));
-  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-  return bridged;
-}
-
 function isEmbeddedBrowser() {
   return shouldGateInteractiveAuth(detectAuthenticationEnvironment(), { authEnvironmentAcknowledged: false });
 }
 
-/** 去登入，完成後回到目前這一頁。 */
-export function launchStandaloneLogin() {
-  const input = { intent: "login", returnTo: window.location.pathname + window.location.search };
+/** 去登入，完成後回到目前這一頁。auto：程式自動轉的（登入診斷要跟會友自己按的分開，#798）。 */
+export function launchStandaloneLogin({ auto = false } = {}) {
+  const input = { intent: "login", returnTo: window.location.pathname + window.location.search, trigger: auto ? "standalone_auto" : "standalone_button" };
   if (typeof window.authLaunch?.startInteractiveAuth === "function") return window.authLaunch.startInteractiveAuth(input);
-  if (typeof window.auth?.startInteractiveLogin === "function") return window.auth.startInteractiveLogin(input);
+  if (typeof window.auth?.startInteractiveLogin === "function") return window.auth.startInteractiveLogin(input, { trigger: input.trigger });
   window.location.replace("/");
   return false;
 }
@@ -150,14 +137,21 @@ export async function ensureStandaloneLogin({ boot } = {}) {
 }
 
 async function resolveStandaloneLogin(boot) {
-  const bridged = takeBridgeParams();
+  // 先拿掉「接續登入」的參數，否則 db.init() 會接續一次、這裡又登入一次。
+  const { bridged } = takeBridgeParams();
+  const justSignedIn = hasLoginReturned();
   try {
-    await window.db.init();
+    await window.db.init({ bridged });
   } catch (err) {
     console.warn("[standalone-login] db.init failed", err);
   }
   // 舊版登入升級成新登入：已經整頁導去登入，不要再載入考卷。
   if (window.db?.authNavigationStarted) return false;
+  // 剛登入回來、伺服器還問不到：不知道是誰登入的，不能用本機留著的登入標記載入考卷（#798）。
+  if (window.db?.signInUnconfirmed) {
+    renderStandaloneLoginCard(boot, "unreachable");
+    return false;
+  }
   // 獨立頁沒有 app.js 的主動續期；作答、批改可能超過一小時，這裡主動排程。
   try { window.auth?.scheduleProactiveRefresh?.(); } catch (_) {}
 
@@ -179,12 +173,17 @@ async function resolveStandaloneLogin(boot) {
     renderStandaloneLoginCard(boot, "unreachable");
     return false;
   }
-  if (!claimAutoLogin()) {
+  // 剛登入回來、伺服器卻說沒登入（瀏覽器沒收下 cookie）：不自動再送去一次，重新整理也一樣（#798）。
+  // 上次登出還沒撤銷成功也不自動：去登入會先把「待登出」的標記清掉，要會友自己按。
+  if (justSignedIn) {
+    try { sessionStorage.setItem(AUTO_LOGIN_KEY, String(Date.now())); } catch (_) {}
+  }
+  if (justSignedIn || hasPendingLogout(localStorage) || !claimAutoLogin()) {
     renderStandaloneLoginCard(boot, "signedOut");
     return false;
   }
   // 先畫按鈕再跳：沒跳成功、或從登入頁按返回時，畫面上有得按。
   renderStandaloneLoginCard(boot, "redirecting");
-  await launchStandaloneLogin();
+  await launchStandaloneLogin({ auto: true });
   return false;
 }

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { readAuthConfig } from "../server/auth/config.mjs";
-import { FLOW_COOKIE, SESSION_COOKIE, decodeFlow, encodeFlow, parseCookies } from "../server/auth/cookies.mjs";
+import { FLOW_COOKIE, LOGIN_RETURNED_COOKIE, SESSION_COOKIE, decodeFlow, encodeFlow, parseCookies } from "../server/auth/cookies.mjs";
 import { decryptSecret, encryptSecret, parseEncKey, sha256Hex } from "../server/auth/crypto.mjs";
 import { decideSessionState, memberSnapshotIsStale } from "../server/auth/member.mjs";
 import { _resetOidcCaches } from "../server/auth/oidc.mjs";
@@ -107,6 +107,7 @@ describe("小工具", () => {
     expect(safeReturnTo("/\\evil.example")).toBe("/");
     expect(safeReturnTo("/api/auth/logout")).toBe("/");
     expect(safeReturnTo("")).toBe("/");
+    for (const raw of ["/.//x.example", "/a/..//x.example/p", "/%2e//x.example"]) expect(safeReturnTo(raw)).toBe("/");
   });
 
   it("CSRF：要自訂標頭，Origin 必須是本站", () => {
@@ -356,6 +357,101 @@ describe("GET /api/auth/callback", () => {
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/?auth_error=flow_mismatch");
     expect(response.headers.get("set-cookie")).toContain(`${FLOW_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`);
+  });
+});
+
+describe("登入診斷（#798）", () => {
+  const ATTEMPT = "33333333-3333-4333-8333-333333333333";
+  const now = Date.parse("2026-12-28T08:00:00Z");
+  const flow = { state: "s".repeat(32), verifier: "v".repeat(43), nonce: "n".repeat(32), returnTo: "/", createdAt: now - 60_000, attempt: ATTEMPT };
+  const attemptStore = (extra = {}) => fakeStore({ startAttempt: vi.fn(async () => {}), finishAttempt: vi.fn(async () => {}), ...extra });
+  const login = (query, headers, store = attemptStore()) =>
+    handleLogin(get(`/api/auth/login?${query}`, headers), { config, fetch: fakeFetch([discoveryRoute]), store, encKey }).then((response) => ({ response, store }));
+  const callback = (query, store, flowValue = flow, opts = {}) =>
+    handleCallback(get(`/api/auth/callback?${query}`, { cookie: `${FLOW_COOKIE}=${encodeFlow(flowValue)}` }),
+      { config, store, encKey, keySource: keys.jwks, now: () => now, ...opts });
+  async function okRoutes() {
+    const id = await idToken({ sub: "logto-sub-1", nonce: flow.nonce });
+    return fakeFetch([
+      discoveryRoute,
+      [discovery.token_endpoint, () => ({ body: { access_token: "at", id_token: id, refresh_token: "rt" } })],
+      [`${env.SUPABASE_URL}/functions/v1/nlc-session`, () => ({ body: { edge_session: true, profile: confirmedProfile } })]
+    ]);
+  }
+
+  it("開始登入時記下來源、裝置、有沒有帶登入 cookie；編號放進流程 cookie", async () => {
+    const token = "t".repeat(43);
+    const { response, store } = await login("from=bridge&known=1&app=browser", {
+      "user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/126", cookie: `${SESSION_COOKIE}=${token}`
+    });
+    const [event] = store.startAttempt.mock.calls[0];
+    expect(event).toEqual({
+      id: expect.stringMatching(/^[0-9a-f-]{36}$/), trigger: "bridge", app: "browser", device: "android", inApp: false,
+      cookiePresent: true, tokenHash: sha256Hex(token), knownDevice: true, forcedPrompt: false
+    });
+    expect(decodeFlow(parseCookies(response.headers.get("set-cookie").split(";")[0])[FLOW_COOKIE]).attempt).toBe(event.id);
+  });
+
+  it("沒帶 cookie、cookie 格式不對、來源不在白名單", async () => {
+    expect((await login("")).store.startAttempt.mock.calls[0][0]).toMatchObject({ trigger: "unknown", cookiePresent: false, tokenHash: null, knownDevice: false });
+    const bad = await login("from=%3Cscript%3E&prompt=login", { cookie: `${SESSION_COOKIE}=bad` });
+    expect(bad.store.startAttempt.mock.calls[0][0]).toMatchObject({ trigger: "unknown", cookiePresent: true, tokenHash: null, forcedPrompt: true });
+  });
+
+  it("寫不進去不影響登入", async () => {
+    const fail = vi.fn(async () => { throw new Error("down"); });
+    const { response } = await login("from=button", {}, attemptStore({ startAttempt: fail }));
+    expect(response.headers.get("location")).toContain(discovery.authorization_endpoint);
+
+    const store = attemptStore({ finishAttempt: fail });
+    const done = await callback(`code=abc&state=${flow.state}`, store, flow, { fetch: await okRoutes() });
+    expect(done.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))).toBe(true);
+  });
+
+  it("寫入掛住：500 毫秒後照常去登入", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn((url, { signal } = {}) => (String(url).includes("/rpc/")
+      ? new Promise((_resolve, reject) => { signal.addEventListener("abort", () => reject(signal.reason), { once: true }); })
+      : Promise.resolve(new Response(JSON.stringify(discovery), { headers: { "Content-Type": "application/json" } }))));
+    const pending = handleLogin(get("/api/auth/login?from=button"), { config, fetch: fetchImpl, encKey });
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await pending).headers.get("location")).toContain(discovery.authorization_endpoint);
+  });
+
+  it("成功：記 success，並發短效的「剛登入」標記（JS 讀得到、不含身分）", async () => {
+    const store = attemptStore();
+    const response = await callback(`code=abc&state=${flow.state}`, store, flow, { fetch: await okRoutes() });
+    expect(store.finishAttempt).toHaveBeenCalledWith(ATTEMPT, "success");
+    const returned = response.headers.getSetCookie().find((c) => c.startsWith(`${LOGIN_RETURNED_COOKIE}=`));
+    expect(returned).toBe(`${LOGIN_RETURNED_COOKIE}=1; Path=/; Secure; SameSite=Lax; Max-Age=600`);
+  });
+
+  it("失敗：記失敗代碼，不發標記", async () => {
+    const store = attemptStore();
+    const response = await callback(`error=access_denied&state=${flow.state}`, store);
+    expect(store.finishAttempt).toHaveBeenCalledWith(ATTEMPT, "logto_access_denied");
+    expect(response.headers.getSetCookie().some((c) => c.startsWith(`${LOGIN_RETURNED_COOKIE}=`))).toBe(false);
+  });
+
+  it.each(["code=abc&state=other", "error=access_denied&state=other", "code=abc", "error=access_denied"])(
+    "先開始的登入晚回來（%s）：不記到另一次登入、也不清掉它的流程 cookie", async (query) => {
+      const store = attemptStore();
+      const response = await callback(query, store, { ...flow, handoff: "h.1.x" });
+      expect(response.headers.get("location")).toMatch(/^\/\?auth_error=/);
+      expect(store.finishAttempt).not.toHaveBeenCalled();
+      expect(response.headers.getSetCookie()).toEqual([]);
+    }
+  );
+
+  it("Logto 連不上：開始就失敗的也有結果", async () => {
+    const store = attemptStore();
+    await handleLogin(get("/api/auth/login?from=button"), { config, fetch: fakeFetch([]), store, encKey });
+    expect(store.finishAttempt).toHaveBeenCalledWith(store.startAttempt.mock.calls[0][0].id, "sso_unavailable");
+  });
+
+  it("流程 cookie 裡的路徑回來時重驗", async () => {
+    const response = await callback(`code=abc&state=${flow.state}`, attemptStore(), { ...flow, returnTo: "https://x.example/" }, { fetch: await okRoutes() });
+    expect(response.headers.get("location")).toBe("/");
   });
 });
 

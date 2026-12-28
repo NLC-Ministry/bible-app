@@ -82,7 +82,8 @@ describe("Bible app authentication browser environment gate", () => {
   });
 
   it("routes auth.login through the embedded-browser guidance before OIDC", () => {
-    expect(authSource).toContain("detectAuthenticationEnvironment");
+    // 判斷在 auth-launch.mjs（登入一律從這裡開始），行為由 auth-launch.test.mjs 驗證
+    expect(readFileSync("js/auth-launch.mjs", "utf8")).toContain("shouldGateInteractiveAuth(authEnvironment");
     expect(authSource).toContain("startInteractiveLogin(");
     expect(authSource).toContain("showEmbeddedBrowserAuthDialog");
     expect(authSource).toContain("_startSystemBrowserTransition");

@@ -158,7 +158,7 @@ describe("login gate wiring", () => {
   });
 
   it("routes the gate button through SSO, Hub continue, and retry-sync", () => {
-    expect(db).toContain('authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/" })');
+    expect(db).toContain('authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/", trigger: "button" })');
     expect(db).toContain('"hub-continue"');
     expect(db).toContain("launchMemberHubContinue");
     expect(db).toContain('"retry-sync"');
