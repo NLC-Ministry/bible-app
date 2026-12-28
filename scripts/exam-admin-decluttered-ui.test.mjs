@@ -101,7 +101,8 @@ describe("主畫面只留當下真正要做的事：一顆主按鈕＋直接列�
 
   it("模板：主按鈕一列、次要工具一列、作答規則一列；沒有收合的 details", () => {
     expect(exam).toContain('${mainAction ? `<div class="exam-admin__actions">${mainAction}</div>` : ""}');
-    expect(exam).toContain('<div class="exam-admin__actions exam-admin__actions--tools">${tools.join("")}</div>');
+    // 沒有工具時（作答中）整列不畫，不留空白（#797）
+    expect(exam).toContain('${tools.length ? `<div class="exam-admin__actions exam-admin__actions--tools">${tools.join("")}</div>` : ""}');
     expect(exam).toContain('<p class="exam-admin__rules">${rules.join("")}</p>');
     expect(exam).not.toContain('<details class="exam-admin__more">');
   });
