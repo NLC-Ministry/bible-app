@@ -12,7 +12,7 @@
 // 依賴全域：state、db（js/db.js）、escapeHTML、hydrateIcons、window.showToast
 
 import { paintMatchReviewLines, drawMatchReviewLines } from "./quiz-review.mjs";
-import { EXAM_STAGES, examStage, examNextStepText, formatExamTime } from "./exam-stage.mjs";
+import { EXAM_STAGES, examStage, examNextStepText, examScoringNoteText, formatExamTime } from "./exam-stage.mjs";
 import { csvCell } from "./csv-cell.mjs";
 import { resolveSafeReturnPath } from "./safe-return-path.mjs";
 import { checkExamScheduleWindow, isExamWindowExpired } from "./exam-schedule-window.mjs";
@@ -498,8 +498,6 @@ export async function renderExamPanel(root) {
     }
     // 已排程改時間：跟排程同一個視窗（#339）
     if (isScheduled) tools.push('<button type="button" class="secondary-btn" data-exam-act="reschedule">改開放時間</button>');
-  } else if (stage === "open") {
-    tools.push(`<a class="secondary-btn" href="${examUrl}" target="_blank" rel="noopener">正式作答</a>`);
   }
 
   // ── 作答規則：放在「設定」分頁（#301）──
@@ -771,6 +769,7 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
   const notReadCount = Number((d.overall && d.overall.notReadCount) || 0);
   const resolvedTitle = (d.paper && d.paper.title) || paperTitle || null;
   const o = d.overall || {};
+  const scoringNote = examScoringNoteText(d.paper && d.paper.status, hasShort);
   const num = (v) => (v == null ? "—" : v);
   const rateBar = (r) => {
     const pct = Math.round((r || 0) * 100);
@@ -820,6 +819,7 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
       <input type="checkbox" id="exam-stats-readgate"${requireRead ? " checked" : ""}>
       <span>只統計「已讀完《${esc(readingBook)}》至少一遍」的人${notReadCount ? `　·　目前有 <strong>${notReadCount}</strong> 人未讀完` : ""}</span>
     </label>${requireRead ? `<p class="exam-admin__meta">已排除未讀完《${esc(readingBook)}》的作答：整體平均、各大區/牧區/小組${hasTeamStats ? "、組隊規模、團隊排行" : ""}、PR 母體都只算讀過的人。下方作答名單仍列出全部（未讀完者標「不計入」）。</p>` : ""}` : ""}
+    ${scoringNote ? `<p class="exam-admin__meta">${esc(scoringNote)}</p>` : ""}
     <div class="exam-stats__tiles">
       <div class="exam-stats__tile"><span>作答</span><strong>${num(o.submitted)}</strong></div>
       ${o.eligibleCount != null ? `<div class="exam-stats__tile"><span>參與率（${num(o.submitted)}／${num(o.eligibleCount)}）</span><strong>${o.participationRate == null ? "—" : `${Math.round(o.participationRate * 100)}%`}</strong></div>` : ""}

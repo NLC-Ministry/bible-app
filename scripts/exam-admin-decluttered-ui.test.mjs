@@ -85,12 +85,18 @@ describe("主畫面只留當下真正要做的事：一顆主按鈕＋直接列�
     expect(exam).toContain('tools.push(`<button type="button" class="secondary-btn" data-exam-act="reset">');
   });
 
-  it("主按鈕：排程／取消排程／提前結束／公布成績；試作、正式作答是次要工具（#302 起試作取代演練作答與預覽試卷）", () => {
+  it("主按鈕：排程／取消排程／提前結束／公布成績；試作是次要工具（#302 起試作取代演練作答與預覽試卷）", () => {
     expect(exam).toContain('mainAction = `<button type="button" class="primary-btn" data-exam-act="publish">排程</button>${examInfoIcon(');
     expect(exam).toContain(`mainAction = '<button type="button" class="secondary-btn" data-exam-act="reopen">取消排程</button>';`);
     expect(exam).toContain(`mainAction = '<button type="button" class="secondary-btn" data-exam-act="close">提前結束</button>';`);
     expect(exam).toContain('mainAction = `<button type="button" class="primary-btn" data-exam-act="publish-results">公布成績</button>${examInfoIcon(');
     expect(exam).toContain('tools.push(`<a class="secondary-btn" href="${examUrl}" target="_blank" rel="noopener">試作</a>');
+  });
+
+  it("作答中沒有「正式作答」按鈕：管理員要考，跟會友一樣從首頁卡片進去（#797）", () => {
+    expect(exam).not.toContain(">正式作答</a>");
+    // 考試頁連結只剩「試作」一處
+    expect(exam.match(/href="\$\{examUrl\}"/g)).toHaveLength(1);
   });
 
   it("模板：主按鈕一列、次要工具一列、作答規則一列；沒有收合的 details", () => {
