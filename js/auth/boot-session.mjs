@@ -10,7 +10,7 @@
 // - 舊 token 在啟用新登入時清掉（auth.activateAppSession）。
 
 import { clearPendingLogout } from "./app-ticket.mjs";
-import { BOOT_ACTIONS, currentReturnPath, decideBootAction } from "./boot-state.mjs";
+import { BOOT_ACTIONS, currentReturnPath, decideBootAction, isProfileMismatch } from "./boot-state.mjs";
 
 export const AUTH_SESSION_URL = "/api/auth/session";
 export const AUTH_CSRF_HEADER = "x-nlc-auth";
@@ -270,6 +270,8 @@ export async function attemptSilentUpgrade({
  * 卡片怎麼畫、要不要啟用短效票交給呼叫端（db.js）。
  *
  * pendingLogout：上次登出時伺服器沒撤銷成功（離線）。伺服器說 signed_in 也不能信，當成登出。
+ * justSignedIn：剛從登入頁成功回來（#798）。一定實際問一次伺服器；登出還沒撤銷成功時不算。
+ * allowSilentUpgrade：false＝這次不自動導去登入（從 LINE 轉不出去、還在內建瀏覽器裡，#798）。
  * wasOnAppSession：這台裝置用過新登入（連不上時離線讀，而不是走舊路徑）。
  */
 export async function resolveBootAction({
@@ -284,18 +286,21 @@ export async function resolveBootAction({
   timeoutMs = BOOT_AUTH_TIMEOUT_MS,
   pendingLogout = false,
   wasOnAppSession = false,
+  justSignedIn = false,
+  allowSilentUpgrade = true,
   now = Date.now()
 } = {}) {
   const context = {
     online,
+    justSignedIn: justSignedIn && !pendingLogout,
     hasLegacyTokens: hasLegacyTokens(localStorage),
-    upgradeAttempted: hasTriedSilentUpgrade(sessionStorage) || isSilentUpgradeBlocked(localStorage, now),
+    upgradeAttempted: !allowSilentUpgrade || hasTriedSilentUpgrade(sessionStorage) || isSilentUpgradeBlocked(localStorage, now),
     wasOnAppSession,
     returnPath: currentReturnPath(location)
   };
   if (!online) return decideBootAction(context);
   // 不久前才確認過新登入沒開：直接走舊路徑，不多等兩個請求
-  if (!pendingLogout && isNewLoginOffCached(localStorage, now)) {
+  if (!pendingLogout && !justSignedIn && isNewLoginOffCached(localStorage, now)) {
     return {
       ...decideBootAction({ ...context, session: { ok: false, reason: "not_configured" } }),
       cached: true
@@ -310,6 +315,19 @@ export async function resolveBootAction({
         .catch(() => ({ ok: false, reason: "unavailable" }))
       : Promise.resolve({ ok: false, reason: "not_configured" })
   ]);
+  if (!pendingLogout && isProfileMismatch(session, ticket)) {
+    // 兩個請求之間在別的分頁換了帳號：兩個都重問一次（先狀態、後票），以現在的 cookie 為準
+    session = await fetchAuthSession({ fetchImpl, timeoutMs });
+    ticket = await Promise.resolve()
+      .then(() => ticketClient.getTicket({ force: true, timeoutMs }))
+      .catch(() => ({ ok: false, reason: "unavailable" }));
+    // 只有「兩邊是同一個人」或「兩邊都說登出」才算數；其他（含這次問不到）都請他再試一次
+    const samePerson = session.ok && ticket.ok && session.profile_id && session.profile_id === ticket.profileId;
+    const bothSignedOut = session.ok && session.state === "signed_out" && ticket.reason === "signed_out";
+    if (!samePerson && !bothSignedOut) {
+      return { action: BOOT_ACTIONS.OFFLINE, block: null, useAppSession: false, profileId: null, reason: "profile_mismatch", session };
+    }
+  }
   if (pendingLogout) {
     if (session && session.ok === true) session = { ...session, state: "signed_out", block: null };
     if (ticket && ticket.ok) ticket = { ok: false, reason: "signed_out" };

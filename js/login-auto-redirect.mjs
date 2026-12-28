@@ -27,7 +27,7 @@ export function shouldAutoRedirectToSso({ hasIdentitySnapshot, embedded, online,
   return now - last > AUTO_SSO_REDIRECT_COOLDOWN_MS;
 }
 
-function isEmbeddedBrowser() {
+export function isEmbeddedBrowser() {
   try {
     return shouldGateInteractiveAuth(detectAuthenticationEnvironment(), { authEnvironmentAcknowledged: false });
   } catch (_) {
@@ -38,9 +38,14 @@ function isEmbeddedBrowser() {
 function defaultLaunch() {
   const launcher = typeof window !== "undefined" ? window.authLaunch : null;
   if (launcher && typeof launcher.startInteractiveAuth === "function") {
-    return launcher.startInteractiveAuth({ intent: "login", returnTo: "/" });
+    return launcher.startInteractiveAuth({ intent: "login", returnTo: "/", trigger: "auto" });
   }
   return false;
+}
+
+/** 別的地方剛自動轉去登入（從 LINE 接續，#798）：按返回回來時不要馬上又轉一次。 */
+export function markAutoSsoRedirect(now = Date.now()) {
+  try { localStorage.setItem(AUTO_SSO_REDIRECT_KEY, String(now)); } catch (_) {}
 }
 
 /** 符合條件就記下時間並轉去 SSO，回傳 true；不轉就回 false，由呼叫端顯示登入卡。 */

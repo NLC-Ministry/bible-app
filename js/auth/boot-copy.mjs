@@ -32,6 +32,11 @@ const DEFAULT_COPY = Object.freeze({
     subtitle: "可以先離線閱讀。恢復連線後會自動接上，不用重新登入。",
     button: "再試一次",
   },
+  signInUnconfirmed: {
+    title: "暫時連不上",
+    subtitle: "你已經登入了，只是現在還連不上。請再試一次，不用重新登入。",
+    button: "再試一次",
+  },
 });
 
 function copyFor(key) {
@@ -43,11 +48,12 @@ function copyFor(key) {
 
 /**
  * @param {string} action  BOOT_ACTIONS 之一
- * @param {{ returnedFromHub?: boolean }} [options]  剛從會員中心回來（註冊卡改成「重新確認」）
+ * @param {{ returnedFromHub?: boolean, justSignedIn?: boolean }} [options]  剛從會員中心回來（註冊卡改成「重新確認」）
+ *   justSignedIn：剛登入完但還問不到伺服器（#798）
  * @returns {{ title: string, subtitle: string, button: string, mode: string, signedIn: boolean,
  *   switchAccount?: boolean } | null}  沒有卡的動作回 null
  */
-export function getBootCardCopy(action, { returnedFromHub = false } = {}) {
+export function getBootCardCopy(action, { returnedFromHub = false, justSignedIn = false } = {}) {
   switch (action) {
     case BOOT_ACTIONS.LOGIN_CARD:
       return { ...copyFor("signedOut"), mode: "sso", signedIn: false };
@@ -58,7 +64,7 @@ export function getBootCardCopy(action, { returnedFromHub = false } = {}) {
     case BOOT_ACTIONS.INACTIVE_CARD:
       return { ...copyFor("inactive"), mode: "hub-continue", signedIn: true };
     case BOOT_ACTIONS.OFFLINE:
-      return { ...copyFor("offline"), mode: "offline", signedIn: false };
+      return { ...copyFor(justSignedIn ? "signInUnconfirmed" : "offline"), mode: "offline", signedIn: false };
     default:
       return null;
   }

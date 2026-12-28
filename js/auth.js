@@ -10,10 +10,6 @@ import {
   parseAuthContinuation,
   serializeAuthContinuation
 } from "./auth-continuation.mjs";
-import {
-  detectAuthenticationEnvironment,
-  shouldGateInteractiveAuth
-} from "./auth-environment.js";
 import { createSessionExpiredError } from "./copy/auth-messages.mjs";
 import {
   BOOT_FETCH_TIMEOUT_MS,
@@ -516,7 +512,8 @@ const auth = {
     window.location.href = url;
   },
 
-  async startInteractiveLogin(continuation) {
+  // trigger：這次登入是怎麼觸發的（按鈕、LINE 接續、自動轉…），只給伺服器的登入診斷用（#798）。
+  async startInteractiveLogin(continuation, { trigger = "" } = {}) {
     clearPageLoginError();
     const signInPrompt = this._consumeSignInPrompt();
     if (this.isAppLoginAvailable()) {
@@ -526,7 +523,7 @@ const auth = {
       clearPendingLogout(localStorage);
       this._clearFlowState();
       this._setFlowItem(this.keys.flowStartedAt, String(Date.now()));
-      this._navigateToAuthorization(buildLoginUrl(safeContinuation.returnTo || "/", { prompt: signInPrompt }));
+      this._navigateToAuthorization(buildLoginUrl(safeContinuation.returnTo || "/", { prompt: signInPrompt, trigger }));
       return;
     }
     try {
@@ -658,30 +655,6 @@ const auth = {
 
   async login(options = {}) {
     return this.startInteractiveLogin(options);
-  },
-
-  async continueFromContinuation(continuation) {
-    await this.startInteractiveLogin(continuation);
-  },
-
-  async maybeResumeInteractiveAuthFromBridge() {
-    const continuation = parseContinuationFromSearchParams(window.location.search);
-    if (!continuation) return false;
-
-    const continuationFromLocation = continuation;
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.has("code") || urlParams.has("state") || urlParams.has("error")) {
-      return false;
-    }
-
-    if (!continuation) return false;
-    const environment = detectAuthenticationEnvironment();
-    if (shouldGateInteractiveAuth(environment, { authEnvironmentAcknowledged: false })) {
-      this.showEmbeddedBrowserAuthDialog(environment, continuationFromLocation);
-      return false;
-    }
-
-    return this.startInteractiveLogin(continuationFromLocation);
   },
 
   async handleCallback() {

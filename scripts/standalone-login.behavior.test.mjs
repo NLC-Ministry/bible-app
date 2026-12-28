@@ -2,7 +2,7 @@
 // #789：考試頁（exam.html）、批改頁（grade.html）沒有 app.js、也沒有登入卡。
 // 用這兩頁真正的 DOM 實際跑 db.js＋auth.js＋auth-launch.mjs，假的只有網路和跳頁。
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { OFFLINE_IDENTITY_KEY } from "../js/data/offline-identity.mjs";
 import { serializeAuthContinuation, createAuthContinuation } from "../js/auth-continuation.mjs";
 
@@ -55,6 +55,12 @@ const signIn = () => standalone.ensureStandaloneLogin({ boot: document.getElemen
 const card = () => document.querySelector("[data-standalone-login]");
 const button = () => card()?.querySelector("[data-standalone-login-button]");
 const returnToOf = (to) => new URL(to, "https://example.test").searchParams.get("returnTo");
+
+// 第一次載入這幾個大檔要轉譯，慢的電腦會超過單一測試的時限；先載入一次。
+beforeAll(async () => {
+  await import("../js/auth.js").catch(() => {});
+  await import("../js/db.js").catch(() => {});
+}, 60_000);
 
 beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -117,6 +123,40 @@ describe.each([["exam.html", EXAM], ["grade.html", "/grade?paper=p1&attempt=a1"]
 });
 
 describe("登入後回來", () => {
+  // #798
+  const justReturned = () => { document.cookie = "nlc_login_returned=1; Path=/"; };
+  afterEach(() => { document.cookie = "nlc_login_returned=; Path=/; Max-Age=0"; });
+
+  it("剛登入、伺服器還問不到：請他再試一次，就算本機留著上一個人的登入標記也不載入考卷", async () => {
+    justReturned();
+    localStorage.setItem("nlc_app_session", JSON.stringify({ profileId: "22222222-2222-4222-8222-222222222222" }));
+    server.session = () => jsonResponse({ error: "down" }, 503);
+    server.token = () => jsonResponse({ error: "down" }, 503);
+    await openPage(EXAM);
+    expect(await signIn()).toBe(false);
+    expect(navigations).toEqual([]);
+    expect(card().dataset.standaloneLogin).toBe("unreachable");
+  });
+
+  it("剛登入、伺服器卻說沒登入：留下按鈕，重新整理也不會自動再送去登入", async () => {
+    justReturned();
+    for (let i = 0; i < 2; i++) {
+      await openPage(EXAM);
+      expect(await signIn()).toBe(false);
+      expect(card().dataset.standaloneLogin).toBe("signedOut");
+    }
+    expect(navigations).toEqual([]);
+  });
+
+  it("上次登出還沒撤銷成功：不自動登入，「待登出」的標記留著", async () => {
+    localStorage.setItem("nlc_auth_logout_pending", "1");
+    server.session = () => jsonResponse({ state: "signed_in", block: null, profile_id: PROFILE });
+    await openPage(EXAM);
+    expect(await signIn()).toBe(false);
+    expect(navigations).toEqual([]);
+    expect(localStorage.getItem("nlc_auth_logout_pending")).toBe("1");
+  });
+
   it("已登入：直接進考卷，不跳轉", async () => {
     server.session = () => jsonResponse({ state: "signed_in", block: null, profile_id: PROFILE });
     server.token = () => jsonResponse({ ticket: "t", expires_in: 600, expires_at: new Date(Date.now() + 600000).toISOString(), profile_id: PROFILE });

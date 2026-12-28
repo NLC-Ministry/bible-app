@@ -270,7 +270,7 @@ describe("db: background reconciliation and session loss (#645)", () => {
   it("a rejected session redirects a returning member to SSO instead of showing the card", async () => {
     localStorage.setItem(OFFLINE_IDENTITY_KEY, JSON.stringify({ verifiedAt: new Date().toISOString(), profile: { id: "p1" } }));
     db.showSessionLostGate();
-    expect(launch).toHaveBeenCalledWith({ intent: "login", returnTo: "/" });
+    expect(launch).toHaveBeenCalledWith({ intent: "login", returnTo: "/", trigger: "auto" });
     // 轉址前先換成乾淨的登入畫面：轉不成時還有按鈕，也沒有紅字
     const doc = dom.window.document;
     expect(doc.getElementById("login-gate").classList.contains("hidden")).toBe(false);
