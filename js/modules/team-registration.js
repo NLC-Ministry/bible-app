@@ -14,6 +14,12 @@ import {
   getPlanCarryEntries,
   renderTeamCarryCards
 } from "./team-carry.mjs";
+import {
+  bindReadingTeamInviteForm,
+  isReadingTeamPlanEnded,
+  readingTeamInviteFormMarkup,
+  restartReadingTeamSignIn
+} from "./plan-team-navigation-helpers.mjs";
 
 // Independent 3-person / 6-person competition team registration.
 // Organisation small-group and pastoral-zone scopes are deliberately not used here.
@@ -479,6 +485,20 @@ import {
     </div>`;
   }
 
+  function bindPlanInvite(container, plan, { close, enrollmentOverlay } = {}) {
+    bindReadingTeamInviteForm(container.querySelector("[data-reading-team-invite-form]"), {
+      currentPlan: plan,
+      joinTeam: (...args) => window.joinTeamGlobally(...args),
+      close,
+      enrollmentOverlay,
+      openTeam: async (joinedPlan, division) => {
+        const { openJoinedPlanTeam } = await import("./plan.js");
+        return openJoinedPlanTeam(joinedPlan, division);
+      },
+      showSuccess: showToast
+    });
+  }
+
   window.openReadingTeamDialog = async function openReadingTeamDialog(plan, options = {}) {
     if (!isSupportedPlan(plan)) {
       showToast("此計畫不使用競賽團隊報名。");
@@ -498,7 +518,7 @@ import {
       hydrate(panel);
     };
 
-    const renderEmpty = (joinedContexts = []) => {
+    const renderEmpty = (joinedContexts = [], { showInvite = !options.createOnly } = {}) => {
       const joinedDivisions = new Set(joinedContexts.map(context => Number(context.team.division)));
       const availableDivisions = [3, 6].filter(division => !joinedDivisions.has(division));
       if (!availableDivisions.includes(preferredDivision)) preferredDivision = availableDivisions[0] || 3;
@@ -528,8 +548,10 @@ import {
           </div>
           <button type="button" class="reading-team-close dialog-close-button icon-button icon-button--subtle" data-team-close aria-label="關閉"><span class="nlc-icon nlc-icon--sm" data-icon="close" aria-hidden="true"></span></button>
         </header>
-        <p class="reading-team-dialog__intro">${joinedContexts.length ? `你已加入 ${Array.from(joinedDivisions).join("、")} 人團隊，還可以建立另一種人數的團隊。` : "你可以同時參加 3 人團隊與 6 人團隊，章節進度只需打卡一次。"}</p>
+        <p class="reading-team-dialog__intro">${joinedContexts.length ? `你已加入 ${Array.from(joinedDivisions).join("、")} 人團隊，還可以建立或加入另一種人數的團隊。` : "你可以同時參加 3 人團隊與 6 人團隊，章節進度只需打卡一次。"}</p>
         <section class="reading-team-carryover" data-team-carryover hidden aria-labelledby="reading-team-carryover-title" style="margin-bottom: 1rem;"></section>
+        ${showInvite ? `${readingTeamInviteFormMarkup()}
+        <div class="reading-team-entry-heading reading-team-entry-heading--divided"><h4>沒有邀請碼？建立新團隊</h4><p>先選團隊人數，建立後再邀請夥伴。</p></div>` : ""}
         <div class="reading-team-division-choice-grid" role="group" aria-label="選擇團隊人數">
           ${divisionChoices}
         </div>
@@ -537,11 +559,11 @@ import {
         <form id="reading-team-create-form" class="reading-team-form-card" role="tabpanel" style="display: flex; flex-direction: column; gap: 1rem;">
           <div class="reading-team-registration-panel__heading" style="display: flex; gap: 12px; align-items: center; margin-bottom: 0.4rem;">
             <span class="reading-team-form-card__icon" style="display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; background: var(--color-brand-subtle); color: var(--color-brand);"><span class="nlc-icon nlc-icon--md" data-icon="plus" aria-hidden="true"></span></span>
-            <div><h4 style="margin: 0; font-size: 0.95rem; font-weight: 600;">建立新團隊</h4><p style="margin: 0; font-size: 0.875rem; color: var(--text-muted);">設定團隊名稱即可建立，你會成為隊長。</p></div>
+            <div><h4 style="margin: 0; font-size: 0.95rem; font-weight: 500;">建立新團隊</h4><p style="margin: 0; font-size: 0.875rem; color: var(--text-muted);">設定團隊名稱即可建立，你會成為隊長。</p></div>
           </div>
           <div>
             <span class="reading-team-field-label" style="display: block; font-size: 0.875rem; font-weight: 500; color: var(--text-secondary); margin-bottom: 0.4rem;">團隊人數組別</span>
-            <div style="font-size: 0.95rem; font-weight: 600; color: var(--color-brand); margin-bottom: 1.1rem; padding: 0.2rem 0; display: flex; align-items: center; gap: 0.35rem;">
+            <div style="font-size: 0.95rem; font-weight: 500; color: var(--color-brand); margin-bottom: 1.1rem; padding: 0.2rem 0; display: flex; align-items: center; gap: 0.35rem;">
               <span class="nlc-icon nlc-icon--sm" data-icon="people" aria-hidden="true"></span>
               <span><span data-division-form-label>${preferredDivision}</span> 人組團隊</span>
             </div>
@@ -558,6 +580,7 @@ import {
       const error = panel.querySelector("[data-team-error]");
       const showError = message => { error.textContent = message; error.hidden = false; };
       panel.querySelector("[data-team-close]").onclick = close;
+      bindPlanInvite(panel, plan, { close, enrollmentOverlay: overlay });
       panel.querySelector("[data-team-back]")?.addEventListener("click", () => {
         const returnContext = joinedContexts.find(context =>
           Number(context.team.division) === Number(returnDivision)
@@ -581,11 +604,17 @@ import {
         event.preventDefault();
         error.hidden = true;
         const button = event.currentTarget.querySelector('button[type="submit"]');
+        if (button.disabled) return;
         button.disabled = true;
-        const result = await db.createReadingTeam(plan, preferredDivision, panel.querySelector("#reading-team-name").value.trim());
-        button.disabled = false;
-        if (!result.success) return showError(result.message || "建立隊伍失敗，請稍後再試。");
-        await refresh();
+        try {
+          const result = await db.createReadingTeam(plan, preferredDivision, panel.querySelector("#reading-team-name").value.trim());
+          if (!result?.success) return showError(result?.message || "建立隊伍失敗，請稍後再試。");
+          if (!closed) await refresh();
+        } catch (err) {
+          showError(err.message || "建立隊伍失敗，請稍後再試。");
+        } finally {
+          button.disabled = false;
+        }
       };
       hydrate(panel);
       void renderCarryoverSection(availableDivisions);
@@ -615,8 +644,7 @@ import {
           <span class="reading-team-form-card__icon" style="display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; background: var(--color-brand-subtle); color: var(--color-brand);"><span class="nlc-icon nlc-icon--md" data-icon="people" aria-hidden="true"></span></span>
           <div><h4 id="reading-team-carryover-title" style="margin: 0; font-size: 0.95rem; font-weight: 500;">帶上一個計畫的隊伍一起加入</h4><p style="margin: 0; font-size: 0.875rem; color: var(--text-muted);">隊員不用重新報名或輸入邀請碼。</p></div>
         </div>
-        <div class="reading-team-choice-grid">${renderCarryoverTeamButtons(teams)}</div>
-        <p style="margin: 1rem 0 0; font-size: 0.875rem; color: var(--text-muted); text-align: center;">或是建立一支新團隊</p>`;
+        <div class="reading-team-choice-grid">${renderCarryoverTeamButtons(teams)}</div>`;
       section.hidden = false;
       section.querySelectorAll("[data-carryover-division]").forEach(button => {
         button.onclick = async () => {
@@ -639,7 +667,7 @@ import {
     const renderTeam = (context, allContexts = [context]) => {
       const team = context.team;
       returnDivision = Number(team.division);
-      const stageEnded = isCampaignStageEnded(plan);
+      const stageEnded = isReadingTeamPlanEnded(plan);
       const members = Array.isArray(context.members) ? context.members : [];
       const totalChapters = Number(plan.currentRoundTotalChapters || plan.totalChapters || 0);
       const { averageProgress } = getTeamOverallPlanProgress(members, totalChapters);
@@ -680,7 +708,7 @@ import {
           ${isCaptain && !stageEnded
             ? '<button type="button" class="reading-team-danger-link" data-disband-team>解散團隊</button>'
             : ""}
-          ${nextAvailableDivision ? `<button type="button" class="secondary-btn" data-add-other-team>建立另一種人數團隊（${nextAvailableDivision} 人）</button>` : ""}
+          ${nextAvailableDivision && !stageEnded ? `<button type="button" class="secondary-btn" data-add-other-team>建立 / 加入另一種人數團隊（${nextAvailableDivision} 人）</button>` : ""}
           <button type="button" class="primary-btn" data-team-close-footer>關閉</button>
         </footer>
         <p class="reading-team-form-error" data-team-error role="alert" hidden></p>`;
@@ -737,7 +765,7 @@ import {
       panel.querySelector("[data-add-other-team]")?.addEventListener("click", () => {
         returnDivision = Number(team.division);
         preferredDivision = nextAvailableDivision || (Number(team.division) === 3 ? 6 : 3);
-        renderEmpty(allContexts);
+        renderEmpty(allContexts, { showInvite: true });
       });
       const copyBtn = panel.querySelector("[data-copy-team-code]");
       if (copyBtn) {
@@ -781,28 +809,38 @@ import {
 
     const refresh = async () => {
       renderLoading();
-      const result = await db.getMyReadingTeam(plan);
+      let result;
+      try {
+        result = await db.getMyReadingTeam(plan);
+      } catch (error) {
+        result = { authExpired: error?.authExpired };
+      }
       if (closed) return;
-      if (!result.success) {
+      if (!result?.success) {
         // db 標好 authExpired（登入過期／找不到帳號）；不要再比對訊息文字，文字會改（#648）。
-        const isAuthExpired = Boolean(result.authExpired);
-        panel.innerHTML = `<header class="reading-team-dialog__header"><h3 id="reading-team-dialog-title">團隊報名</h3><button type="button" class="reading-team-close dialog-close-button icon-button icon-button--subtle" data-team-close aria-label="關閉"><span class="nlc-icon nlc-icon--sm" data-icon="close" aria-hidden="true"></span></button></header><div class="reading-team-empty-error"><p>${escapeHTML(result.message || "目前無法載入團隊資料。")}</p><button type="button" class="secondary-btn" data-team-retry>${isAuthExpired ? "重新登入" : "重新載入"}</button></div>`;
+        const isAuthExpired = Boolean(result?.authExpired);
+        panel.innerHTML = `<header class="reading-team-dialog__header"><h3 id="reading-team-dialog-title">團隊報名</h3><button type="button" class="reading-team-close dialog-close-button icon-button icon-button--subtle" data-team-close aria-label="關閉"><span class="nlc-icon nlc-icon--sm" data-icon="close" aria-hidden="true"></span></button></header><div class="reading-team-empty-error"><p>${escapeHTML(result?.message || "目前無法載入團隊資料。")}</p><button type="button" class="secondary-btn" data-team-retry>${isAuthExpired ? "重新登入" : "重新載入"}</button></div>`;
         panel.querySelector("[data-team-close]").onclick = close;
         panel.querySelector("[data-team-retry]").onclick = isAuthExpired ? () => {
           close();
-          if (typeof authLaunch !== "undefined" && typeof authLaunch.startInteractiveAuth === "function") {
-            authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/", trigger: "button" });
-          } else if (typeof auth !== "undefined") {
-            auth.login();
-          }
+          restartReadingTeamSignIn();
         } : refresh;
         hydrate(panel);
         return;
       }
       const contexts = getTeamContexts(result.context);
-      const targetContext = contexts.find(item => Number(item.team.division) === preferredDivision);
+      const stageEnded = isReadingTeamPlanEnded(plan);
+      const targetContext = contexts.find(item => Number(item.team.division) === preferredDivision)
+        || (stageEnded ? contexts[0] : null);
       if (targetContext) {
         renderTeam(targetContext, contexts);
+      } else if (stageEnded) {
+        panel.innerHTML = `<header class="reading-team-dialog__header">
+          <h3 id="reading-team-dialog-title">我的團隊</h3>
+          <button type="button" class="reading-team-close dialog-close-button icon-button icon-button--subtle" data-team-close aria-label="關閉"><span class="nlc-icon nlc-icon--sm" data-icon="close" aria-hidden="true"></span></button>
+        </header><p class="reading-team-stage-ended-note">這個計畫已經結束，不能再加入或建立團隊。</p>`;
+        panel.querySelector("[data-team-close]").onclick = close;
+        hydrate(panel);
       } else {
         renderEmpty(contexts);
       }
@@ -859,7 +897,7 @@ import {
     const captainId = team.captainId || team.captain_id;
     const isCurrentUserCaptain = Boolean((currentMember && currentMember.role === "captain")
       || (currentUserId && captainId && String(captainId) === String(currentUserId)));
-    const canManageRosterInline = isCurrentUserCaptain && !isCampaignStageEnded(plan);
+    const canManageRosterInline = isCurrentUserCaptain && !isReadingTeamPlanEnded(plan);
     const isAdminUser = Boolean(state.currentUser && typeof getUserRoleCode === "function" && (getUserRoleCode(state.currentUser) === "admin" || state.currentUser.role === "admin"));
     const canEditTeamNameInline = isCurrentUserCaptain || isAdminUser;
     const summary = mode === "stats" ? `
@@ -1010,33 +1048,28 @@ import {
     return context && context.team ? [context] : [];
   }
 
-  // 計畫詳細頁「個人」分頁頂端的團隊入口（#652）：還沒有隊伍的人在這裡建立 / 加入團隊，
-  // 上一個計畫的隊長則優先看到帶隊按鈕。有隊伍的人走「團隊」分頁，這裡不顯示。
-  window.renderReadingTeamEntryInline = async function renderReadingTeamEntryInline(container, plan) {
-    if (!container) return;
-    const hide = () => { container.classList.add("hidden"); container.innerHTML = ""; };
-    if (!isSupportedPlan(plan) || isCampaignStageEnded(plan)
-      || typeof auth === "undefined" || !auth.isLoggedIn()) return hide();
-
-    const result = await db.getMyReadingTeam(plan);
-    if (!result || !result.success || getJoinedReadingTeamContexts(result.context).length) return hide();
+  // 團隊分頁已確認沒有隊伍，共用該次查詢結果。
+  window.renderReadingTeamEntryInline = async function renderReadingTeamEntryInline(container, plan, isCurrent) {
+    // 帶隊資料可能要等一下，先放載入提示，分頁才不會是空白。
+    container.innerHTML = `<div class="reading-team-loading"><span class="nlc-icon nlc-icon--md" data-icon="people" aria-hidden="true"></span><span>正在載入團隊資料…</span></div>`;
+    container.classList.remove("hidden");
+    hydrate(container);
     const carryEntries = await getPlanCarryEntries(plan);
     const teams = carryEntries.filter(entry => entry.state === "carry");
-    // 等待期間使用者可能已經切到別的計畫。
-    if (state.activePlan !== plan) return;
+    if (!isCurrent()) return;
 
-    const heading = teams.length
-      ? { title: "帶上一個計畫的隊伍一起加入", description: "隊員不用重新報名或輸入邀請碼。" }
-      : { title: "個人讀經中", description: "想和夥伴一起讀，可以建立或加入 3 人、6 人團隊。" };
     container.innerHTML = `
       <div class="team-carry-slot" data-team-carry-slot></div>
-      <div class="reading-team-registration-card" style="padding: 1.2rem; background: var(--bg-card); border-radius: 16px; border: 1px solid var(--border-card); box-shadow: var(--shadow-sm);">
+      <div class="reading-team-registration-card">
+        ${teams.length ? `
         <div class="reading-team-registration-panel__heading" style="display: flex; gap: 12px; align-items: center; margin-bottom: 0.8rem;">
           <span class="reading-team-form-card__icon" style="display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; background: var(--color-brand-subtle); color: var(--color-brand);"><span class="nlc-icon nlc-icon--md" data-icon="people" aria-hidden="true"></span></span>
-          <div><h4 style="margin: 0; font-size: 0.95rem; font-weight: 500;">${heading.title}</h4><p style="margin: 0; font-size: 0.875rem; color: var(--text-muted);">${heading.description}</p></div>
+          <div><h4 style="margin: 0; font-size: 0.95rem; font-weight: 500;">帶上一個計畫的隊伍一起加入</h4><p style="margin: 0; font-size: 0.875rem; color: var(--text-muted);">隊員不用重新報名或輸入邀請碼。</p></div>
         </div>
-        ${teams.length ? `<div class="reading-team-choice-grid" style="margin-bottom: 0.8rem;">${renderCarryoverTeamButtons(teams)}</div>` : ""}
-        <button type="button" class="secondary-btn" data-team-entry-open style="width: 100%;">${teams.length ? "或建立 / 加入其他團隊" : "建立 / 加入團隊"}</button>
+        <div class="reading-team-choice-grid">${renderCarryoverTeamButtons(teams)}</div>` : ""}
+        ${readingTeamInviteFormMarkup()}
+        <div class="reading-team-entry-heading reading-team-entry-heading--divided"><h4>沒有邀請碼？</h4><p>可以自己建立 3 人或 6 人團隊，再邀請夥伴加入。</p></div>
+        <button type="button" class="secondary-btn" data-team-entry-open>建立新團隊</button>
       </div>`;
     container.classList.remove("hidden");
     renderTeamCarryCards(
@@ -1044,7 +1077,8 @@ import {
       carryEntries.filter(entry => entry.state !== "carry")
     );
 
-    container.querySelector("[data-team-entry-open]").onclick = () => window.openReadingTeamDialog(plan);
+    bindPlanInvite(container, plan);
+    container.querySelector("[data-team-entry-open]").onclick = () => window.openReadingTeamDialog(plan, { createOnly: true });
     container.querySelectorAll("[data-carryover-division]").forEach(button => {
       button.onclick = async () => {
         const team = teams.find(item => Number(item.division) === Number(button.dataset.carryoverDivision));

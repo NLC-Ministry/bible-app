@@ -87,7 +87,7 @@ describe("#474 進度、獎章、連續天數", () => {
 
 describe("#474 按需載入與已讀標記", () => {
   it("進入計畫詳情／群組（統計、排行）時才抓那個計畫的逐筆紀錄，抓到後重畫", () => {
-    const setPlanState = between(plan, "async function setPlanState(newState) {", "\nasync function showDiscoverPlans()");
+    const setPlanState = between(plan, "async function setPlanState(newState, options) {", "\nasync function showDiscoverPlans()");
     expect(setPlanState).toContain("requestActivePlanReadingLogs();");
     const request = between(plan, "function requestActivePlanReadingLogs() {", "\nasync function setPlanState(");
     expect(request).toContain("db.ensurePlanReadingLogs(plan)");

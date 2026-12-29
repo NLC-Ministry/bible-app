@@ -183,8 +183,8 @@ describe("NLC and browser integration", () => {
   });
 
   it("models discover-plan cards around a single join action — team creation only happens after joining, from the joined-plan card's participation control", () => {
-    expect(plan).toContain("async function openJoinedPlanProgress(plan)");
-    expect(plan).toContain("async function openJoinedPlanTeam(plan)");
+    expect(plan).toMatch(/async function openJoinedPlanProgress\(plan[,)]/);
+    expect(plan).toContain("async function openJoinedPlanTeam(plan, preferredDivision)");
     expect(plan).toContain("async function joinPlanSoloFromCard(plan, key)");
     expect(plan).not.toContain("async function createTeamFromPlanCard");
     expect(plan).toContain('data-plan-card-action="solo-join"');
@@ -481,7 +481,8 @@ describe("NLC and browser integration", () => {
 
     expect(renderTeam).toContain("availableDivisions");
     expect(renderTeam).toContain("data-add-other-team");
-    expect(renderTeam).toContain("建立另一種人數團隊");
+    expect(renderTeam).toContain("建立 / 加入另一種人數團隊");
+    expect(renderTeam).toContain("nextAvailableDivision && !stageEnded");
     expect(renderTeam.indexOf("data-add-other-team")).toBeLessThan(renderTeam.indexOf("querySelector(\"[data-add-other-team]"));
   });
 
@@ -571,7 +572,7 @@ describe("NLC and browser integration", () => {
     expect(html).not.toContain('id="stats-team-view-select"');
     expect(html).not.toContain('id="members-team-view-select"');
     expect(plan).toContain("async function prepareReadingTeamSubview");
-    expect(plan).toContain('prepareReadingTeamSubview("stats")');
+    expect(plan).toContain('prepareReadingTeamSubview("stats", { teamStatus, isCurrent, preferredDivision })');
     expect(read("js/modules/plan-stats.js")).toContain('prepareReadingTeamSubview("members")'); // #370：組員狀況在 plan-stats.js
     expect(plan).toContain('reading-team-');
     expect(plan).toContain('readingTeamDivision');
@@ -635,15 +636,16 @@ describe("NLC and browser integration", () => {
     expect(plan).toContain('openInviteBtn?.setAttribute("aria-expanded", "false")');
   });
 
-  it("delegates successful and already-joined team results to effective plan resolution", () => {
+  it("delegates successful invite matches to effective plan resolution", () => {
     const globalJoinFlow = plan.slice(
       plan.indexOf("async function joinTeamGlobally"),
       plan.indexOf("window.joinTeamGlobally")
     );
 
-    expect(globalJoinFlow).toContain("res.success || isAlreadyJoinedTeamResult(res)");
+    expect(globalJoinFlow).toContain("findReadingTeamByInvite({");
+    expect(globalJoinFlow).toContain("if (!joinResult?.success)");
     expect(globalJoinFlow).toContain("resolveTeamJoinEffectivePlan({");
-    expect(globalJoinFlow).toContain("return db.joinPresetPlan");
+    expect(globalJoinFlow).toContain("return await db.joinPresetPlan");
     expect(globalJoinFlow).toContain("if (!effectivePlan)");
     expect(globalJoinFlow).toContain("plan: effectivePlan");
   });
@@ -653,11 +655,9 @@ describe("NLC and browser integration", () => {
       plan.indexOf("function setupGlobalJoinTeamForm"),
       plan.indexOf("function openPlanDetailsDialog")
     );
-    expect(formFlow).toContain("resetPlanTeamInvitePanel()");
-    expect(formFlow).toContain("await openJoinedPlanTeam(res.plan)");
-    expect(formFlow.indexOf("resetPlanTeamInvitePanel()")).toBeLessThan(formFlow.indexOf("await openJoinedPlanTeam(res.plan)"));
-    expect(formFlow).toContain("已成功加入");
-    expect(formFlow).toContain("團隊");
+    expect(formFlow).toContain("bindReadingTeamInviteForm(form,");
+    expect(formFlow).toContain("close: resetPlanTeamInvitePanel");
+    expect(formFlow).toContain("openTeam: openJoinedPlanTeam");
     expect(formFlow).not.toContain('const minePill = Array.from(document.querySelectorAll("#plan-list-status-pills .pill-btn"))');
   });
 

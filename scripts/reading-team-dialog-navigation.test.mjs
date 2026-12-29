@@ -9,6 +9,7 @@ import {
   countLateCompletedDays
 } from "../js/data/schedule-progress.mjs";
 import { getRoundProgressDisplay } from "../js/data/round-progress-display.mjs";
+import { bindReadingTeamInviteForm, isReadingTeamPlanEnded, readingTeamInviteFormMarkup } from "../js/modules/plan-team-navigation-helpers.mjs";
 
 const teamUi = readFileSync(new URL("../js/modules/team-registration.js", import.meta.url), "utf8");
 
@@ -79,6 +80,9 @@ describe("reading team dialog navigation", () => {
       countExpectedScheduleDays,
       countLateCompletedDays,
       getRoundProgressDisplay,
+      bindReadingTeamInviteForm,
+      isReadingTeamPlanEnded,
+      readingTeamInviteFormMarkup,
       carryTeamWithConfirm: vi.fn(),
       getPlanCarryEntries: vi.fn().mockResolvedValue([]),
       renderTeamCarryCards: vi.fn()
@@ -89,7 +93,9 @@ describe("reading team dialog navigation", () => {
 
     const addOtherButton = dom.window.document.querySelector("[data-add-other-team]");
     expect(addOtherButton).not.toBeNull();
+    expect(addOtherButton.textContent).toContain("建立 / 加入另一種人數團隊（3 人）");
     addOtherButton.click();
+    expect(dom.window.document.querySelector("form input[name='inviteCode']")).not.toBeNull();
 
     const backButton = dom.window.document.querySelector("[data-team-back]");
     expect(backButton?.textContent).toContain("返回我的團隊");
