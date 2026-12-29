@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  isAlreadyJoinedTeamResult,
   resetPlanTeamInvitePanelState,
   resolveTeamJoinEffectivePlan
 } from "../js/modules/plan-team-navigation-helpers.mjs";
@@ -99,26 +98,19 @@ describe("plan join navigation", () => {
 });
 
 describe("plan team invite navigation helpers", () => {
-  it("recognizes already-joined team results from structured and fallback values", () => {
-    expect(isAlreadyJoinedTeamResult({ error: { code: "already_in_plan_division" } })).toBe(true);
-    expect(isAlreadyJoinedTeamResult({ code: "already_in_plan_team" })).toBe(true);
-    expect(isAlreadyJoinedTeamResult({ error: "already_in_plan_division" })).toBe(true);
-    expect(isAlreadyJoinedTeamResult({ message: "你已加入這個人數組別的團隊。" })).toBe(true);
-    expect(isAlreadyJoinedTeamResult({ error: { code: "reading_team_full" }, message: "這個團隊已額滿。" })).toBe(false);
-  });
-
   it("returns a matching joined plan without auto-joining it again", async () => {
     const matchingPlan = { id: "global-plan", presetKey: "summer-plan" };
+    const activePlan = { id: "reading-plan", presetKey: "summer-plan" };
     const joinPlan = vi.fn();
 
     const effectivePlan = await resolveTeamJoinEffectivePlan({
       teamJoinResult: { success: true },
       matchingPlan,
-      activePlans: [{ id: "reading-plan", presetKey: "summer-plan" }],
+      activePlans: [activePlan],
       joinPlan
     });
 
-    expect(effectivePlan).toBe(matchingPlan);
+    expect(effectivePlan).toBe(activePlan);
     expect(joinPlan).not.toHaveBeenCalled();
   });
 
@@ -151,12 +143,12 @@ describe("plan team invite navigation helpers", () => {
     expect(effectivePlan).toBeNull();
   });
 
-  it("retries plan participation after an already-in-team result", async () => {
+  it("retries plan participation when the RPC confirms membership in the same team", async () => {
     const joinedPlan = { id: "reading-plan", globalPlanId: "global-plan" };
     const joinPlan = vi.fn().mockResolvedValue(joinedPlan);
 
     const effectivePlan = await resolveTeamJoinEffectivePlan({
-      teamJoinResult: { success: false, error: { code: "already_in_plan_division" } },
+      teamJoinResult: { success: true, data: { alreadyMember: true } },
       matchingPlan: { id: "global-plan" },
       activePlans: [],
       joinPlan
@@ -164,6 +156,17 @@ describe("plan team invite navigation helpers", () => {
 
     expect(effectivePlan).toBe(joinedPlan);
     expect(joinPlan).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a different-team error from enrolling in the plan", async () => {
+    const joinPlan = vi.fn();
+    const effectivePlan = await resolveTeamJoinEffectivePlan({
+      teamJoinResult: { success: false, error: { code: "already_in_other_team" } },
+      matchingPlan: { id: "global-plan" },
+      joinPlan
+    });
+    expect(effectivePlan).toBeNull();
+    expect(joinPlan).not.toHaveBeenCalled();
   });
 
   it("resets the invite panel and restores focus to its trigger", () => {

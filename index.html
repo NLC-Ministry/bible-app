@@ -824,18 +824,10 @@
             </button>
           </div>
 
-          <div class="card-col span-12 plan-team-invite-shortcut" id="plan-team-invite-shortcut">
-            <div class="plan-team-invite-shortcut__body">
-              <span class="plan-team-invite-shortcut__icon">
-                <span class="nlc-icon nlc-icon--md" data-icon="people" aria-hidden="true"></span>
-              </span>
-              <div class="plan-team-invite-shortcut__copy">
-                <strong>有邀請碼？加入團隊</strong>
-                <span>輸入隊長提供的邀請碼，系統會自動找到對應的讀經計畫。</span>
-              </div>
-            </div>
-            <button class="primary-btn plan-team-invite-shortcut__action" id="btn-open-plan-team-invite" type="button" aria-controls="join-team-container" aria-expanded="false">
-              <span class="btn-with-icon"><span class="nlc-icon" data-icon="chevronRight" aria-hidden="true"></span><span>輸入邀請碼</span></span>
+          <div class="card-col span-12" id="plan-team-invite-shortcut">
+            <button class="plan-team-invite-shortcut" id="btn-open-plan-team-invite" type="button" aria-controls="join-team-container" aria-expanded="false">
+              <span class="plan-team-invite-shortcut__body"><span class="nlc-icon nlc-icon--sm" data-icon="people" aria-hidden="true"></span><span>有邀請碼？加入團隊</span></span>
+              <span class="nlc-icon nlc-icon--sm" data-icon="chevronRight" aria-hidden="true"></span>
             </button>
           </div>
 
@@ -909,13 +901,13 @@
               <form id="global-join-team-form" style="display: flex; flex-direction: column; gap: 1rem;">
                 <div style="display: flex; flex-direction: column; gap: 0.45rem;">
                   <label for="global-team-code-input" style="font-size: 0.875rem; font-weight: 500; color: var(--text-secondary);">團隊邀請碼</label>
-                  <input id="global-team-code-input" class="form-control" maxlength="16" required autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="請輸入邀請碼" style="padding: 0.65rem 0.8rem; border-radius: 10px; text-transform: uppercase;">
+                  <input id="global-team-code-input" name="inviteCode" class="form-control" maxlength="16" required autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="請輸入邀請碼" style="padding: 0.65rem 0.8rem; border-radius: 10px; text-transform: uppercase;">
                 </div>
                 <button type="submit" class="primary-btn" id="global-join-team-submit-btn" style="padding: 0.65rem; border-radius: 10px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 0.4rem; cursor: pointer;">
                   <span class="nlc-icon" data-icon="check" aria-hidden="true"></span>
                   <span>立即加入團隊</span>
                 </button>
-                <div id="global-join-team-error" style="display: none; color: var(--color-danger); font-size: 0.875rem; padding: 0.5rem 0.75rem; background: var(--color-danger-muted, rgba(239, 68, 68, 0.1)); border-radius: 8px;" role="alert"></div>
+                <div id="global-join-team-error" style="color: var(--color-danger); font-size: 0.875rem; padding: 0.5rem 0.75rem; background: var(--color-danger-muted); border-radius: 8px;" role="alert" hidden></div>
               </form>
             </div>
           </div>

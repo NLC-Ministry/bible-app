@@ -28,10 +28,11 @@ describe("plan-stats lazy chunk", () => {
   it("plan.js 的四個同名函式只是載入 plan-stats 後轉呼叫", () => {
     expect(plan).toContain("export function registerPlanStatsLoader(load) {");
     for (const name of VIEWS) {
-      const start = plan.indexOf(`async function ${name}() {`);
+      const start = plan.indexOf(`async function ${name}(`);
       expect(start).toBeGreaterThan(-1);
       const body = plan.slice(start, plan.indexOf("\n}\n", start));
-      expect(body).toContain(`(await loadPlanStats()).${name}()`);
+      expect(body).toContain("await loadPlanStats()");
+      expect(body).toContain(`.${name}()`);
     }
     // admin.js 以同步 try/catch 呼叫 populateMembersSelector：載入失敗要在包裝裡接住。
     const populate = plan.slice(plan.indexOf("async function populateMembersSelector() {"));

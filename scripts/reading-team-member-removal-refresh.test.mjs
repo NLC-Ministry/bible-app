@@ -7,6 +7,7 @@ import {
   isTeamFull
 } from "../js/modules/team-progress-metrics.mjs";
 import { isCampaignStageEnded, isCampaignStageKind } from "../js/data/campaign-stage-kinds.mjs";
+import { isReadingTeamPlanEnded } from "../js/modules/plan-team-navigation-helpers.mjs";
 import {
   countScheduleDaysCoveredByChapters,
   countExpectedScheduleDays,
@@ -84,6 +85,7 @@ describe("reading team member removal refresh", () => {
       getTeamOverallPlanProgress,
       isCampaignStageKind,
       isCampaignStageEnded,
+      isReadingTeamPlanEnded,
       isTeamFull,
       countScheduleDaysCoveredByChapters,
       countExpectedScheduleDays,
