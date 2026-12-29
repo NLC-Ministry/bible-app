@@ -19439,7 +19439,21 @@ textarea::placeholder {
 .exam-stats__bar { display: inline-block; width: 90px; height: 8px; border-radius: 4px; background: var(--bg-input); vertical-align: middle; overflow: hidden; }
 .exam-stats__bar-fill { display: block; height: 100%; background: var(--color-brand); }
 .exam-stats__toolbar { margin: 0.6rem 0; }
-.exam-stats__roster { max-height: 420px; overflow: auto; }
+.exam-stats__scroll { overflow-x: auto; }
+/* 成績區塊（#794）：大區／牧區／小組／名單一次一張 */
+.exam-stats__scores { min-width: 0; scroll-margin-top: 76px; }
+.exam-stats__scores [hidden] { display: none; }
+.exam-stats__heading { margin: 0.25rem 0 0.6rem; font-size: 0.9375rem; font-weight: var(--type-weight-strong, 600); color: var(--text-primary); }
+.exam-stats__tabs .segment-toggle-btn { min-height: 44px; padding: 0.5rem 0.25rem; border-radius: calc(var(--radius-md) - 2px); font-size: 0.9375rem; font-family: inherit; }
+.exam-stats__table tr[data-exam-unit] { cursor: pointer; }
+.exam-stats__table tr[data-exam-unit]:hover { background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+.exam-stats__unit { min-height: 0; padding: 0.35rem 0; border: 0; background: none; color: var(--color-brand); font: inherit; text-align: left; cursor: pointer; }
+.exam-stats__unit:focus-visible, .exam-stats__scope-clear:focus-visible { outline: none; border-radius: 6px; box-shadow: var(--shadow-focus-ring); }
+.exam-stats__scope-clear { display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; min-height: 44px; margin-top: 0.6rem; padding: 0.35rem 0.85rem; border: 1px solid var(--color-brand-border); border-radius: 999px; background: var(--color-brand-subtle); color: var(--color-brand); font: inherit; font-size: 0.9375rem; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.exam-stats__scores .exam-stats__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.exam-stats__scores .exam-stats__toolbar .exam-admin__meta { flex: 1 1 100%; margin: 0; }
+.exam-stats__search { width: 100%; margin-top: 0.6rem; }
+.exam-stats__more { width: 100%; margin-top: 0.6rem; }
 .exam-stats__readgate { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; }
 .exam-stats__readgate input { flex: none; }
 .exam-stats__readok { color: var(--color-success, #15803d); }
