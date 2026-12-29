@@ -26,6 +26,7 @@ import { hasPastoralZone, isAwaitingMemberHubReview } from "../data/pastoral-zon
 import { canCreatePersonalPlan, collectTakenPlanNames, hasReadingDay, isPersonalPlan, personalPlanErrorMessage } from "../data/personal-plans.mjs";
 import { openPersonalPlanDialog } from "./personal-plan-dialog.mjs";
 import { openPersonalPlanStartDialog } from "./personal-plan-start-dialog.mjs";
+import { coverForBooks } from "../data/personal-plan-templates.mjs";
 import { applyDeletePlanButtonKind } from "./plan-options-menu.mjs";
 import {
   countLateCompletedDays,
@@ -1428,7 +1429,12 @@ function getPlanCoverColor(plan) {
   return covers[Math.abs(hash) % covers.length] || covers[0];
 }
 
-function getPlanCoverHtml(plan) {
+export function getPlanCoverHtml(plan) {
+  if (isPersonalPlan(plan)) {
+    // 不固定日期的計畫只有 target_books（#804）
+    const cover = coverForBooks(plan.target_books || plan.targetBooks, window.BIBLE_BOOKS);
+    return `<div class="plan-cover-thumbnail plan-cover-art plan-cover-art--${cover}"></div>`;
+  }
   const bg = getPlanCoverColor(plan);
   const isCampaign = plan && (
     plan.planKind === "church_campaign"

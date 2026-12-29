@@ -10,6 +10,7 @@ import {
   PERSONAL_PLAN_TEMPLATES,
   WEEKEND,
   booksOf,
+  coverForBooks,
   describeReadingWeekdays,
   helperDraft,
   resolvePlanDraft,
@@ -43,8 +44,8 @@ function chooseMarkup(bibleBooks, today) {
   const templates = PERSONAL_PLAN_TEMPLATES.map(template => {
     const info = resolvePlanDraft(templateDraft(template, bibleBooks), today, bibleBooks);
     return `
-      <button type="button" class="personal-plan-start__card" data-start-template="${template.id}">
-        <strong>${template.title}</strong>
+      <button type="button" class="personal-plan-start__template" data-start-template="${template.id}">
+        <span class="plan-cover-art plan-cover-art--${template.id}"><strong>${template.title}</strong></span>
         <span>${template.durationText || `${template.days} 天`}・共 ${info.totalChapters} 章</span>
         <span>${template.note ? `${template.note}，` : ""}每天約 ${info.chaptersPerDay} 章</span>
       </button>`;
@@ -52,17 +53,19 @@ function chooseMarkup(bibleBooks, today) {
   return `
     ${header("自己安排讀經")}
     <p class="personal-plan-dialog__intro">教會計畫之外想多讀一點，或空檔時讀。只有你自己看得到，不列入排行榜、團隊與教會統計；打卡也和教會計畫分開記錄。</p>
-    <p class="personal-plan-start__label">現成範本</p>
-    <div class="personal-plan-start__grid">${templates}</div>
     <p class="personal-plan-start__label">照自己的步調</p>
-    <button type="button" class="personal-plan-start__card" data-start-helper>
-      <strong>讀經小幫手</strong>
-      <span>回答三個問題，幫你排好每天讀幾章</span>
-    </button>
-    <button type="button" class="personal-plan-start__card" data-start-manual>
-      <strong>自己挑書卷</strong>
-      <span>自己決定名稱、日期和書卷</span>
-    </button>`;
+    <div class="personal-plan-start__grid">
+      <button type="button" class="personal-plan-start__card" data-start-helper>
+        <strong>讀經小幫手</strong>
+        <span>三題幫你排好</span>
+      </button>
+      <button type="button" class="personal-plan-start__card" data-start-manual>
+        <strong>自己挑書卷</strong>
+        <span>自訂日期和書卷</span>
+      </button>
+    </div>
+    <p class="personal-plan-start__label">現成範本</p>
+    <div class="personal-plan-start__grid personal-plan-start__grid--templates">${templates}</div>`;
 }
 
 function helperMarkup(helper, bibleBooks) {
@@ -109,9 +112,11 @@ function helperMarkup(helper, bibleBooks) {
     </div>`;
 }
 
-function confirmMarkup(draft, startDate, today) {
+function confirmMarkup(draft, startDate, today, bibleBooks) {
+  const cover = coverForBooks(draft.books, bibleBooks);
   return `
     ${header("確認你的計畫", { back: true })}
+    <div class="plan-cover-art plan-cover-art--${cover} personal-plan-start__cover"></div>
     <label class="personal-plan-dialog__field">
       <span>計畫名稱</span>
       <input type="text" id="personal-plan-start-name" class="form-control" maxlength="${PERSONAL_PLAN_NAME_MAX}" autocomplete="off" value="${escapeText(draft.name)}">
@@ -146,6 +151,7 @@ export function openPersonalPlanStartDialog({ takenNames = [], bibleBooks = glob
     let confirmFrom = "choose";
     let draft = null;
     let startDate = today;
+    let picked = null; // 從確認頁退回來時，回到剛選的那份範本（#804：封面讓清單變長）
     // 三題都先帶預設答案，直接按「看看安排」也能用；退回來時保留選過的答案。
     const helper = { range: "gospels", books: [], chaptersPerDay: 3, week: "daily", weekdays: [1, 2, 3, 4, 5] };
 
@@ -162,7 +168,7 @@ export function openPersonalPlanStartDialog({ takenNames = [], bibleBooks = glob
       step = next;
       if (step === "choose") form.innerHTML = chooseMarkup(bibleBooks, today);
       else if (step === "helper") form.innerHTML = helperMarkup(helper, bibleBooks);
-      else form.innerHTML = confirmMarkup(draft, startDate, today);
+      else form.innerHTML = confirmMarkup(draft, startDate, today, bibleBooks);
       if (step === "confirm") renderPreview();
       if (typeof globalThis.hydrateIcons === "function") globalThis.hydrateIcons(form);
       form.scrollTop = 0;
@@ -227,10 +233,17 @@ export function openPersonalPlanStartDialog({ takenNames = [], bibleBooks = glob
       if (event.target.closest("[data-start-helper]")) return show("helper");
       if (event.target.closest("[data-start-back]")) {
         if (step === "helper") readHelper();
-        return show(step === "confirm" ? confirmFrom : "choose");
+        const returnToTemplate = step === "confirm" && confirmFrom === "choose";
+        show(step === "confirm" ? confirmFrom : "choose");
+        if (returnToTemplate) {
+          form.scrollTop = picked.scrollTop;
+          $(`[data-start-template="${picked.id}"]`).focus({ preventScroll: true });
+        }
+        return;
       }
       const card = event.target.closest("[data-start-template]");
       if (card) {
+        picked = { id: card.dataset.startTemplate, scrollTop: form.scrollTop };
         draft = autoNamed(templateDraft(PERSONAL_PLAN_TEMPLATES.find(item => item.id === card.dataset.startTemplate), bibleBooks));
         startDate = today = taipeiTodayISO();
         confirmFrom = "choose";

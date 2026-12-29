@@ -26,7 +26,16 @@ const APP_SHELL = [
   ...(BUILD_READ_JS_PATH.startsWith("/") ? [BUILD_READ_JS_PATH] : []),
   "/manifest.json",
   "/assets/icon-192.png",
-  "/assets/icon-512.png"
+  "/assets/icon-512.png",
+  // 自己安排讀經的插畫封面（#804，8 張共約 5 KB）：離線打開「我的計畫」也有圖。
+  "/assets/plan-covers/john.svg",
+  "/assets/plan-covers/proverbs.svg",
+  "/assets/plan-covers/acts.svg",
+  "/assets/plan-covers/romans.svg",
+  "/assets/plan-covers/psalms.svg",
+  "/assets/plan-covers/gospels.svg",
+  "/assets/plan-covers/pentateuch.svg",
+  "/assets/plan-covers/new-testament.svg"
 ];
 
 function isSupabaseApiRequest(request) {
