@@ -21,6 +21,9 @@ import { applyExamMatchClick, examMatchingCardError } from "./exam-matching.mjs"
 import { examOptionOrder, examQuestionOrder, keepExamDisplayFields } from "./exam-display.mjs";
 import { closeQuizImageViewer, installQuizImageViewer, questionImageHtml } from "./quiz-image.mjs";
 import { isResultsReadOnly } from "./admin-results-readonly.mjs";
+import {
+  EXAM_ROSTER_PAGE, EXAM_SCORE_TABS, filterRoster, isZhuyinComposing, newExamStatsView, sameGroupRowCount, scopeFromRow, scopeLabel
+} from "./exam-scores.mjs";
 import { renderStandaloneLoginCard, useSignedInDataClient } from "../standalone-login.mjs";
 
 const SECTION_ORDER = ["truefalse", "single", "multiple", "matching", "ordering", "shortanswer"];
@@ -96,6 +99,7 @@ let examAdminGradeFilter = "pending";   // pending | graded | all
 let examAdminGradeSearchQuery = "";     // 批改名單的姓名搜尋關鍵字
 let examAdminPaperId = null;            // 目前選中的試卷（null = 最新那份）
 let examStatsRequireRead = false;       // 統計頁「只算已讀完對應書卷一遍的人」開關
+let examStatsView = newExamStatsView(null); // 「成績」區塊正在看哪張表、範圍、搜尋字（#794）；讀完開關重抓後沿用，換試卷才清掉
 
 // 從測驗標題抓對應書卷（例：「聖經速讀測驗_創世紀」→ 創世記）。
 // 記/紀 差異用同一套正規化比對，回傳仍是 BIBLE_BOOKS 裡的正式名稱。
@@ -750,17 +754,100 @@ export async function renderExamStatsPanel(host) {
   await renderExamStats(host.querySelector("[data-exam-stats]"), pid, true);
 }
 
+// 「成績」區塊的互動：切換表、點單位看名單、搜尋、顯示更多。資料都在手上，不再打 API；
+// 搜尋框與按鈕不隨名單重畫，輸入法組字和焦點才不會斷。
+function wireExamScores(host, view, { roster, unitRows, rosterTable }) {
+  const box = host.querySelector("[data-exam-scores]");
+  const el = (name) => box.querySelector(`[data-exam-${name}]`);
+  const clearBtn = el("scope-clear");
+  const note = el("scope-note");
+  const search = el("roster-search");
+  const count = el("roster-count");
+  const list = el("roster-list");
+  const more = el("roster-more");
+
+  const paintTab = () => {
+    box.querySelectorAll("[data-exam-score-tab]").forEach((b) => {
+      const on = b.dataset.examScoreTab === view.tab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    box.querySelectorAll("[data-exam-score-pane]").forEach((p) => { p.hidden = p.dataset.examScorePane !== view.tab; });
+  };
+  const paintRoster = () => {
+    const rows = filterRoster(roster, view.scope, view.query);
+    const label = view.scope ? scopeLabel(view.scope) : "";
+    const sameRows = sameGroupRowCount(unitRows.group, view.scope);
+    const rest = rows.length - view.limit;
+    clearBtn.hidden = !label;
+    clearBtn.innerHTML = label ? `<span>${esc(label)}</span><span data-icon="close" data-icon-size="sm" aria-hidden="true"></span>` : "";
+    clearBtn.setAttribute("aria-label", `清除範圍：${label}`);
+    if (label && typeof hydrateIcons === "function") hydrateIcons(clearBtn);
+    note.hidden = sameRows < 2;
+    note.textContent = sameRows < 2 ? "" : `表上有 ${sameRows} 列同名的小組，這裡一起列出。`;
+    count.textContent = view.scope || view.query.trim()
+      ? `符合 ${rows.length} 人（名單共 ${roster.length} 人）`
+      : `名單 ${roster.length} 人`;
+    const scrollLeft = list.firstElementChild?.scrollLeft || 0; // 重畫後留在原本的橫捲位置
+    list.innerHTML = rows.length
+      ? rosterTable(rows.slice(0, view.limit))
+      : `<p class="exam-admin__meta">${roster.length ? "沒有符合的人。" : "目前沒有作答。"}</p>`;
+    list.firstElementChild.scrollLeft = scrollLeft;
+    more.hidden = rest <= 0;
+    more.textContent = `顯示更多（還有 ${Math.max(0, rest)} 人）`;
+  };
+
+  box.addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-exam-score-tab]");
+    if (tab) { view.tab = tab.dataset.examScoreTab; paintTab(); return; }
+    const unit = e.target.closest("[data-exam-unit]");
+    if (!unit) return;
+    const level = unit.dataset.examUnit;
+    Object.assign(view, {
+      tab: "roster", scope: scopeFromRow(level, unitRows[level][Number(unit.dataset.row)]), query: "", limit: EXAM_ROSTER_PAGE
+    });
+    search.value = "";
+    paintRoster();
+    paintTab();
+    clearBtn.focus({ preventScroll: true });
+    // 從長表的下面點進來：名單比較短，把區塊開頭拉回畫面
+    if (box.getBoundingClientRect().top < 0) box.scrollIntoView?.({ block: "start" });
+  });
+  // 按下的按鈕收起來後，焦點移到人數那行（不移到搜尋框，手機才不會跳出鍵盤）
+  const focusCount = () => count.focus({ preventScroll: true });
+  clearBtn.addEventListener("click", () => { view.scope = null; view.limit = EXAM_ROSTER_PAGE; paintRoster(); focusCount(); });
+  more.addEventListener("click", () => { view.limit += EXAM_ROSTER_PAGE; paintRoster(); if (more.hidden) focusCount(); });
+  const applySearch = () => {
+    if (search.value === view.query) return; // compositionend 後有些瀏覽器會再送一次同值的 input
+    view.query = search.value;
+    view.limit = EXAM_ROSTER_PAGE;
+    paintRoster();
+  };
+  search.addEventListener("input", (e) => { if (!isZhuyinComposing(e)) applySearch(); });
+  search.addEventListener("compositionend", applySearch);
+
+  paintRoster();
+  paintTab();
+}
+
 async function renderExamStats(host, paperId, hasShort = true, paperTitle = null) {
+  if (examStatsView.paperId !== paperId) examStatsView = newExamStatsView(paperId);
+  const view = examStatsView;
   host.innerHTML = '<div class="admin-user-directory__empty">載入統計…</div>';
+  // 等資料時 host 被別的畫面（批改、指派）或較新的一次統計改寫了，就不要再蓋回去
+  const loading = host.firstElementChild;
+  const superseded = () => host.firstElementChild !== loading;
   let book = parseExamReadingBook(paperTitle);
   const fetchOpts = () => (book
     ? { readingBook: book.name, bookChapters: book.chapters, requireFirstRound: examStatsRequireRead }
     : {});
   let res = await db.getExamStats(paperId, fetchOpts());
+  if (superseded()) return;
   // 沒帶標題進來 → 用回傳的 title 解析書卷，解得出就重抓一次拿 firstRoundDone 欄
   if (res.success && !book) {
     book = parseExamReadingBook(res.data && res.data.paper && res.data.paper.title);
     if (book) res = await db.getExamStats(paperId, fetchOpts());
+    if (superseded()) return;
   }
   if (!res.success) { host.innerHTML = `<div class="admin-user-directory__empty">${esc(res.message || "載入失敗")}</div>`; return; }
   const d = res.data || {};
@@ -775,8 +862,9 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
     const pct = Math.round((r || 0) * 100);
     return `<span class="exam-stats__bar"><span class="exam-stats__bar-fill" style="width:${pct}%"></span></span> ${pct}%`;
   };
-  const tbl = (rows, cols) => `<table class="exam-stats__table"><thead><tr>${cols.map((c) => `<th>${esc(c.h)}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td>${c.f(r)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  // 表格欄位不換行，外層自己左右捲，整頁才不會被撐寬
+  const tbl = (rows, cols, rowAttrs = () => "") => `<div class="exam-stats__scroll"><table class="exam-stats__table"><thead><tr>${cols.map((c) => `<th>${esc(c.h)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map((r, i) => `<tr${rowAttrs(r, i)}>${cols.map((c) => `<td>${c.f(r)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 
   // 後台唯讀名單（#743）不能匯出：匯出鈕不畫（下面的 ?.addEventListener 找不到就不綁）
   const canExport = !isResultsReadOnly();
@@ -810,6 +898,43 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
     ...(prVisible ? [{ h: "PR", f: (r) => prCell(r.pr) }] : [])])
     : `<p class="exam-admin__meta">${scoped ? `你負責範圍內沒有${size} 人隊有人作答。` : `目前沒有任何${size} 人隊。`}</p>`;
 
+  const roster = d.roster || [];
+  const unitRows = { region: d.byRegion || [], zone: d.byZone || [], group: d.byGroup || [] };
+  // 單位表：整列可點，名稱另放按鈕給鍵盤和報讀用（點擊都由 wireExamScores 的事件代理處理）
+  const unitPane = (level, rows, leadCols) => `<div data-exam-score-pane="${level}">${rows.length ? tbl(rows, [
+    ...leadCols,
+    { h: EXAM_SCORE_TABS.find((t) => t.id === level).label, f: (r) => `<button type="button" class="exam-stats__unit">${esc(r.name)}</button>` },
+    { h: "作答", f: (r) => r.count }, { h: "已批", f: (r) => r.graded }, { h: "平均總分", f: (r) => num(r.avgTotal) },
+    ...(prVisible ? [{ h: "PR", f: (r) => prCell(r.pr) }] : [])
+  ], (_r, i) => ` data-exam-unit="${level}" data-row="${i}"`) : '<p class="exam-admin__meta">目前沒有可統計的作答。</p>'}</div>`;
+  const rosterTable = (rows) => tbl(rows, [
+    { h: "姓名", f: (r) => esc(r.name) },
+    { h: "大區", f: (r) => esc(r.greatRegion || "") },
+    { h: "牧區", f: (r) => esc(r.pastoralZone || "") },
+    { h: "小組", f: (r) => esc(r.smallGroup || "") },
+    { h: "組隊", f: (r) => esc(r.teamLabel || "個人") },
+    ...(hasShort ? [
+      { h: "自動", f: (r) => num(r.autoScore) },
+      { h: "簡答", f: (r) => num(r.manualScore) },
+      { h: "總分", f: (r) => (r.status === "graded" ? `<strong>${num(r.totalScore)}</strong>` : "待批改") }
+    ] : [
+      { h: "分數", f: (r) => (r.status === "graded" ? `<strong>${num(r.totalScore ?? r.autoScore)}</strong>` : "計分中") }
+    ]),
+    { h: "作答時間", f: (r) => fmtExamSeconds(r.timeSeconds) ?? "—" },
+    ...(readingBook ? [{
+      h: `讀完《${readingBook}》`,
+      f: (r) => (r.firstRoundDone === true
+        ? '<span class="exam-stats__readok">已讀完</span>'
+        : r.firstRoundDone === false
+          ? `<span class="exam-stats__readno">未讀完${requireRead ? "・不計入" : ""}</span>`
+          : "—")
+    }] : []),
+    ...(prVisible ? [
+      { h: "全教會PR", f: (r) => prCell(r.prChurch) },
+      { h: "牧區PR", f: (r) => prCell(r.prZone) },
+      { h: "小組PR", f: (r) => prCell(r.prGroup) }
+    ] : [])]);
+
   host.innerHTML = `
     ${scoped ? '<p class="exam-admin__meta exam-stats__scope">只顯示你負責範圍內的作答；隊伍總分也只計入範圍內成員，且只列出範圍內有人作答的隊。</p>' : ""}
     ${hasTeamStats ? `<p class="exam-admin__meta">團隊平均固定以隊伍編制計算：3 人隊除以 3、6 人隊除以 6；未完成／未作答的成員一律按 0 分計。${scoped ? "" : "沒有人作答的隊也會列出（0 分、排在最後）。"}${readingBook ? `<br>缺口分三類：<strong>未讀完</strong>＝有考試但沒讀完《${esc(readingBook)}》一遍（開「只統計讀完的人」時不計分）、<strong>未考試</strong>＝隊員完全沒作答、缺額＝隊伍沒滿編制（CSV 才有）。` : ""}${linkedPlanName ? `<br>團隊排行已鎖定對應計畫「${esc(linkedPlanName)}」，只統計這個計畫底下登記的隊伍（去「試卷設定」可以改）。` : ""}</p>` : (linkedPlanId ? `<p class="exam-admin__meta">對應計畫「${esc(linkedPlanName)}」底下沒有登記任何 3／6 人隊，不顯示團隊統計。</p>` : `<p class="exam-admin__meta">這份試卷沒有設定對應計畫（獨立測驗卷），不顯示團隊統計（去「試卷設定」可以設定）。</p>`)}
@@ -818,7 +943,7 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
     ${readingBook ? `<label class="exam-admin__meta exam-stats__readgate" style="display:flex;align-items:center;gap:.5rem;cursor:pointer;">
       <input type="checkbox" id="exam-stats-readgate"${requireRead ? " checked" : ""}>
       <span>只統計「已讀完《${esc(readingBook)}》至少一遍」的人${notReadCount ? `　·　目前有 <strong>${notReadCount}</strong> 人未讀完` : ""}</span>
-    </label>${requireRead ? `<p class="exam-admin__meta">已排除未讀完《${esc(readingBook)}》的作答：整體平均、各大區/牧區/小組${hasTeamStats ? "、組隊規模、團隊排行" : ""}、PR 母體都只算讀過的人。下方作答名單仍列出全部（未讀完者標「不計入」）。</p>` : ""}` : ""}
+    </label>${requireRead ? `<p class="exam-admin__meta">已排除未讀完《${esc(readingBook)}》的作答：整體平均、各大區/牧區/小組${hasTeamStats ? "、組隊規模、團隊排行" : ""}、PR 母體都只算讀過的人。「名單」仍列出全部（未讀完者標「不計入」）。</p>` : ""}` : ""}
     ${scoringNote ? `<p class="exam-admin__meta">${esc(scoringNote)}</p>` : ""}
     <div class="exam-stats__tiles">
       <div class="exam-stats__tile"><span>作答</span><strong>${num(o.submitted)}</strong></div>
@@ -830,25 +955,30 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
       <div class="exam-stats__tile"><span>最高／最低</span><strong>${num(o.maxTotal)} / ${num(o.minTotal)}</strong></div>
     </div>
 
-    <details class="exam-stats__sec" open><summary>各大區</summary>
-      ${tbl(d.byRegion || [], [
-        { h: "大區", f: (r) => esc(r.name) }, { h: "作答", f: (r) => r.count },
-        { h: "已批", f: (r) => r.graded }, { h: "平均總分", f: (r) => num(r.avgTotal) },
-        ...(prVisible ? [{ h: "PR", f: (r) => prCell(r.pr) }] : [])])}
-    </details>
-    <details class="exam-stats__sec"><summary>各牧區</summary>
-      ${tbl(d.byZone || [], [
-        { h: "大區", f: (r) => esc(r.region) }, { h: "牧區", f: (r) => esc(r.name) },
-        { h: "作答", f: (r) => r.count }, { h: "已批", f: (r) => r.graded }, { h: "平均總分", f: (r) => num(r.avgTotal) },
-        ...(prVisible ? [{ h: "PR", f: (r) => prCell(r.pr) }] : [])])}
-    </details>
-    <details class="exam-stats__sec"><summary>各小組</summary>
-      ${tbl(d.byGroup || [], [
-        { h: "牧區", f: (r) => esc(r.zone) }, { h: "小組", f: (r) => esc(r.name) },
-        { h: "作答", f: (r) => r.count }, { h: "已批", f: (r) => r.graded }, { h: "平均總分", f: (r) => num(r.avgTotal) },
-        ...(prVisible ? [{ h: "PR", f: (r) => prCell(r.pr) }] : [])])}
-    </details>
-    ${hasTeamStats ? `<details class="exam-stats__sec" open><summary>組隊規模</summary>
+    <section class="exam-stats__sec exam-stats__scores" data-exam-scores aria-label="成績">
+      <h4 class="exam-stats__heading">成績</h4>
+      <div class="segment-track exam-stats__tabs" role="group" aria-label="成績檢視">
+        ${EXAM_SCORE_TABS.map((t) => `<button type="button" class="segment-toggle-btn" data-exam-score-tab="${t.id}">${t.label}</button>`).join("")}
+      </div>
+      ${unitPane("region", unitRows.region, [])}
+      ${unitPane("zone", unitRows.zone, [{ h: "大區", f: (r) => esc(r.region) }])}
+      ${unitPane("group", unitRows.group, [{ h: "牧區", f: (r) => esc(r.zone) }])}
+      <div data-exam-score-pane="roster">
+        ${canExport ? `<div class="exam-stats__toolbar">
+          <button type="button" class="secondary-btn" id="exam-stats-csv">匯出分數 CSV</button>
+          <button type="button" class="secondary-btn" id="exam-answers-csv">匯出完整作答 CSV</button>
+          <button type="button" class="secondary-btn" id="exam-short-txt">匯出簡答題（文字檔）</button>
+          <p class="exam-admin__meta">匯出不受名單範圍和搜尋影響。</p>
+        </div>` : ""}
+        <button type="button" class="exam-stats__scope-clear" data-exam-scope-clear></button>
+        <p class="exam-admin__meta" data-exam-scope-note></p>
+        <input type="search" class="form-control exam-stats__search" data-exam-roster-search placeholder="搜尋姓名" aria-label="搜尋姓名" value="${esc(view.query)}">
+        <p class="exam-admin__meta" data-exam-roster-count aria-live="polite" tabindex="-1"></p>
+        <div data-exam-roster-list></div>
+        <button type="button" class="secondary-btn exam-stats__more" data-exam-roster-more></button>
+      </div>
+    </section>
+    ${hasTeamStats ? `<details class="exam-stats__sec"><summary>組隊規模</summary>
       ${tbl(d.byTeamSize || [], [
         { h: "類別", f: (r) => esc(r.label) },
         { h: "作答", f: (r) => r.count }, { h: "已批", f: (r) => r.graded },
@@ -858,10 +988,10 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
     ${canExport ? `<div class="exam-stats__toolbar">
       <button type="button" class="secondary-btn" id="exam-teamrank-csv">匯出團隊排行 CSV（3＋6 人隊）</button>
     </div>` : ""}
-    <details class="exam-stats__sec" open><summary>3 人隊排行（${rank3.length} 隊）</summary>
+    <details class="exam-stats__sec"><summary>3 人隊排行（${rank3.length} 隊）</summary>
       ${rankTbl(rank3, 3)}
     </details>
-    <details class="exam-stats__sec" open><summary>6 人隊排行（${rank6.length} 隊）</summary>
+    <details class="exam-stats__sec"><summary>6 人隊排行（${rank6.length} 隊）</summary>
       ${rankTbl(rank6, 6)}
     </details>` : ""}
     <details class="exam-stats__sec"><summary>逐題正確率（自動計分題）</summary>
@@ -870,41 +1000,9 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
         { h: "題", f: (r) => r.position },
         { h: "作答數", f: (r) => r.answered },
         { h: "正確率", f: (r) => rateBar(r.correctRate) }])}
-    </details>
-    <details class="exam-stats__sec" open><summary>作答名單（${(d.roster || []).length} 人）</summary>
-      ${canExport ? `<div class="exam-stats__toolbar">
-        <button type="button" class="secondary-btn" id="exam-stats-csv">匯出分數 CSV</button>
-        <button type="button" class="secondary-btn" id="exam-answers-csv">匯出完整作答 CSV</button>
-        <button type="button" class="secondary-btn" id="exam-short-txt">匯出簡答題（文字檔）</button>
-      </div>` : ""}
-      <div class="exam-stats__roster">${tbl(d.roster || [], [
-        { h: "姓名", f: (r) => esc(r.name) },
-        { h: "大區", f: (r) => esc(r.greatRegion || "") },
-        { h: "牧區", f: (r) => esc(r.pastoralZone || "") },
-        { h: "小組", f: (r) => esc(r.smallGroup || "") },
-        { h: "組隊", f: (r) => esc(r.teamLabel || "個人") },
-        ...(hasShort ? [
-          { h: "自動", f: (r) => num(r.autoScore) },
-          { h: "簡答", f: (r) => num(r.manualScore) },
-          { h: "總分", f: (r) => (r.status === "graded" ? `<strong>${num(r.totalScore)}</strong>` : "待批改") }
-        ] : [
-          { h: "分數", f: (r) => (r.status === "graded" ? `<strong>${num(r.totalScore ?? r.autoScore)}</strong>` : "計分中") }
-        ]),
-        { h: "作答時間", f: (r) => fmtExamSeconds(r.timeSeconds) ?? "—" },
-        ...(readingBook ? [{
-          h: `讀完《${readingBook}》`,
-          f: (r) => (r.firstRoundDone === true
-            ? '<span class="exam-stats__readok">已讀完</span>'
-            : r.firstRoundDone === false
-              ? `<span class="exam-stats__readno">未讀完${requireRead ? "・不計入" : ""}</span>`
-              : "—")
-        }] : []),
-        ...(prVisible ? [
-          { h: "全教會PR", f: (r) => prCell(r.prChurch) },
-          { h: "牧區PR", f: (r) => prCell(r.prZone) },
-          { h: "小組PR", f: (r) => prCell(r.prGroup) }
-        ] : [])])}</div>
     </details>`;
+
+  wireExamScores(host, view, { roster, unitRows, rosterTable });
 
   // 「只統計已讀完對應書卷一遍的人」開關 → 重新抓一次統計
   host.querySelector("#exam-stats-readgate")?.addEventListener("change", (e) => {
