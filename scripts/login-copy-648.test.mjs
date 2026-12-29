@@ -90,8 +90,8 @@ describe("session-expired error is recognised by its code (#648)", () => {
 
   it("team registration decides 重新登入 from result.authExpired, not from the message text", () => {
     const src = readFileSync("js/modules/team-registration.js", "utf8");
-    expect(src).toContain("const isAuthExpired = Boolean(result.authExpired);");
-    expect(src).not.toMatch(/result\.message\.includes\(/);
+    expect(src).toContain("const isAuthExpired = Boolean(result?.authExpired);");
+    expect(src).not.toMatch(/result\??\.message\??\.includes\(/);
   });
 });
 

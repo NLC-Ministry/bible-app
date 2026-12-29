@@ -233,7 +233,7 @@ describe("#473 前端接線", () => {
   it("計畫詳情：個人計畫藏起團體統計與排名，只留個人統計", () => {
     expect(plan).toContain("forceHidden(statsTab, isPersonal);");
     expect(plan).toContain("if (rankingTab) forceHidden(rankingTab, isPersonal);");
-    expect(plan).toContain("if (isPersonalPlan(state.activePlan)) target = GROUP_SUBVIEW.PERSONAL;");
+    expect(plan).toContain("if (isPersonalPlan(plan)) target = GROUP_SUBVIEW.PERSONAL;");
   });
 
   it("入口：狀態列「已結束」右邊的圓形＋，達上限時說明原因", () => {

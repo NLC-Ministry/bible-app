@@ -162,6 +162,64 @@ describe("carry-over at the top of the 我的團隊 dialog", () => {
     expect(document.querySelector("[data-team-carryover]").hidden).toBe(true);
   });
 
+  it("puts the invite form between carryover and creation", async () => {
+    db.getMyReadingTeam.mockResolvedValue({ success: true, context: { teams: [] } });
+    db.getReadingTeamCarryStatus.mockResolvedValue(offer([TEAM3]));
+    await window.openReadingTeamDialog(OCT);
+    const dialog = document.querySelector("#reading-team-dialog");
+    const forms = [...dialog.querySelectorAll("[data-team-carryover], form")];
+    expect(forms.map(element => element.matches("[data-team-carryover]") ? "carry" :
+      element.querySelector("input[name='inviteCode']") ? "invite" : element.id)).toEqual([
+      "carry", "invite", "reading-team-create-form"
+    ]);
+  });
+
+  it("does not offer invite or creation when the stage ended", async () => {
+    db.getMyReadingTeam.mockResolvedValue({ success: true, context: { teams: [] } });
+    await window.openReadingTeamDialog({ ...OCT, startDate: "2000-10-01", endDate: "2000-10-31" });
+    const dialog = document.querySelector("#reading-team-dialog");
+    expect(dialog.textContent).toContain("這個計畫已經結束，不能再加入或建立團隊。");
+    expect(dialog.querySelector("form, [data-team-carryover], [data-add-other-team]")).toBeNull();
+  });
+
+  it("offers an invite for the other division after creating from the team tab", async () => {
+    db.getMyReadingTeam
+      .mockResolvedValueOnce({ success: true, context: { teams: [] } })
+      .mockResolvedValue({ success: true, context: { teams: [{
+        team: { id: "n3", division: 3, name: "同行隊", capacity: 3, memberCount: 1 }, members: []
+      }] } });
+    db.createReadingTeam.mockResolvedValue({ success: true });
+    await window.openReadingTeamDialog(OCT, { createOnly: true });
+    expect(document.querySelector("#reading-team-dialog input[name='inviteCode']")).toBeNull();
+    document.querySelector("#reading-team-name").value = "同行隊";
+    document.querySelector("#reading-team-create-form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector("[data-add-other-team]")).not.toBeNull());
+    document.querySelector("[data-add-other-team]").click();
+    expect(document.querySelector("#reading-team-dialog input[name='inviteCode']")).not.toBeNull();
+  });
+
+  it("opens the team they already joined after the stage ended even if another size was requested", async () => {
+    db.getMyReadingTeam.mockResolvedValue({ success: true, context: { teams: [{
+      team: { id: "n6", division: 6, name: "同行隊", capacity: 6, memberCount: 6 }, members: []
+    }] } });
+    await window.openReadingTeamDialog({ ...OCT, planKind: undefined, endDate: "2000-10-31" }, { preferredDivision: 3 });
+    const dialog = document.querySelector("#reading-team-dialog");
+    expect(dialog.querySelector("#reading-team-dialog-title").textContent).toBe("同行隊");
+    expect(dialog.querySelector("form, [data-add-other-team]")).toBeNull();
+  });
+
+  it("puts carryover before the invite and create controls in the team tab", async () => {
+    db.getReadingTeamCarryStatus.mockResolvedValue(offer([TEAM3]));
+    const entry = document.createElement("div");
+    document.body.append(entry);
+    await window.renderReadingTeamEntryInline(entry, OCT, () => true);
+    const actions = [...entry.querySelectorAll("[data-carryover-division], [name='inviteCode'], [data-team-entry-open]")];
+    expect(actions.map(action => action.dataset.carryoverDivision || action.name || action.textContent)).toEqual([
+      "3", "inviteCode", "建立新團隊"
+    ]);
+    expect(db.getMyReadingTeam).not.toHaveBeenCalled();
+  });
+
   it("does nothing when the captain cancels the confirmation", async () => {
     db.getMyReadingTeam.mockResolvedValue({ success: true, context: { teams: [] } });
     db.getReadingTeamCarryStatus.mockResolvedValue(offer([TEAM3]));

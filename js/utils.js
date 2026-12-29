@@ -42,8 +42,9 @@ function showToast(message, duration = 2500) {
       opacity: 0;
       transition: opacity 0.3s ease, transform 0.3s ease;
       pointer-events: none;
-      white-space: nowrap;
+      width: max-content;
       max-width: 90vw;
+      overflow-wrap: anywhere;
       text-align: center;
     `;
     document.body.appendChild(toast);

@@ -1,9 +1,13 @@
 // Combined plan and stats module
 
 import {
-  isAlreadyJoinedTeamResult,
+  bindReadingTeamInviteForm,
+  findReadingTeamByInvite,
+  isReadingTeamPlanEnded,
   resetPlanTeamInvitePanelState,
-  resolveTeamJoinEffectivePlan
+  resolveTeamJoinEffectivePlan,
+  restartReadingTeamSignIn,
+  shouldShowReadingTeamTab
 } from "./plan-team-navigation-helpers.mjs";
 import {
   getPlanParticipationModel,
@@ -97,8 +101,9 @@ function loadPlanStats() {
   if (!planStatsLoader) return Promise.reject(new Error("plan-stats loader is not registered"));
   return planStatsLoader();
 }
-async function renderPlanStatsView() {
-  return (await loadPlanStats()).renderPlanStatsView();
+async function renderPlanStatsView(isCurrent) {
+  const stats = await loadPlanStats();
+  if (typeof isCurrent !== "function" || isCurrent()) return stats.renderPlanStatsView();
 }
 async function renderPlanRankingView() {
   return (await loadPlanStats()).renderPlanRankingView();
@@ -290,20 +295,36 @@ function updatePlanPrimaryTabs(view = PLAN_PRIMARY_VIEW.PROGRESS) {
 }
 
 const GROUP_SUBVIEW = Object.freeze({ PERSONAL: "personal", STATS: "stats", RANKING: "ranking" });
+let planSubviewRequestId = 0;
 
-async function showPlanGroupSubview(view = GROUP_SUBVIEW.STATS, rankingStartedAt = performance.now()) {
+function isReadingTeamPlan(plan) {
+  return Boolean(window.isReadingTeamPlan?.(plan));
+}
+
+function startPlanSubviewRequest(plan) {
+  const requestId = ++planSubviewRequestId;
+  const mainTab = window.appRouter?.currentTab;
+  return () => state.activePlan === plan && planSubviewRequestId === requestId
+    && window.appRouter?.currentTab === mainTab && window.currentPlanViewState !== PLAN_ROUTE.ORG_STATS;
+}
+
+async function showPlanGroupSubview(view = GROUP_SUBVIEW.STATS, {
+  rankingStartedAt = performance.now(),
+  isCurrent = startPlanSubviewRequest(state.activePlan),
+  teamStatus,
+  preferredDivision
+} = {}) {
+  const plan = state.activePlan;
   const allowedViews = Object.values(GROUP_SUBVIEW);
   let target = allowedViews.includes(view) ? view : GROUP_SUBVIEW.STATS;
   // 個人計畫（#473）沒有團體統計與排名，只有本人的個人統計。
-  if (isPersonalPlan(state.activePlan)) target = GROUP_SUBVIEW.PERSONAL;
+  if (isPersonalPlan(plan)) target = GROUP_SUBVIEW.PERSONAL;
 
-  const isTeamPlan = typeof window.isReadingTeamPlan === "function" && window.isReadingTeamPlan(state.activePlan);
-  if (isTeamPlan && target === GROUP_SUBVIEW.STATS) {
-    const hasTeam = await checkUserHasTeam();
-    if (!hasTeam) {
-      target = GROUP_SUBVIEW.PERSONAL;
-    }
+  if (isReadingTeamPlan(plan) && target === GROUP_SUBVIEW.STATS) {
+    teamStatus ??= await getReadingTeamStatus(plan);
+    if (!shouldShowReadingTeamTab(teamStatus.status, isReadingTeamPlanEnded(plan))) target = GROUP_SUBVIEW.PERSONAL;
   }
+  if (!isCurrent()) return;
 
   const statsPanel = document.getElementById("subview-plan-stats");
   const rankingPanel = document.getElementById("subview-plan-ranking");
@@ -329,19 +350,18 @@ async function showPlanGroupSubview(view = GROUP_SUBVIEW.STATS, rankingStartedAt
   forceHidden(membersPanel, true); // Keep members panel hidden under all main tabs
 
   window.PlanPageController.groupSubview = target;
+  state.planActiveSubTab = target;
   updatePlanPrimaryTabs(target);
+  document.getElementById("reading-team-registration-inline")?.classList.add("hidden");
 
   if (target === GROUP_SUBVIEW.PERSONAL) {
-    await window.switchStatTab("personal");
+    await window.switchStatTab("personal", isCurrent);
   } else if (target === GROUP_SUBVIEW.STATS) {
-    const regContainer = document.getElementById("reading-team-registration-inline");
-    if (regContainer) regContainer.classList.add("hidden");
-
     // Hide personal section under the stats tab
     const personalSec = document.getElementById("stats-personal-section");
     if (personalSec) personalSec.classList.add("hidden");
 
-    await prepareReadingTeamSubview("stats");
+    await prepareReadingTeamSubview("stats", { teamStatus, isCurrent, preferredDivision });
   } else if (target === GROUP_SUBVIEW.RANKING) {
     const rankingPlan = state.activePlan;
     await renderPlanRankingView();
@@ -351,12 +371,10 @@ async function showPlanGroupSubview(view = GROUP_SUBVIEW.STATS, rankingStartedAt
       reportBootBeacon({ kind: "plan-ranking", buildId: window.APP_BUILD_ID, loggedIn: isAppShellVisible(document), rankingStartedAt });
     }
   }
-  window.dispatchEvent(new Event("app:route-changed"));
+  if (isCurrent()) window.dispatchEvent(new Event("app:route-changed"));
 }
 
-// 一次切到「團隊」會經過 switchPrimaryView → switchPage → showPlanGroupSubview →
-// prepareReadingTeamSubview，各自都要問「我的團隊」，以前每一關都打一次
-// get_my_reading_team（#407）。改成同一份答案共用：同時發出的共用同一個 Promise，
+// 切頁和其他團隊畫面共用「我的團隊」查詢（#407）：同時發出的共用同一個 Promise，
 // 成功的結果留 30 秒；本機做了任何團隊異動，db.js 會發 reading-team:changed 立刻清掉。
 // 別台裝置的隊友異動要等這 30 秒過去才看得到。
 const MY_READING_TEAM_FRESH_MS = 30000;
@@ -387,22 +405,20 @@ function getMyReadingTeamCached(plan) {
 
 window.addEventListener("reading-team:changed", () => myReadingTeamCache.clear());
 
-async function checkUserHasTeam() {
-  if (!state.activePlan) return false;
-  const supported = typeof window.isReadingTeamPlan === "function" && window.isReadingTeamPlan(state.activePlan);
-  if (!supported) return false;
-  const result = await getMyReadingTeamCached(state.activePlan);
-  if (result && result.success) {
+async function getReadingTeamStatus(plan) {
+  try {
+    const result = await getMyReadingTeamCached(plan);
+    if (!result?.success) return { status: "error", result };
     const contexts = getJoinedReadingTeamContexts(result.context);
-    return contexts.length > 0;
+    return { status: contexts.length ? "joined" : "none", contexts };
+  } catch (error) {
+    return { status: "error", result: { error, authExpired: error?.authExpired } };
   }
-  return false;
 }
 
 window.PlanPageController = {
   currentIndex: PLAN_PAGE.READING,
   groupLoadedForPlanKey: null,
-  groupLoadPromise: null,
   groupSubview: GROUP_SUBVIEW.STATS,
   ensureShell() {
     const shell = ensurePlanPageShell();
@@ -450,40 +466,32 @@ window.PlanPageController = {
     return shell;
   },
   async switchPrimaryView(view, options = {}) {
-    let targetView = Object.values(PLAN_PRIMARY_VIEW).includes(view) ? view : PLAN_PRIMARY_VIEW.PROGRESS;
-    const isTeamPlan = typeof window.isReadingTeamPlan === "function" && window.isReadingTeamPlan(state.activePlan);
-    if (isTeamPlan && targetView === PLAN_PRIMARY_VIEW.STATS) {
-      const hasTeam = await checkUserHasTeam();
-      if (!hasTeam) {
-        targetView = PLAN_PRIMARY_VIEW.PERSONAL;
-      }
-    }
+    const targetView = Object.values(PLAN_PRIMARY_VIEW).includes(view) ? view : PLAN_PRIMARY_VIEW.PROGRESS;
     if (targetView === PLAN_PRIMARY_VIEW.PROGRESS) {
       return this.switchPage(PLAN_PAGE.READING, options);
     }
-    this.groupSubview = targetView;
     return this.switchPage(PLAN_PAGE.GROUP, { ...options, primaryView: targetView });
   },
   async switchPage(index, options = {}) {
     const rankingStartedAt = performance.now();
-    if (!state.activePlan) return;
+    const plan = state.activePlan;
+    if (!plan) return;
+    const isCurrent = startPlanSubviewRequest(plan);
 
     const target = Number(index) === PLAN_PAGE.GROUP ? PLAN_PAGE.GROUP : PLAN_PAGE.READING;
     const shell = this.ensureShell();
     if (!shell?.wrapper) return;
 
-    // Check if user has team and dynamically update third tab name
-    const isTeamPlan = typeof window.isReadingTeamPlan === "function" && window.isReadingTeamPlan(state.activePlan);
-    let hasTeam = false;
-    if (isTeamPlan) {
-      hasTeam = await checkUserHasTeam();
-    }
-    const isPersonal = isPersonalPlan(state.activePlan);
+    const isTeamPlan = isReadingTeamPlan(plan);
+    const teamStatus = isTeamPlan ? await getReadingTeamStatus(plan) : null;
+    if (!isCurrent()) return;
+    const showTeamTab = teamStatus && shouldShowReadingTeamTab(teamStatus.status, isReadingTeamPlanEnded(plan));
+    const isPersonal = isPersonalPlan(plan);
     const statsTab = document.getElementById("plan-primary-tab-stats");
     if (statsTab) {
       if (isTeamPlan) {
         statsTab.textContent = "團隊";
-        forceHidden(statsTab, !hasTeam);
+        forceHidden(statsTab, !showTeamTab);
       } else {
         statsTab.textContent = "團體統計";
         forceHidden(statsTab, isPersonal);
@@ -492,23 +500,15 @@ window.PlanPageController = {
     // 個人計畫（#473）不進排行榜：排名分頁整個藏起來。
     const rankingTab = document.getElementById("plan-primary-tab-ranking");
     if (rankingTab) forceHidden(rankingTab, isPersonal);
-    if (isPersonal && target === PLAN_PAGE.GROUP) {
-      options.primaryView = GROUP_SUBVIEW.PERSONAL;
-      this.groupSubview = GROUP_SUBVIEW.PERSONAL;
-    }
-
-    if (isTeamPlan && !hasTeam) {
-      if (options.primaryView === GROUP_SUBVIEW.STATS) {
-        options.primaryView = GROUP_SUBVIEW.PERSONAL;
-      }
-      if (this.groupSubview === GROUP_SUBVIEW.STATS) {
-        this.groupSubview = GROUP_SUBVIEW.PERSONAL;
-      }
+    let groupSubview = options.primaryView || this.groupSubview || GROUP_SUBVIEW.STATS;
+    if (isPersonal || (isTeamPlan && groupSubview === GROUP_SUBVIEW.STATS
+      && (!showTeamTab || (!options.primaryView && teamStatus.status === "none")))) {
+      groupSubview = GROUP_SUBVIEW.PERSONAL;
     }
 
     this.currentIndex = target;
     state.planDetailOpen = true;
-    state.planActiveSubTab = target === PLAN_PAGE.GROUP ? (options.primaryView || this.groupSubview || "stats") : "today";
+    state.planActiveSubTab = target === PLAN_PAGE.GROUP ? groupSubview : "today";
     window.currentPlanViewState = target === PLAN_PAGE.GROUP ? PLAN_ROUTE.GROUP : PLAN_ROUTE.DETAIL;
     shell.wrapper.style.transform = `translateX(-${target * 100}%)`;
     const groupTabs = getPlanDetailTabs();
@@ -528,20 +528,21 @@ window.PlanPageController = {
       if (typeof setViewMode === "function") setViewMode("calendar");
       if (typeof renderPlanScheduleTracker === "function") await renderPlanScheduleTracker();
     } else {
-      const planKey = state.activePlan.id || state.activePlan.globalPlanId || state.activePlan.presetKey;
+      const planKey = plan.id || plan.globalPlanId || plan.presetKey;
       // 個人計畫只有本人的個人統計，不必載團體名單。
       if (isPersonal) {
         this.groupLoadedForPlanKey = planKey;
-      } else if (this.groupLoadedForPlanKey !== planKey || options.forceReload) {
-        this.groupLoadPromise = fetchGroupRankings(planKey).finally(() => { this.groupLoadPromise = null; });
-        await this.groupLoadPromise;
+      } else if (!(isTeamPlan && groupSubview === GROUP_SUBVIEW.STATS)
+        && (this.groupLoadedForPlanKey !== planKey || options.forceReload)) {
+        await fetchGroupRankings(planKey);
+        if (!isCurrent()) return;
         this.groupLoadedForPlanKey = planKey;
-      } else if (this.groupLoadPromise) {
-        await this.groupLoadPromise;
       }
-      await showPlanGroupSubview(options.primaryView || this.groupSubview || GROUP_SUBVIEW.STATS, rankingStartedAt);
+      await showPlanGroupSubview(groupSubview, { rankingStartedAt, teamStatus, isCurrent, preferredDivision: options.preferredDivision });
     }
+    if (!isCurrent()) return;
     if (!options.skipChrome && typeof appRouter !== "undefined" && typeof appRouter.updateNavigationChrome === "function") appRouter.updateNavigationChrome();
+    return teamStatus;
   },
 };
 
@@ -578,7 +579,7 @@ function applyBasicStatsScope() {
   return basicSelect.value;
 }
 
-window.switchStatTab = async function (tab) {
+window.switchStatTab = async function (tab, isCurrent) {
   window._currentStatsTab = tab;
 
   const tabs = document.querySelectorAll(".stats-inner-tab");
@@ -603,7 +604,7 @@ window.switchStatTab = async function (tab) {
   }
 
   if (state.activePlan) {
-    await renderPlanStatsView();
+    await renderPlanStatsView(isCurrent);
   }
 };
 
@@ -617,13 +618,15 @@ function getJoinedReadingTeamContexts(context) {
   return context && context.team ? [context] : [];
 }
 
-export async function prepareReadingTeamSubview(mode) {
+export async function prepareReadingTeamSubview(mode, { teamStatus, isCurrent, preferredDivision } = {}) {
+  const regContainer = document.getElementById("reading-team-registration-inline");
   // Bypass reading team subview when in ORG_STATS mode
   if (window.currentPlanViewState === PLAN_ROUTE.ORG_STATS) {
     const switcher = document.getElementById(mode === "stats" ? "stats-team-view-switch" : "members-team-view-switch");
     const inline = document.getElementById(mode === "stats" ? "reading-team-stats-inline" : "reading-team-members-inline");
     if (switcher) switcher.classList.add("hidden");
     if (inline) inline.classList.add("hidden");
+    regContainer?.classList.add("hidden");
     return true;
   }
 
@@ -633,27 +636,49 @@ export async function prepareReadingTeamSubview(mode) {
   const inline = document.getElementById(isStats ? "reading-team-stats-inline" : "reading-team-members-inline");
   if (!switcher || !tabs || !inline) return true;
 
-  const supported = typeof window.isReadingTeamPlan === "function" && window.isReadingTeamPlan(state.activePlan);
-  if (!supported) {
+  const plan = state.activePlan;
+  if (!isReadingTeamPlan(plan)) {
     switcher.classList.add("hidden");
     inline.classList.add("hidden");
+    if (isStats) regContainer?.classList.add("hidden");
     return true;
   }
 
-  const result = await getMyReadingTeamCached(state.activePlan);
-  const contexts = result && result.success ? getJoinedReadingTeamContexts(result.context) : [];
+  const requestId = planSubviewRequestId;
+  const route = window.currentPlanViewState;
+  const mainTab = window.appRouter?.currentTab;
+  isCurrent ??= () => state.activePlan === plan && planSubviewRequestId === requestId
+    && window.currentPlanViewState === route && window.appRouter?.currentTab === mainTab;
+  teamStatus ??= await getReadingTeamStatus(plan);
+  if (!isCurrent()) return false;
 
-  if (contexts.length === 0) {
+  if (isStats) {
+    document.getElementById("stats-personal-section")?.classList.add("hidden");
+    document.getElementById("stats-group-section")?.classList.add("hidden");
+    regContainer?.classList.add("hidden");
+  }
+  const { status, result, contexts } = teamStatus;
+  if (status !== "joined") {
     tabs.innerHTML = "";
     delete tabs.dataset.readingTeamDefaultPlan;
     delete tabs.dataset.readingTeamSelectedDivision;
     switcher.classList.add("hidden");
     inline.classList.add("hidden");
-    return true;
+    if (!isStats || !regContainer) return true;
+    if (status === "error") {
+      regContainer.innerHTML = `<div class="reading-team-empty-error">
+        <p role="alert">${escapeHTML(result?.message || "目前無法載入團隊資料。")}</p>
+        <button type="button" class="secondary-btn" data-team-retry>${result?.authExpired ? "重新登入" : "重新載入"}</button>
+      </div>`;
+      regContainer.querySelector("[data-team-retry]").onclick = result?.authExpired
+        ? restartReadingTeamSignIn
+        : () => window.PlanPageController.switchPrimaryView(PLAN_PRIMARY_VIEW.STATS, { preferredDivision });
+      regContainer.classList.remove("hidden");
+    } else if (shouldShowReadingTeamTab(status, isReadingTeamPlanEnded(plan))) {
+      await window.renderReadingTeamEntryInline?.(regContainer, plan, isCurrent);
+    }
+    return false;
   }
-
-  const regContainer = document.getElementById("reading-team-registration-inline");
-  if (regContainer) regContainer.classList.add("hidden");
 
   // 使用者同時加入 3 人與 6 人團隊時，兩個選項一律並排顯示（segmented control），
   // 不再靠一個沒展開就看不出還有別的選項的下拉選單——先前這樣做，導致有人加入
@@ -668,9 +693,10 @@ export async function prepareReadingTeamSubview(mode) {
   const planChanged = tabs.dataset.readingTeamDefaultPlan !== activePlanKey;
   const previousDivision = Number(tabs.dataset.readingTeamSelectedDivision || 0);
   const hasPreviousDivision = contexts.some(context => Number(context.team.division) === previousDivision);
-  const selectedDivision = (!planChanged && hasPreviousDivision)
-    ? previousDivision
-    : Number(contexts[0].team.division);
+  const requestedDivision = Number(preferredDivision);
+  const hasRequestedDivision = contexts.some(context => Number(context.team.division) === requestedDivision);
+  const selectedDivision = hasRequestedDivision ? requestedDivision
+    : !planChanged && hasPreviousDivision ? previousDivision : Number(contexts[0].team.division);
 
   tabs.dataset.readingTeamDefaultPlan = activePlanKey;
   tabs.dataset.readingTeamSelectedDivision = String(selectedDivision);
@@ -680,7 +706,7 @@ export async function prepareReadingTeamSubview(mode) {
     const selectedContext = contexts.find(context => Number(context.team.division) === division) || contexts[0];
     inline.classList.toggle("hidden", !selectedContext);
     if (selectedContext && typeof window.renderMyReadingTeamInline === "function") {
-      window.renderMyReadingTeamInline(inline, state.activePlan, selectedContext, mode);
+      window.renderMyReadingTeamInline(inline, plan, selectedContext, mode);
     }
   };
 
@@ -784,7 +810,7 @@ async function updatePlanTeamInviteShortcutVisibility() {
   }
 
   try {
-    const results = await Promise.all(eligiblePlans.map(plan => db.getMyReadingTeam(plan)));
+    const results = await Promise.all(eligiblePlans.map(getMyReadingTeamCached));
     if (requestId !== planTeamInviteVisibilityRequestId) return;
 
     // A failed lookup must never hide a useful action. Only hide after every
@@ -1283,13 +1309,11 @@ function initPlanControls() {
 
 
   bindPlanMenuItem("menu-plan-stats", async () => {
-    await window.PlanPageController.switchPage(PLAN_PAGE.GROUP);
-    await showPlanGroupSubview(GROUP_SUBVIEW.STATS);
+    await window.PlanPageController.switchPrimaryView(PLAN_PRIMARY_VIEW.STATS);
   });
 
   bindPlanMenuItem("menu-plan-ranking", async () => {
-    await window.PlanPageController.switchPage(PLAN_PAGE.GROUP);
-    await showPlanGroupSubview(GROUP_SUBVIEW.RANKING);
+    await window.PlanPageController.switchPrimaryView(PLAN_PRIMARY_VIEW.RANKING);
   });
 
 
@@ -1297,8 +1321,7 @@ function initPlanControls() {
   if (membersMenuItem) membersMenuItem.style.display = _canSeeMembers ? "" : "none";
   bindPlanMenuItem("menu-plan-members", async () => {
     if (!_canSeeMembers) return;
-    await window.PlanPageController.switchPage(PLAN_PAGE.GROUP);
-    await showPlanGroupSubview(GROUP_SUBVIEW.STATS);
+    await window.PlanPageController.switchPrimaryView(PLAN_PRIMARY_VIEW.STATS);
   });
   // Category Pills filters inside Plan List Page
   const listPills = document.querySelectorAll("#plan-list-status-pills .pill-btn");
@@ -1594,32 +1617,29 @@ function getPlanStorageKey(plan) {
   return plan && (plan.presetKey || plan.globalPlanId || plan.id || "");
 }
 
-async function openJoinedPlanProgress(plan) {
+async function openJoinedPlanProgress(plan, { team = false, preferredDivision } = {}) {
   if (!plan) return;
   delete plan.upgradeOverlayDismissedRound;
   state.activePlan = plan;
   // 「最近開啟的計畫」時間戳（#349）：讀經頁沒有計畫情境時，用它在多個含這章的計畫裡挑一個。
   recordPlanOpened(plan);
   state.planDetailOpen = true;
-  state.planActiveSubTab = "today";
-  window.currentPlanViewState = PLAN_ROUTE.DETAIL;
+  state.planActiveSubTab = team ? GROUP_SUBVIEW.STATS : "today";
+  window.currentPlanViewState = team ? PLAN_ROUTE.GROUP : PLAN_ROUTE.DETAIL;
   if (typeof window.syncActivePlanContext === "function") window.syncActivePlanContext(plan);
   state.selectedPlanDay = null;
   localStorage.setItem("selected_plan_key", getPlanStorageKey(plan));
   const checkInNotice = getPlanCheckInStatusNotice(plan);
   if (checkInNotice) showToast(checkInNotice);
   if (typeof window.setPlanState === "function") {
-    await window.setPlanState(PLAN_ROUTE.DETAIL);
-  } else {
-    await renderPlanView();
+    return window.setPlanState(window.currentPlanViewState, { preferredDivision });
   }
+  await renderPlanView();
 }
 
-async function openJoinedPlanTeam(plan) {
-  await openJoinedPlanProgress(plan);
-  if (window.PlanPageController) {
-    await window.PlanPageController.switchPrimaryView(PLAN_PRIMARY_VIEW.STATS);
-  }
+export async function openJoinedPlanTeam(plan, preferredDivision) {
+  const status = await openJoinedPlanProgress(plan, { team: true, preferredDivision });
+  return status?.contexts?.find(context => Number(context.team.division) === Number(preferredDivision))?.team.name;
 }
 
 async function confirmPlanJoin({ plan, mode, onConfirm }) {
@@ -2080,7 +2100,7 @@ function renderJoinedPlansList() {
               teamContainer.innerHTML = `<span class="plan-card-participation-item__hint">登入後才能使用團隊功能</span>`;
             } else {
               teamContainer.innerHTML = `<span class="plan-card-participation-item__hint">正在載入團隊狀態...</span>`;
-              db.getMyReadingTeam(plan).then(async result => {
+              getMyReadingTeamCached(plan).then(async result => {
                 if (!teamContainer.parentElement) return;
                 const contexts = (result && result.success) ? getJoinedReadingTeamContexts(result.context) : [];
                 // 每張卡片讀同一份帶隊狀態（#678），兩種人數都滿隊的人不用查。
@@ -2132,7 +2152,7 @@ function formatCampaignReadingRange(reading) {
 // behind.
 
 // ==================== 全域加入團隊支援 ====================
-async function joinTeamGlobally(inviteCode) {
+async function joinTeamGlobally(inviteCode, currentPlan, beforeJoinPlan) {
   const code = String(inviteCode || "").trim().toUpperCase();
   if (!code) {
     return { success: false, message: "請輸入邀請碼。" };
@@ -2144,59 +2164,39 @@ async function joinTeamGlobally(inviteCode) {
 
   loader.show("正在尋找並加入團隊...");
   try {
-    const candidatePlans = [];
-    const seenIds = new Set();
-
-    const addPlan = (p) => {
-      if (!p) return;
-      const id = p.globalPlanId || p.id;
-      if (id && !seenIds.has(id)) {
-        seenIds.add(id);
-        candidatePlans.push(p);
-      }
-    };
-
-    (state.activePlans || []).forEach(addPlan);
-    (state.globalPlans || []).forEach(addPlan);
-
-    if (candidatePlans.length === 0 && typeof CHURCH_PLAN_PRESETS !== "undefined") {
-      Object.values(CHURCH_PLAN_PRESETS).forEach(addPlan);
+    const plans = [...(state.activePlans || []), ...(state.globalPlans || [])];
+    if (plans.length === 0 && typeof CHURCH_PLAN_PRESETS !== "undefined") {
+      plans.push(...Object.values(CHURCH_PLAN_PRESETS));
     }
-
-    let joinResult = null;
-    let matchingPlan = null;
-
-    // Try joining for each plan UUID
-    for (const plan of candidatePlans) {
-      const planId = typeof db._readingTeamPlanId === "function" ? db._readingTeamPlanId(plan) : (plan.globalPlanId || plan.id);
-      if (!planId) continue;
-
-      const res = await db.joinReadingTeam(plan, code);
-      if (res && (res.success || isAlreadyJoinedTeamResult(res))) {
-        joinResult = res;
-        matchingPlan = plan;
-        break;
-      } else if (res && res.message && !res.message.includes("找不到這組邀請碼")) {
-        joinResult = res;
-        matchingPlan = plan;
-        break;
-      }
-    }
-
-    if (!joinResult || (!joinResult.success && !isAlreadyJoinedTeamResult(joinResult))) {
+    const match = await findReadingTeamByInvite({
+      currentPlan,
+      plans,
+      getPlanId: plan => typeof db._readingTeamPlanId === "function" ? db._readingTeamPlanId(plan) : (plan.globalPlanId || plan.id),
+      joinTeam: plan => db.joinReadingTeam(plan, code)
+    });
+    const joinResult = match?.result;
+    if (!joinResult?.success) {
       return {
         success: false,
-        message: (joinResult && joinResult.message) || "找不到這組邀請碼，請向隊長確認。"
+        message: match
+          ? joinResult?.message || "加入團隊失敗，請稍後再試。"
+          : "找不到這組邀請碼，請向隊長確認。"
       };
     }
 
     const effectivePlan = await resolveTeamJoinEffectivePlan({
       teamJoinResult: joinResult,
-      matchingPlan,
+      matchingPlan: match.plan,
       activePlans: state.activePlans || [],
       joinPlan: async plan => {
+        beforeJoinPlan?.();
         const defaultSchedule = { readingDaysPerWeek: 7, restWeekdays: [] };
-        return db.joinPresetPlan(plan.presetKey || plan.id, defaultSchedule);
+        try {
+          return await db.joinPresetPlan(plan.presetKey || plan.id, defaultSchedule);
+        } catch (error) {
+          console.warn("[Plan] Joining the plan after a team invite failed:", error);
+          return null;
+        }
       }
     });
     if (!effectivePlan) {
@@ -2218,64 +2218,12 @@ window.joinTeamGlobally = joinTeamGlobally;
 
 function setupGlobalJoinTeamForm() {
   const form = document.getElementById("global-join-team-form");
-  if (!form || form.dataset.listenerBound) return;
-  form.dataset.listenerBound = "true";
-
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const input = document.getElementById("global-team-code-input");
-    const errorEl = document.getElementById("global-join-team-error");
-    const submitBtn = document.getElementById("global-join-team-submit-btn");
-
-    if (!input || !errorEl) return;
-    errorEl.style.display = "none";
-    errorEl.textContent = "";
-
-    const code = input.value.trim().toUpperCase();
-    if (!code) {
-      errorEl.textContent = "請輸入邀請碼！";
-      errorEl.style.display = "block";
-      return;
-    }
-
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.style.opacity = "0.7";
-    }
-
-    try {
-      const res = await window.joinTeamGlobally(code);
-      if (res && res.success) {
-        const planName = res.plan && res.plan.name ? res.plan.name : "對應讀經計畫";
-        const teamData = res.result && res.result.data;
-        const teamName = teamData && (teamData.teamName || teamData.name || teamData.team && teamData.team.name)
-          || res.result && (res.result.teamName || res.result.name);
-        const alreadyMember = Boolean(teamData && teamData.alreadyMember);
-        showToast(alreadyMember
-          ? (teamName ? `你已經在「${teamName}」團隊裡了。` : "你已經在這個團隊裡了。")
-          : (teamName ? `已成功加入「${planName}」的「${teamName}」團隊！` : `已成功加入「${planName}」的團隊！`));
-        input.value = "";
-
-        resetPlanTeamInvitePanel();
-        void updatePlanTeamInviteShortcutVisibility();
-        if (res.plan) {
-          await openJoinedPlanTeam(res.plan);
-        } else {
-          closePlanTeamInvitePanel();
-        }
-      } else {
-        errorEl.textContent = (res && res.message) || "加入失敗，請確認邀請碼是否正確。";
-        errorEl.style.display = "block";
-      }
-    } catch (err) {
-      errorEl.textContent = "加入團隊時發生錯誤：" + (err.message || err);
-      errorEl.style.display = "block";
-    } finally {
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.style.opacity = "1";
-      }
-    }
+  bindReadingTeamInviteForm(form, {
+    joinTeam: window.joinTeamGlobally,
+    close: resetPlanTeamInvitePanel,
+    openTeam: openJoinedPlanTeam,
+    showSuccess: showToast,
+    enrollmentOverlay: document.getElementById("join-team-container")
   });
 }
 
@@ -5412,7 +5360,7 @@ async function fetchGroupRankings(planId) {
   await populateMembersSelector();
 }
 
-async function enterGroupProgressState() {
+async function enterGroupProgressState({ preferredDivision } = {}) {
   if (typeof window.guardPlanEligibility === "function" && window.guardPlanEligibility()) return;
   if (!state.activePlan) {
     await enterPlanListState();
@@ -5421,26 +5369,12 @@ async function enterGroupProgressState() {
   window.currentPlanViewState = PLAN_ROUTE.GROUP;
   state.planDetailOpen = true;
 
-  const isTeamPlan = typeof window.isReadingTeamPlan === "function" && window.isReadingTeamPlan(state.activePlan);
-  let hasTeam = false;
-  if (isTeamPlan) {
-    hasTeam = await checkUserHasTeam();
-  }
-
-  let requestedSubview = Object.values(GROUP_SUBVIEW).includes(state.planActiveSubTab)
-    ? state.planActiveSubTab
-    : (window.PlanPageController?.groupSubview || GROUP_SUBVIEW.STATS);
-
-  if (isTeamPlan && !hasTeam && requestedSubview === GROUP_SUBVIEW.STATS) {
-    requestedSubview = GROUP_SUBVIEW.PERSONAL;
-  }
-
-  state.planActiveSubTab = requestedSubview;
+  const requestedSubview = Object.values(GROUP_SUBVIEW).includes(state.planActiveSubTab)
+    ? state.planActiveSubTab : undefined;
   setOnlyPlanRouteVisible(PLAN_ROUTE.GROUP);
-  if (window.PlanPageController) {
-    window.PlanPageController.groupSubview = requestedSubview;
-    await window.PlanPageController.switchPage(PLAN_PAGE.GROUP, { skipChrome: true, primaryView: requestedSubview });
-  }
+  return window.PlanPageController?.switchPage(PLAN_PAGE.GROUP, {
+    skipChrome: true, primaryView: requestedSubview, preferredDivision
+  });
 }
 
 // #474：已結束計畫開機只有摘要（夠算進度、獎章），日曆與日期相關統計要逐筆紀錄——
@@ -5455,7 +5389,8 @@ function requestActivePlanReadingLogs() {
   }).catch(error => console.warn("[Plan] Loading reading logs for an ended plan failed", error));
 }
 
-async function setPlanState(newState) {
+async function setPlanState(newState, options) {
+  planSubviewRequestId++;
   ensurePlanRouteShell();
 
   const normalized = String(newState || "").toUpperCase();
@@ -5466,12 +5401,13 @@ async function setPlanState(newState) {
   }
 
 
+  let teamStatus;
   if (normalized === PLAN_ROUTE.LIST || normalized === "LIST") {
     await enterPlanListState();
   } else if (normalized === PLAN_ROUTE.DETAIL || normalized === "DETAIL") {
     await enterPlanDetailState();
   } else if (normalized === PLAN_ROUTE.GROUP || normalized === "GROUP") {
-    await enterGroupProgressState();
+    teamStatus = await enterGroupProgressState(options);
 
   } else {
     console.error(`[PlanSM] Unknown state: ${newState}`);
@@ -5481,6 +5417,7 @@ async function setPlanState(newState) {
   if (typeof appRouter !== "undefined" && typeof appRouter.updateNavigationChrome === "function") {
     appRouter.updateNavigationChrome();
   }
+  return teamStatus;
 }
 
 async function showDiscoverPlans() {
