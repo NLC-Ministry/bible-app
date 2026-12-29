@@ -842,7 +842,7 @@ appRouter.switchTab = async function (tabId, options = {}) {
       } else if (typeof window.renderPlanView === 'function') {
         await window.renderPlanView();
       }
-      if (options.onboardingPlanDestination === "discover") {
+      if (options.onboardingPlanDestination === "discover" || options.onboardingPlanDestination === "create-personal") {
         if (mod && typeof mod.showDiscoverPlans === "function") {
           await mod.showDiscoverPlans();
         } else if (typeof window.showDiscoverPlans === "function") {
@@ -884,6 +884,13 @@ appRouter.switchTab = async function (tabId, options = {}) {
 
     if (options.restoreTabScroll && typeof this.restoreTabScroll === "function") {
       await this.restoreTabScroll(tabId);
+    }
+
+    // #801：首頁的「自己安排讀經」。過了上面的過期檢查才開，會友中途切走就不跳出來；
+    // 不等對話框關閉，否則整個換頁流程會卡在這裡。
+    if (tabId === "plan-view" && options.onboardingPlanDestination === "create-personal") {
+      const plan = await loadModule('plan');
+      if (!navRenderGuard.isStale(myGen)) void plan.createPersonalPlanFromDialog();
     }
 
   } catch (error) {
@@ -1512,6 +1519,16 @@ document.addEventListener("DOMContentLoaded", async () => {
           if (closeBtn) closeBtn.click();
           else if (typeof window.closeBadgeDetailPage === "function") window.closeBadgeDetailPage();
           else badgeDetail.classList.add("hidden");
+          pushRootState();
+          return;
+        }
+
+        // 自己安排讀經／個人計畫表單（#801）：返回鍵先退一步，沒有上一步就取消，不離開計畫分頁。
+        const personalPlanBack = document.querySelector(
+          "#personal-plan-start-dialog [data-start-back], #personal-plan-start-dialog [data-start-close], #personal-plan-dialog [data-personal-plan-cancel]"
+        );
+        if (personalPlanBack) {
+          personalPlanBack.click();
           pushRootState();
           return;
         }

@@ -189,7 +189,7 @@ function showRecoverIneligible(card) {
   }
 }
 
-export function bindAccountSwitchHint(container, { profileId, onSwitch, onRecover, checkEligibility } = {}) {
+export function bindAccountSwitchHint(container, { profileId, onSwitch, onRecover, checkEligibility, onDismiss } = {}) {
   const card = container && container.querySelector("[data-account-switch-hint]");
   if (!card) return;
   if (typeof window !== "undefined" && typeof window.hydrateIcons === "function") window.hydrateIcons(card);
@@ -235,6 +235,7 @@ export function bindAccountSwitchHint(container, { profileId, onSwitch, onRecove
     dismissBtn.onclick = () => {
       rememberDismissed(profileId);
       card.remove();
+      if (typeof onDismiss === "function") onDismiss();
     };
   }
 }

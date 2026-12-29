@@ -20,6 +20,7 @@ window.APP_COPY = {
   plan: {
     emptyBody: "還沒加入讀經計畫",
     emptyCta: "探索計畫",
+    selfPlanCta: "自己安排讀經",
     findPlans: "探索計畫",
     findPlansHint: "點擊頂部「探索計畫」即可瀏覽並選擇欲加入的挑戰計畫，與弟兄姊妹一起在神的話語中得勝！",
     groupProgress: "讀經統計",

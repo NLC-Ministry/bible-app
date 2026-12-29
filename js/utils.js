@@ -8,6 +8,7 @@ import { HUMAN_AUDIO_COPY, SPEECH_MODES, normalizeSpeechMode } from "./modules/r
 import { computeIronGroupStatus, getIronAwardGroups, pickGoverningIronGroup, presetKeyForPlanId } from "./data/plan-groups.mjs";
 // 書卷展開與平均分配和伺服器的「教會原始日程」共用（#564）
 import { distributeChaptersAcrossDays, expandPlanBooksToChapters } from "../supabase/functions/_shared/progress/plan-schedule.mjs";
+import { isPersonalPlan } from "./data/personal-plans.mjs";
 
 // ============================================================
 // utils.js — Shared utilities used across all view controllers
@@ -1942,7 +1943,8 @@ function generatePlanObject(name, startDate, endDate, selectedBooks, presetKey =
   };
   const start = parseLocalDate(startDate || '');
   const end = parseLocalDate(endDate || '');
-  const totalDays = Math.ceil((end - start) / (1000 * 60 * 60 * 24)) + 1;
+  // 四捨五入而不是無條件進位：跨過夏令時間結束的那天有 25 小時，進位會多排一天到結束日之後（#801）。
+  const totalDays = Math.round((end - start) / (1000 * 60 * 60 * 24)) + 1;
 
   // 2. Preset plan with a month-by-month calendar grid → use it as-is.
   if (isFixed && preset && preset.months) {
@@ -2184,7 +2186,10 @@ function selectMostRecentActivePlan(plans, currentDate = new Date()) {
   });
   const currentPlans = datedPlans.filter(plan => plan.startKey <= todayKey && plan.endKey >= todayKey);
   if (currentPlans.length > 0) {
-    return [...currentPlans].sort((a, b) => b.startKey.localeCompare(a.startKey))[0]?.plan || null;
+    // 教會計畫優先（#801）：個人計畫是加讀，今天新建的不能把進行中的教會計畫擠下首頁。
+    return [...currentPlans].sort((a, b) =>
+      Number(isPersonalPlan(a.plan)) - Number(isPersonalPlan(b.plan)) || b.startKey.localeCompare(a.startKey)
+    )[0]?.plan || null;
   }
   const upcomingPlans = datedPlans.filter(plan => plan.startKey > todayKey);
   if (upcomingPlans.length > 0) {

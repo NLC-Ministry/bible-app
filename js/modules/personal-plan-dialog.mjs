@@ -11,7 +11,7 @@ import {
 
 const DIALOG_ID = "personal-plan-dialog";
 
-function escapeText(value) {
+export function escapeText(value) {
   return String(value ?? "").replace(/[&<>"']/g, char => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[char]);
@@ -26,7 +26,7 @@ function inclusiveDays(startKey, endKey) {
   return Number.isFinite(days) && days > 0 ? days : "";
 }
 
-function bookOptions(books, section, selected) {
+export function bookOptions(books, section, selected) {
   return books
     .filter(book => book.section === section)
     .map(book => `
@@ -187,6 +187,9 @@ export function openPersonalPlanDialog({ plan = null, scheduleLocked = false, bi
         durationDays: overlay.querySelector("#personal-plan-days").value,
         books: [...overlay.querySelectorAll(".personal-plan-book:checked")].map(input => input.value)
       };
+      // 原本有休息日的計畫（#801）：一起驗證，免得改完日期整段都落在休息日。
+      const restWeekdays = editing ? (plan.restWeekdays || plan.rest_weekdays) : null;
+      if (Array.isArray(restWeekdays)) input.restWeekdays = restWeekdays;
       const built = buildPersonalPlanFields(input, today);
       if (!built.ok) return showError(built.message);
       close(input);
