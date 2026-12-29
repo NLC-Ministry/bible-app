@@ -4665,7 +4665,7 @@ body:not(.dark-theme) .settings-row-btn:hover {
 
 .personal-plan-start__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.6rem;
 }
 
@@ -4702,6 +4702,88 @@ body:not(.dark-theme) .settings-row-btn:hover {
 .personal-plan-start__card span {
   font-size: 0.875rem;
   color: var(--text-secondary);
+}
+
+/* #804：插畫封面。圖是固定配色，三種主題都一樣；用背景圖，載入失敗時只剩底色，書名仍看得清楚。 */
+.plan-cover-art {
+  display: block;
+  overflow: hidden;
+  aspect-ratio: 4 / 3;
+  border-radius: 12px;
+  background-position: 72% 50%;
+  background-size: cover;
+}
+
+/* 書名帶一塊和封面同色的底：平常看不出來；系統字放大、書名換行疊到圖案時仍然清楚。 */
+.plan-cover-art strong {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0.6rem 0.4rem 0.2rem 0.75rem;
+  border-radius: 0 0 12px 0;
+  background-color: inherit;
+  font-size: 1.05rem;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.plan-cover-art--john { background-color: #17466b; background-image: url("/assets/plan-covers/john.svg"); color: #ffffff; }
+.plan-cover-art--proverbs { background-color: #f6ddb0; background-image: url("/assets/plan-covers/proverbs.svg"); color: #4a2f1e; }
+.plan-cover-art--acts { background-color: #bfe3e6; background-image: url("/assets/plan-covers/acts.svg"); color: #0f3f4c; }
+.plan-cover-art--romans { background-color: #f3c9a5; background-image: url("/assets/plan-covers/romans.svg"); color: #5a2416; }
+.plan-cover-art--psalms { background-color: #3a3768; background-image: url("/assets/plan-covers/psalms.svg"); color: #ffffff; }
+.plan-cover-art--gospels { background-color: #f4a66a; background-image: url("/assets/plan-covers/gospels.svg"); color: #4a2336; }
+.plan-cover-art--pentateuch { background-color: #e9c46a; background-image: url("/assets/plan-covers/pentateuch.svg"); color: #4a2818; }
+.plan-cover-art--new-testament { background-color: #0b7f9e; background-image: url("/assets/plan-covers/new-testament.svg"); color: #ffffff; }
+
+.personal-plan-start__template {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.personal-plan-start__template .plan-cover-art {
+  width: 100%;
+  margin-bottom: 0.3rem;
+}
+
+.personal-plan-start__template:hover .plan-cover-art {
+  box-shadow: var(--shadow-md);
+}
+
+.personal-plan-start__template:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus-ring);
+}
+
+.personal-plan-start__grid--templates {
+  gap: 1rem 0.75rem;
+}
+
+@media (min-width: 640px) {
+  .personal-plan-start__grid--templates {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .personal-plan-start__grid--templates .plan-cover-art strong {
+    padding: 0.4rem 0.3rem 0.15rem 0.5rem;
+    font-size: 0.875rem;
+  }
+}
+
+.personal-plan-start__cover {
+  flex-shrink: 0;
+  width: min(12rem, 60%);
 }
 
 .personal-plan-start__options {

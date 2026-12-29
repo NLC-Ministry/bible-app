@@ -1207,13 +1207,13 @@ const CURATED_IMAGE_POOL = [
   "https://images.unsplash.com/photo-1506126613408-eca07ce68773?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1473448912268-2022ce9509d8?auto=format&fit=crop&w=800&q=80",
-  "https://images.unsplash.com/photo-1470252649358-96f5e5047118?auto=format&fit=crop&w=800&q=80",
+  "https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1506318137071-a8e063b4bec0?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1475924156734-496f6cac6ec1?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1454496522488-7a8e488e8606?auto=format&fit=crop&w=800&q=80",
-  "https://images.unsplash.com/photo-1472214222541-d510753a4907?auto=format&fit=crop&w=800&q=80",
+  "https://images.unsplash.com/photo-1493246507139-91e8fad9978e?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1518495973542-4542c06a5843?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1502082553048-f009c37129b9?auto=format&fit=crop&w=800&q=80",
   "https://images.unsplash.com/photo-1501854140801-50d01698950b?auto=format&fit=crop&w=800&q=80",
@@ -1237,6 +1237,19 @@ const CURATED_IMAGE_POOL = [
 ];
 
 const VERSE_CARD_FALLBACK_IMAGE = CURATED_IMAGE_POOL[0];
+
+// 這兩張照片已經從 Unsplash 下架（#804）。會友手機裡存的還是舊網址，換成接替的那張，才不會每次都載入失敗。
+const RETIRED_VERSE_CARD_IMAGES = {
+  "photo-1470252649358-96f5e5047118": CURATED_IMAGE_POOL[3],
+  "photo-1472214222541-d510753a4907": CURATED_IMAGE_POOL[9]
+};
+try {
+  for (const key of ["verse_card_bg", "daily_verse_bg", "daily_blessing_bg"]) {
+    const saved = localStorage.getItem(key) || "";
+    const retired = Object.keys(RETIRED_VERSE_CARD_IMAGES).find(id => saved.includes(id));
+    if (retired) localStorage.setItem(key, RETIRED_VERSE_CARD_IMAGES[retired]);
+  }
+} catch (_) { /* 無痕模式等存取不到 localStorage：照舊用備用照片 */ }
 
 function setVerseCardLoading(loading, options = {}) {
   const card = document.getElementById("verse-card");

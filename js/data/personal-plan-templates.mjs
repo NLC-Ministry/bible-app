@@ -24,6 +24,24 @@ export const PERSONAL_PLAN_TEMPLATES = [
   { id: "new-testament", title: "新約", section: "new", days: 52 * 7, durationText: "52 週", restWeekdays: WEEKEND, note: "週一到週五" }
 ];
 
+// 插畫封面（#804）：assets/plan-covers/<id>.svg，圖、底色、書名文字色都在 index.css 的 .plan-cover-art--<id>。
+// id 就是範本 id；配不到的用打開的書那張。只看書卷不看名稱：會友可以改名，之前建立的計畫也配得到。
+const DEFAULT_COVER = "new-testament";
+
+export function coverForBooks(books, bibleBooks) {
+  const wanted = [...new Set(Array.isArray(books) ? books : [])];
+  if (wanted.length === 0) return DEFAULT_COVER;
+  const within = list => wanted.every(name => list.includes(name));
+  const exact = PERSONAL_PLAN_TEMPLATES.find(template => {
+    const list = booksOf(template, bibleBooks);
+    return list.length === wanted.length && within(list);
+  });
+  if (exact) return exact.id;
+  if (within(GOSPELS)) return "gospels";
+  if (within(PENTATEUCH)) return "pentateuch";
+  return DEFAULT_COVER;
+}
+
 // 小幫手第 1 題：常用範圍；其他的自己挑書卷。
 export const HELPER_RANGES = [
   { id: "gospels", title: "四福音", books: GOSPELS },
