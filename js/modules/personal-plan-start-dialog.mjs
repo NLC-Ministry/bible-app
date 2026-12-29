@@ -3,7 +3,7 @@
 //   helper  → 三題：讀什麼、一天多少時間、一週哪幾天
 //   confirm → 名稱（自動帶入、可改）、開始日期、起訖與每天約幾章
 // 內容與計算在 js/data/personal-plan-templates.mjs，這裡只負責畫面。
-import { PERSONAL_PLAN_NAME_MAX, buildPersonalPlanFields, taipeiTodayISO } from "../data/personal-plans.mjs";
+import { PERSONAL_PLAN_NAME_MAX, buildPersonalPlanFields, taipeiTodayISO, uniquePersonalPlanName } from "../data/personal-plans.mjs";
 import {
   HELPER_RANGES,
   HELPER_TIME_OPTIONS,
@@ -128,7 +128,8 @@ function confirmMarkup(draft, startDate, today) {
 }
 
 // 回傳 Promise：欄位（給 db.createPersonalPlan），取消則是 null。跟 openPersonalPlanDialog 一樣。
-export function openPersonalPlanStartDialog({ bibleBooks = globalThis.BIBLE_BOOKS || [] } = {}) {
+// takenNames：不能用的名稱；自動帶入的名稱撞名就加「（2）」，自己改成同名則留在原地說明（#802）。
+export function openPersonalPlanStartDialog({ takenNames = [], bibleBooks = globalThis.BIBLE_BOOKS || [] } = {}) {
   return new Promise(resolve => {
     document.getElementById(DIALOG_ID)?.remove();
     let today = taipeiTodayISO();
@@ -154,6 +155,8 @@ export function openPersonalPlanStartDialog({ bibleBooks = globalThis.BIBLE_BOOK
       error.textContent = message;
       error.hidden = !message;
     };
+
+    const autoNamed = value => ({ ...value, name: uniquePersonalPlanName(value.name, takenNames) });
 
     const show = next => {
       step = next;
@@ -220,7 +223,7 @@ export function openPersonalPlanStartDialog({ bibleBooks = globalThis.BIBLE_BOOK
 
     overlay.addEventListener("click", event => {
       if (event.target === overlay || event.target.closest("[data-start-close]")) return close(null);
-      if (event.target.closest("[data-start-manual]")) return close(openPersonalPlanDialog({ bibleBooks }), { restoreFocus: false });
+      if (event.target.closest("[data-start-manual]")) return close(openPersonalPlanDialog({ takenNames, bibleBooks }), { restoreFocus: false });
       if (event.target.closest("[data-start-helper]")) return show("helper");
       if (event.target.closest("[data-start-back]")) {
         if (step === "helper") readHelper();
@@ -228,7 +231,7 @@ export function openPersonalPlanStartDialog({ bibleBooks = globalThis.BIBLE_BOOK
       }
       const card = event.target.closest("[data-start-template]");
       if (card) {
-        draft = templateDraft(PERSONAL_PLAN_TEMPLATES.find(item => item.id === card.dataset.startTemplate), bibleBooks);
+        draft = autoNamed(templateDraft(PERSONAL_PLAN_TEMPLATES.find(item => item.id === card.dataset.startTemplate), bibleBooks));
         startDate = today = taipeiTodayISO();
         confirmFrom = "choose";
         show("confirm");
@@ -256,7 +259,7 @@ export function openPersonalPlanStartDialog({ bibleBooks = globalThis.BIBLE_BOOK
         if (!result.ok) return showError(result.message);
         const plan = resolvePlanDraft(result.draft, today, bibleBooks);
         if (!plan.ok) return showError(plan.message);
-        draft = result.draft;
+        draft = autoNamed(result.draft);
         startDate = today = taipeiTodayISO();
         confirmFrom = "helper";
         return show("confirm");
@@ -274,7 +277,7 @@ export function openPersonalPlanStartDialog({ bibleBooks = globalThis.BIBLE_BOOK
         books: draft.books,
         restWeekdays: draft.restWeekdays
       };
-      const built = buildPersonalPlanFields(input, today);
+      const built = buildPersonalPlanFields(input, today, takenNames);
       if (!built.ok) return showError(built.message);
       close(input);
     });
