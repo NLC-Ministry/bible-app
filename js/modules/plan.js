@@ -23,7 +23,7 @@ import { checkPlanRecoveryEligibility, planRecoveryOffer, startPlanRecovery } fr
 import { createReaderBottomDwellController, observeReaderEndSentinel } from "./reader-bottom-dwell.mjs";
 import { isPlanProgressLocked } from "../data/plan-progress-availability.mjs";
 import { hasPastoralZone, isAwaitingMemberHubReview } from "../data/pastoral-zone-gate.mjs";
-import { canCreatePersonalPlan, isPersonalPlan, personalPlanErrorMessage } from "../data/personal-plans.mjs";
+import { canCreatePersonalPlan, collectTakenPlanNames, hasReadingDay, isPersonalPlan, personalPlanErrorMessage } from "../data/personal-plans.mjs";
 import { openPersonalPlanDialog } from "./personal-plan-dialog.mjs";
 import { openPersonalPlanStartDialog } from "./personal-plan-start-dialog.mjs";
 import { applyDeletePlanButtonKind } from "./plan-options-menu.mjs";
@@ -825,6 +825,16 @@ function updatePersonalPlanButtonState() {
   document.getElementById("btn-personal-plan-entry")?.setAttribute("aria-disabled", full ? "true" : "false");
 }
 
+// 個人計畫不能用的名稱（#802）；編輯時傳那份計畫。
+function takenPlanNames(editingPlan = null) {
+  return collectTakenPlanNames({
+    activePlans: state.activePlans,
+    globalPlans: state.globalPlans,
+    presets: Object.values(CHURCH_PLAN_PRESETS),
+    editingPlan
+  });
+}
+
 // 所有入口（＋、探索計畫的卡片、首頁）共用；開著或正在建立時再按一次不重開。
 let personalPlanCreating = false;
 async function createPersonalPlanFromDialog() {
@@ -843,7 +853,7 @@ async function runPersonalPlanCreation() {
     showToast(PERSONAL_PLAN_LIMIT_MESSAGE);
     return;
   }
-  const input = await openPersonalPlanStartDialog();
+  const input = await openPersonalPlanStartDialog({ takenNames: takenPlanNames() });
   if (!input) return;
   loader.show("正在建立個人計畫...");
   let result;
@@ -870,7 +880,7 @@ async function runPersonalPlanCreation() {
 async function editPersonalPlan(plan) {
   if (!isPersonalPlan(plan) || typeof db === "undefined" || typeof db.updatePersonalPlan !== "function") return;
   const scheduleLocked = !db.canEditPersonalPlanSchedule(plan);
-  const input = await openPersonalPlanDialog({ plan, scheduleLocked });
+  const input = await openPersonalPlanDialog({ plan, scheduleLocked, takenNames: takenPlanNames(plan) });
   if (!input) return;
   loader.show("正在儲存個人計畫...");
   let result;
@@ -2475,19 +2485,8 @@ function openFlexibleScheduleDialog(plan, options = {}) {
     overlay.querySelector("#flexible-schedule-cancel").addEventListener("click", () => close(null));
     overlay.querySelector("#flexible-schedule-confirm").addEventListener("click", () => {
       const restWeekdays = checkboxes.filter(input => input.checked).map(input => Number(input.value)).sort((a, b) => a - b);
-      const templateStart = new Date(plan.startDate);
-      const templateEnd = new Date(plan.endDate);
-      const durationDays = Math.max(1, Math.ceil((templateEnd - templateStart) / 86400000) + 1);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const validationStart = isFixed && !Number.isNaN(templateStart.getTime()) ? templateStart : today;
-      const hasReadingDay = Array.from({ length: durationDays }, (_, offset) => {
-        const date = new Date(validationStart);
-        date.setDate(validationStart.getDate() + offset);
-        return date;
-      }).some(date => !restWeekdays.includes(date.getDay()));
-
-      if (!hasReadingDay) {
+      // 排程照計畫的起訖日鋪，檢查也要用同一段（#802）。
+      if (!hasReadingDay(plan.startDate, plan.endDate, restWeekdays)) {
         error.textContent = "\u9019\u500b\u8a08\u756b\u671f\u9593\u5167\u6c92\u6709\u53ef\u7528\u7684\u8b80\u7d93\u65e5\uff0c\u8acb\u8abf\u6574\u4f11\u606f\u661f\u671f\u3002";
         error.style.display = "block";
         return;
@@ -2541,11 +2540,11 @@ function renderPresetPlansList() {
     ? [...loadedPlans, ...missingCampaignStages]
     : presetPlanEntries;
 
+  // 只比 UUID／階段代號，不比名稱（#802）：同名的個人計畫不能讓教會計畫從清單消失。
   const joinedKeys = new Set((state.activePlans || []).flatMap(plan => [
     plan.id,
     plan.globalPlanId,
-    plan.presetKey,
-    plan.name
+    plan.presetKey
   ].filter(Boolean).map(String)));
 
   const isLegacyCampaignMaster = plan => {
@@ -2594,7 +2593,7 @@ function renderPresetPlansList() {
     const isHidden = isPlanHidden(plan);
     const matchesSearch = matchesPlanSearch(plan);
     
-    const joinedKeysValues = [plan.id, plan.globalPlanId, plan.presetKey, plan.name].filter(Boolean).map(String);
+    const joinedKeysValues = [plan.id, plan.globalPlanId, plan.presetKey].filter(Boolean).map(String);
     const isAlreadyJoined = joinedKeysValues.some(value => joinedKeys.has(value));
 
     if (isObsolete || isLegacy) return false;
@@ -5503,6 +5502,8 @@ if (typeof renderPlanView === 'function') {
 export { renderPlanView, showDiscoverPlans, createPersonalPlanFromDialog };
 // 給 plan-admin.js（管理員專用 chunk）用。
 export { renderPresetPlansList, renderJoinedPlansList, renderPlanScheduleTracker };
+// 給行為測試用（#802）。
+export { openFlexibleScheduleDialog };
 
 if (typeof updateStatsView === 'function') {
   window.updateStatsView = updateStatsView;

@@ -39,8 +39,9 @@ export function bookOptions(books, section, selected) {
 
 // plan：要編輯的個人計畫（新增時不傳）。
 // scheduleLocked：已經開始打卡，書卷與日期鎖住，只能改名。
+// takenNames：不能用的名稱（collectTakenPlanNames）；撞名就留在表單上說明，填過的內容不動。
 // 回傳 Promise：使用者送出的欄位（給 db.createPersonalPlan／updatePersonalPlan），取消則是 null。
-export function openPersonalPlanDialog({ plan = null, scheduleLocked = false, bibleBooks = globalThis.BIBLE_BOOKS || [] } = {}) {
+export function openPersonalPlanDialog({ plan = null, scheduleLocked = false, takenNames = [], bibleBooks = globalThis.BIBLE_BOOKS || [] } = {}) {
   return new Promise(resolve => {
     document.getElementById(DIALOG_ID)?.remove();
 
@@ -175,7 +176,7 @@ export function openPersonalPlanDialog({ plan = null, scheduleLocked = false, bi
       event.preventDefault();
       const name = overlay.querySelector("#personal-plan-name").value;
       if (scheduleLocked) {
-        const nameError = validatePersonalPlanName(name);
+        const nameError = validatePersonalPlanName(name, takenNames);
         if (nameError) return showError(nameError);
         return close({ name });
       }
@@ -190,7 +191,7 @@ export function openPersonalPlanDialog({ plan = null, scheduleLocked = false, bi
       // 原本有休息日的計畫（#801）：一起驗證，免得改完日期整段都落在休息日。
       const restWeekdays = editing ? (plan.restWeekdays || plan.rest_weekdays) : null;
       if (Array.isArray(restWeekdays)) input.restWeekdays = restWeekdays;
-      const built = buildPersonalPlanFields(input, today);
+      const built = buildPersonalPlanFields(input, today, takenNames);
       if (!built.ok) return showError(built.message);
       close(input);
     });

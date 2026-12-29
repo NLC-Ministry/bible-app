@@ -102,6 +102,33 @@ describe("#801 自己安排讀經", () => {
     expect($('[name="start-time"][value="5"]').checked).toBe(true);
   });
 
+  it("同一份範本再建立一次：名稱自動編號；改回同名會留在原地說明（#802）", async () => {
+    const pending = openPersonalPlanStartDialog({ bibleBooks: BOOKS, takenNames: ["約翰福音 21 天"] });
+    click('[data-start-template="john"]');
+    expect($("#personal-plan-start-name").value).toBe("約翰福音 21 天（2）");
+    setDate("2027-02-01");
+    $("#personal-plan-start-name").value = "約翰福音 21 天";
+    submit();
+    expect($("[data-start-error]").textContent).toContain("同名");
+    expect($("#personal-plan-start-date").value).toBe("2027-02-01");
+    $("#personal-plan-start-name").value = "約翰福音 21 天（2）";
+    submit();
+    await expect(pending).resolves.toMatchObject({ name: "約翰福音 21 天（2）", startDate: "2027-02-01" });
+  });
+
+  it("小幫手的名稱也自動編號；轉到自己挑書卷一樣擋同名（#802）", () => {
+    const options = { bibleBooks: BOOKS, takenNames: ["讀完四福音"] };
+    void openPersonalPlanStartDialog(options);
+    click("[data-start-helper]");
+    submit();
+    expect($("#personal-plan-start-name").value).toBe("讀完四福音（2）");
+    void openPersonalPlanStartDialog(options);
+    click("[data-start-manual]");
+    $("#personal-plan-name").value = "讀完四福音";
+    $("#personal-plan-dialog form").dispatchEvent(new Event("submit", { cancelable: true }));
+    expect($("#personal-plan-error").textContent).toContain("同名");
+  });
+
   it("自己挑書卷：換成原本的表單，取消就回傳 null", async () => {
     const pending = open();
     click("[data-start-manual]");

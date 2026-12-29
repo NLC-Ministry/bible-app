@@ -50,6 +50,17 @@ export function normalizeRestWeekdays(value) {
     .filter(day => Number.isInteger(day) && day >= 0 && day <= 6))].sort((a, b) => a - b);
 }
 
+// 起訖日（含頭尾）內至少有一天不是休息日（#802）。只看計畫自己的日期，跟裝置時區、今天是哪天無關。
+// 連續 7 天就涵蓋每個星期幾，最多看 7 天；日期缺漏或顛倒一律當成沒有。
+export function hasReadingDay(startDate, endDate, restWeekdays) {
+  const start = String(startDate || "").slice(0, 10);
+  const end = String(endDate || "").slice(0, 10);
+  if (!isDateKey(start) || !isDateKey(end) || start > end) return false;
+  const rest = normalizeRestWeekdays(restWeekdays);
+  return Array.from({ length: Math.min(7, dayCount(start, end)) }, (_, offset) => weekdayOf(addDays(start, offset)))
+    .some(day => !rest.includes(day));
+}
+
 export function isPersonalPlan(plan) {
   return Boolean(plan) && (plan.isPersonal === true || plan.is_personal === true);
 }
@@ -77,18 +88,43 @@ export function normalizePersonalPlanName(name) {
   return String(name || "").replace(/\s+/g, " ").trim();
 }
 
-// 表單輸入 → reading_plans 欄位。
-// 固定日期：起訖日；非固定：從今天（台北）起算 durationDays 天，跟教會彈性計畫加入時一樣。
-// 回傳 { ok: true, fields } 或 { ok: false, message }。
-export function validatePersonalPlanName(value) {
+// 個人計畫不能用的名稱（#802）：教會計畫，以及自己其他的個人計畫（含已結束的）。
+// 編輯時傳 editingPlan：自己不算，而且名稱沒改就不擋（教會可能之後才開同名的計畫）。
+// 只在畫面上擋：計畫是用 UUID 辨認的，同名不會弄錯資料，只是看起來容易混淆。
+export function collectTakenPlanNames({ activePlans = [], globalPlans = [], presets = [], editingPlan = null } = {}) {
+  const others = (activePlans || []).filter(plan => plan && !(editingPlan && plan.id === editingPlan.id));
+  const names = new Set([...others, ...(globalPlans || []), ...(presets || [])]
+    .map(plan => normalizePersonalPlanName(plan && plan.name)).filter(Boolean));
+  if (editingPlan) names.delete(normalizePersonalPlanName(editingPlan.name));
+  return [...names];
+}
+
+// 自動帶入的名稱撞名時加「（2）」「（3）」…；放不下就截短前面，總長不超過上限。
+export function uniquePersonalPlanName(value, takenNames = []) {
+  const base = normalizePersonalPlanName(value);
+  const taken = new Set(takenNames);
+  let name = base.slice(0, PERSONAL_PLAN_NAME_MAX).trimEnd();
+  for (let number = 2; taken.has(name); number += 1) {
+    const suffix = `（${number}）`;
+    name = base.slice(0, PERSONAL_PLAN_NAME_MAX - suffix.length).trimEnd() + suffix;
+  }
+  return name;
+}
+
+// takenNames：collectTakenPlanNames 的結果。
+export function validatePersonalPlanName(value, takenNames = []) {
   const name = normalizePersonalPlanName(value);
   if (!name) return "請輸入計畫名稱。";
   if (name.length > PERSONAL_PLAN_NAME_MAX) return `計畫名稱最多 ${PERSONAL_PLAN_NAME_MAX} 個字。`;
+  if (takenNames.includes(name)) return "已經有同名的計畫，請換一個名稱。";
   return "";
 }
 
-export function buildPersonalPlanFields(input = {}, todayISO = taipeiTodayISO()) {
-  const nameError = validatePersonalPlanName(input.name);
+// 表單輸入 → reading_plans 欄位。
+// 固定日期：起訖日；非固定：從今天（台北）起算 durationDays 天，跟教會彈性計畫加入時一樣。
+// 回傳 { ok: true, fields } 或 { ok: false, message }。
+export function buildPersonalPlanFields(input = {}, todayISO = taipeiTodayISO(), takenNames = []) {
+  const nameError = validatePersonalPlanName(input.name, takenNames);
   if (nameError) return { ok: false, message: nameError };
   const name = normalizePersonalPlanName(input.name);
 
@@ -125,10 +161,7 @@ export function buildPersonalPlanFields(input = {}, todayISO = taipeiTodayISO())
   if (Array.isArray(input.restWeekdays)) {
     const rest = normalizeRestWeekdays(input.restWeekdays);
     if (rest.length === 7) return { ok: false, message: "一週至少要選一天讀經。" };
-    const span = Math.min(7, dayCount(startDate, endDate));
-    const hasReadingDay = Array.from({ length: span }, (_, offset) => weekdayOf(addDays(startDate, offset)))
-      .some(day => !rest.includes(day));
-    if (!hasReadingDay) return { ok: false, message: "這段日期都是休息日，請調整日期。" };
+    if (!hasReadingDay(startDate, endDate, rest)) return { ok: false, message: "這段日期都是休息日，請調整日期。" };
     fields.reading_days_per_week = 7 - rest.length;
     fields.rest_weekdays = rest;
   }
