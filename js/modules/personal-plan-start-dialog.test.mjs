@@ -147,3 +147,53 @@ describe("#801 自己安排讀經", () => {
     await expect(second).resolves.toBeNull();
   });
 });
+
+describe("#804 插畫封面", () => {
+  const cover = root => root.querySelector(".plan-cover-art");
+
+  it("每份範本都有自己的封面；書名是文字、只出現一次，沒有給報讀軟體唸的圖片", () => {
+    void open();
+    const cards = [...document.querySelectorAll("[data-start-template]")];
+    expect(cards).toHaveLength(8);
+    for (const card of cards) {
+      expect(cover(card).classList).toContain(`plan-cover-art--${card.dataset.startTemplate}`);
+      expect(card.querySelector("img")).toBeNull();
+      expect(cover(card).querySelector("strong").textContent).not.toBe("");
+      expect(card.querySelectorAll("strong")).toHaveLength(1);
+    }
+  });
+
+  it("小幫手和自己挑書卷排在範本前面", () => {
+    void open();
+    const first = $("[data-start-template]");
+    for (const selector of ["[data-start-helper]", "[data-start-manual]"]) {
+      expect($(selector).compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  it("從確認頁按上一步：回到剛選的範本和原本的捲動位置", () => {
+    void open();
+    const form = $("#personal-plan-start-dialog form");
+    form.scrollTop = 420;
+    click('[data-start-template="new-testament"]');
+    expect(form.scrollTop).toBe(0);
+    click("[data-start-back]");
+    expect(form.scrollTop).toBe(420);
+    expect(document.activeElement).toBe($('[data-start-template="new-testament"]'));
+  });
+
+  it("確認頁：範本用同一張；小幫手依選的書卷", () => {
+    void open();
+    click('[data-start-template="psalms"]');
+    expect(cover($("#personal-plan-start-dialog")).classList).toContain("plan-cover-art--psalms");
+    click("[data-start-back]");
+    click("[data-start-helper]");
+    click('[name="start-range"][value="pentateuch"]');
+    submit();
+    expect(cover($("#personal-plan-start-dialog")).classList).toContain("plan-cover-art--pentateuch");
+    click("[data-start-back]");
+    click('[name="start-range"][value="all"]');
+    submit();
+    expect(cover($("#personal-plan-start-dialog")).classList).toContain("plan-cover-art--new-testament");
+  });
+});

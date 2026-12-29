@@ -5,6 +5,7 @@ import {
   PERSONAL_PLAN_TEMPLATES,
   booksOf,
   countChapters,
+  coverForBooks,
   describeReadingWeekdays,
   helperDraft,
   resolvePlanDraft,
@@ -98,5 +99,38 @@ describe("#801 休息日寫進 reading_plans", () => {
   it("整段日期都是休息日就擋下", () => {
     const weekend = { ...input, startDate: "2027-01-02", endDate: "2027-01-03", restWeekdays: [0, 6] };
     expect(buildPersonalPlanFields(weekend, START)).toMatchObject({ ok: false, message: expect.stringContaining("休息日") });
+  });
+});
+
+describe("#804 依書卷配封面", () => {
+  const section = name => BOOKS.filter(book => book.section === name).map(book => book.name);
+
+  it("每份範本都配到自己的封面", () => {
+    for (const template of PERSONAL_PLAN_TEMPLATES) {
+      expect(coverForBooks(booksOf(template, BOOKS), BOOKS)).toBe(template.id);
+    }
+  });
+
+  it("書卷順序、重複不影響", () => {
+    expect(coverForBooks(["約翰福音", "路加福音", "馬可福音", "馬太福音", "約翰福音"], BOOKS)).toBe("gospels");
+    expect(coverForBooks([...section("new")].reverse(), BOOKS)).toBe("new-testament");
+  });
+
+  it.each([
+    [["馬太福音"], "gospels"],
+    [["馬可福音", "約翰福音"], "gospels"],
+    [["創世記"], "pentateuch"],
+    [["以賽亞書"], "new-testament"],
+    [["約翰福音", "羅馬書"], "new-testament"],
+    [["詩篇", "箴言"], "new-testament"],
+    [[], "new-testament"],
+    [undefined, "new-testament"]
+  ])("%j → %s", (books, cover) => {
+    expect(coverForBooks(books, BOOKS)).toBe(cover);
+  });
+
+  it("舊約、整本聖經用通用封面", () => {
+    expect(coverForBooks(section("old"), BOOKS)).toBe("new-testament");
+    expect(coverForBooks(BOOKS.map(book => book.name), BOOKS)).toBe("new-testament");
   });
 });
