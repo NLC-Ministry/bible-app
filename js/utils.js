@@ -8,6 +8,7 @@ import { HUMAN_AUDIO_COPY, SPEECH_MODES, normalizeSpeechMode } from "./modules/r
 import { computeIronGroupStatus, getIronAwardGroups, pickGoverningIronGroup, presetKeyForPlanId } from "./data/plan-groups.mjs";
 // 書卷展開與平均分配和伺服器的「教會原始日程」共用（#564）
 import { distributeChaptersAcrossDays, expandPlanBooksToChapters } from "../supabase/functions/_shared/progress/plan-schedule.mjs";
+import { isPersonalPlan } from "./data/personal-plans.mjs";
 
 // ============================================================
 // utils.js — Shared utilities used across all view controllers
@@ -1684,18 +1685,20 @@ function normalizePlanScheduleSettings(isFixed, readingDaysPerWeek = 7, restWeek
 
 function rebuildPlanSchedule(plan) {
   if (!plan) return plan;
+  // 舊的本機快取可能沒有階段代號，退回教會計畫的 UUID（#802 起不用名稱認教會階段）。
+  const presetKey = plan.presetKey || plan.globalPlanId || null;
   const rebuilt = generatePlanObject(
     plan.name,
     plan.startDate,
     plan.endDate,
     plan.target_books || plan.targetBooks || [],
-    plan.presetKey,
+    presetKey,
     plan.isFixed !== false && plan.is_fixed !== false,
     {
       readingDaysPerWeek: plan.readingDaysPerWeek || plan.reading_days_per_week,
       restWeekdays: plan.restWeekdays || plan.rest_weekdays,
       planId: plan.id,
-      presetKey: plan.presetKey,
+      presetKey,
       currentRound: plan.currentRound || 1,
       currentRoundStartedAt: plan.currentRoundStartedAt || plan.current_round_started_at || null
     }
@@ -1715,12 +1718,14 @@ function rebuildPlanSchedule(plan) {
   });
   return plan;
 }
-function resolveChurchCampaignDefinition(presetKey, name) {
+// 只用 UUID／階段代號認教會階段，不用名稱（#802）：個人計畫的名稱是會友自己取的，
+// 同名就會被換成教會的書卷與日期。
+function resolveChurchCampaignDefinition(presetKey) {
+  if (!presetKey) return null;
   const globalPlan = (state.globalPlans || []).find(plan =>
     plan.id === presetKey
     || plan.globalPlanId === presetKey
     || plan.presetKey === presetKey
-    || ((plan.planKind === "church_campaign" || isCampaignStageKind(plan)) && plan.name === name)
   );
   // 延後大區梯次是「普通固定日期計畫 + 沿用獎勵」，沒有 campaignDefinition——
   // 絕不能因為找不到就退回整份 MASTER，那會讓它走到 campaign 排程機制。
@@ -1740,7 +1745,7 @@ function resolveChurchCampaignDefinition(presetKey, name) {
     return window.cloneChurchCampaign(preset.campaignDefinition);
   }
   const stage = window.createChurchCampaignStageDefinitions().find(item =>
-    item.id === presetKey || item.presetKey === presetKey || item.name === name
+    item.id === presetKey || item.presetKey === presetKey
   );
   return stage ? window.cloneChurchCampaign(stage) : null;
 }
@@ -1894,7 +1899,7 @@ function generateChurchCampaignPlanObject(definition, presetKey, scheduleSetting
 
 function generatePlanObject(name, startDate, endDate, selectedBooks, presetKey = null, isFixed = true, scheduleSettings = null) {
   const preset = presetKey ? CHURCH_PLAN_PRESETS[presetKey] : null;
-  const campaignDefinition = resolveChurchCampaignDefinition(presetKey, name);
+  const campaignDefinition = resolveChurchCampaignDefinition(presetKey);
   const weeklySchedule = normalizePlanScheduleSettings(
     isFixed,
     scheduleSettings && scheduleSettings.readingDaysPerWeek,
@@ -1942,7 +1947,8 @@ function generatePlanObject(name, startDate, endDate, selectedBooks, presetKey =
   };
   const start = parseLocalDate(startDate || '');
   const end = parseLocalDate(endDate || '');
-  const totalDays = Math.ceil((end - start) / (1000 * 60 * 60 * 24)) + 1;
+  // 四捨五入而不是無條件進位：跨過夏令時間結束的那天有 25 小時，進位會多排一天到結束日之後（#801）。
+  const totalDays = Math.round((end - start) / (1000 * 60 * 60 * 24)) + 1;
 
   // 2. Preset plan with a month-by-month calendar grid → use it as-is.
   if (isFixed && preset && preset.months) {
@@ -2184,7 +2190,10 @@ function selectMostRecentActivePlan(plans, currentDate = new Date()) {
   });
   const currentPlans = datedPlans.filter(plan => plan.startKey <= todayKey && plan.endKey >= todayKey);
   if (currentPlans.length > 0) {
-    return [...currentPlans].sort((a, b) => b.startKey.localeCompare(a.startKey))[0]?.plan || null;
+    // 教會計畫優先（#801）：個人計畫是加讀，今天新建的不能把進行中的教會計畫擠下首頁。
+    return [...currentPlans].sort((a, b) =>
+      Number(isPersonalPlan(a.plan)) - Number(isPersonalPlan(b.plan)) || b.startKey.localeCompare(a.startKey)
+    )[0]?.plan || null;
   }
   const upcomingPlans = datedPlans.filter(plan => plan.startKey > todayKey);
   if (upcomingPlans.length > 0) {

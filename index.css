@@ -4642,6 +4642,142 @@ body:not(.dark-theme) .settings-row-btn:hover {
   gap: 0.6rem;
 }
 
+/* #801：自己安排讀經（js/modules/personal-plan-start-dialog.mjs） */
+.personal-plan-start__header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.personal-plan-start__header .personal-plan-dialog__title:focus {
+  outline: none;
+}
+
+.personal-plan-start__close {
+  margin-left: auto;
+}
+
+.personal-plan-start__label {
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.personal-plan-start__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  gap: 0.6rem;
+}
+
+.personal-plan-start__card {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 0.2rem;
+  min-height: 44px;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.personal-plan-start__card:hover {
+  border-color: var(--color-brand);
+}
+
+.personal-plan-start__card:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus-ring);
+}
+
+.personal-plan-start__card strong {
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+.personal-plan-start__card span {
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.personal-plan-start__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.personal-plan-start__options[hidden] {
+  display: none;
+}
+
+.personal-plan-start__option {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.personal-plan-start__option input {
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: var(--color-brand);
+}
+
+.personal-plan-start__option:has(input:checked) {
+  border-color: var(--color-brand);
+  background: var(--color-brand-subtle);
+}
+
+.personal-plan-start__preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.personal-plan-start__preview > div {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.personal-plan-start__preview dt {
+  flex: 0 0 3.5rem;
+  color: var(--text-secondary);
+}
+
+.personal-plan-start__preview dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.personal-plan-entry {
+  margin-bottom: 1rem;
+}
+
+.personal-plan-entry .plan-team-invite-shortcut__copy strong {
+  font-weight: 500;
+}
+
+.home-self-plan-btn {
+  width: 100%;
+  margin-top: 0.75rem;
+}
+
+.empty-state .home-self-plan-btn {
+  width: auto;
+}
+
 #btn-add-personal-plan.is-disabled {
   opacity: 0.45;
 }

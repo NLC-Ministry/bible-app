@@ -2260,14 +2260,12 @@ const db = {
         plans.forEach(dbPlan => {
           try {
             const globalPlanId = dbPlan.global_plan_id || null;
-            // 個人計畫（#473）只看 is_personal 標記：不掛教會計畫，名字是使用者自己取的，
-            // 不能拿名字去對應教會計畫（同名就會被當成那個計畫）。key 用自己的 id。
+            // 個人計畫（#473）只看 is_personal 標記：不掛教會計畫，key 用自己的 id。
+            // 教會計畫只用 UUID／階段代號對應，不用名稱（#802）。
             const isPersonal = dbPlan.is_personal === true;
             const key = isPersonal
               ? dbPlan.id
-              : (dbPlan.preset_key
-                || (globalPlanId ? globalPlanId : null)
-                || getPresetKeyByName(dbPlan.name));
+              : (dbPlan.preset_key || globalPlanId);
             const presetStageMatch = String(dbPlan.preset_key || "").match(/^church_stage_(\d{2})$/);
             const idStageMatch = String(globalPlanId || "").match(/^00000000-0000-0000-c026-(\d{12})$/);
             const campaignStageNo = Number(presetStageMatch && presetStageMatch[1]
@@ -2295,7 +2293,7 @@ const db = {
             });
             const linkedGlobalPlan = isPersonal
               ? null
-              : (state.globalPlans || []).find(p => p.id === globalPlanId || p.presetKey === key || p.name === dbPlan.name);
+              : (state.globalPlans || []).find(p => p.id === globalPlanId || (key && p.presetKey === key));
             // 延後大區梯次是普通固定日期計畫：排程靠 target_books。enrollment 自己
             // 沒帶書卷時，退回對應 global_plan 的 books（來源正式階段的經卷）。
             const effectiveBooks = (Array.isArray(dbPlan.target_books) && dbPlan.target_books.length > 0)
@@ -2342,6 +2340,7 @@ const db = {
         state.activePlan = null;
         state.activePlans = [];
       }
+      if (!fromSnapshot) state.ownPlansLoaded = true;
       // #677：計畫清單真的拿到了才記登入方式；要靠它判斷是不是分裂開出來的空帳號。
       if (user.oidc && !fromSnapshot) {
         rememberLoginMethod({
@@ -2548,6 +2547,7 @@ const db = {
         state.readingLogScope = null;
         state.readingLogDigest = null;
         state.activePlans = [];
+        state.ownPlansLoaded = false;
         state.activePlan = null;
         if (typeof updateAdminNavVisibility === 'function') {
           updateAdminNavVisibility();

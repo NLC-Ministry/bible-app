@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import { openPersonalPlanDialog } from "./personal-plan-dialog.mjs";
-import { taipeiTodayISO } from "../data/personal-plans.mjs";
+import { addDays, taipeiTodayISO } from "../data/personal-plans.mjs";
 
 const BOOKS = [
   { name: "創世記", section: "old" },
@@ -57,6 +57,21 @@ describe("#473 新增個人計畫表單", () => {
     expect($("#personal-plan-name").value).toBe("<img src=x>");
   });
 
+  it("和其他計畫同名：留在表單上說明，填過的內容還在，改名後可以送出（#802）", async () => {
+    const pending = openPersonalPlanDialog({ bibleBooks: BOOKS, takenNames: ["晚上讀"] });
+    const endDate = addDays(taipeiTodayISO(), 30);
+    setValue("#personal-plan-name", " 晚上讀 ");
+    setValue("#personal-plan-end", endDate);
+    $('[data-personal-plan-books="new"]').click();
+    submit();
+    expect($("#personal-plan-error").textContent).toContain("同名");
+    expect($("#personal-plan-end").value).toBe(endDate);
+    expect(checkedBooks()).toEqual(["馬太福音", "馬可福音"]);
+    setValue("#personal-plan-name", "早上讀");
+    submit();
+    await expect(pending).resolves.toMatchObject({ name: "早上讀", endDate });
+  });
+
   it("取消回傳 null", async () => {
     const pending = openPersonalPlanDialog({ bibleBooks: BOOKS });
     $("[data-personal-plan-cancel]").click();
@@ -81,6 +96,13 @@ describe("#473 編輯個人計畫表單", () => {
     expect($("#personal-plan-start").value).toBe("2099-01-01");
     expect($("#personal-plan-end").value).toBe("2099-03-31");
     expect(checkedBooks()).toEqual(["創世記"]);
+  });
+
+  it("開始打卡後只能改名，一樣擋同名（#802）", () => {
+    void openPersonalPlanDialog({ plan, scheduleLocked: true, bibleBooks: BOOKS, takenNames: ["晚上讀"] });
+    setValue("#personal-plan-name", "晚上讀");
+    submit();
+    expect($("#personal-plan-error").textContent).toContain("同名");
   });
 
   it("開始打卡後書卷與日期鎖住，只回傳新名稱", async () => {

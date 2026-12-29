@@ -192,6 +192,13 @@ const HEAVENLY_FATHER_CARDS = [
   "親愛的孩子：無論你現在面對什麼，請記住我的慈愛永遠長存。我的慈愛比生命更好，我的嘴唇要頌讚你。去吧，帶著我的愛與祝福，勇敢地活出精彩的每一天！"
 ];
 
+// #801：首頁的「自己安排讀經」入口。計畫清單還沒從伺服器拿到時不顯示，免得閃一下又換成別的。
+function selfPlanButtonMarkup() {
+  if (!state.isSupabaseMode || !state.ownPlansLoaded) return "";
+  const label = (window.APP_COPY && window.APP_COPY.plan.selfPlanCta) || "自己安排讀經";
+  return `<button class="secondary-btn home-self-plan-btn" onclick="event.stopPropagation(); appRouter.switchTab('plan-view', { onboardingPlanDestination: 'create-personal' })">${label}</button>`;
+}
+
 export function updateDashboardView() {
   try {
     if (typeof calculatePlanProgress === "function") {
@@ -387,12 +394,14 @@ export function updateDashboardView() {
           : `<button class="secondary-btn flex-btn" onclick="event.stopPropagation(); window.openActivePlanFromDashboard()">讀經表</button>
         <button class="primary-btn flex-btn" onclick="event.stopPropagation(); window.startReadingCurrentChapter()" ${isPlanAvailable ? '' : 'disabled style="opacity: 0.6; cursor: not-allowed;"'}>開始閱讀</button>`}
       </div>
+      ${ended ? selfPlanButtonMarkup() : ""}
     `;
     planSummaryDiv.classList.add("route-plan-card");
     planSummaryDiv.setAttribute("role", "button");
     planSummaryDiv.setAttribute("tabindex", "0");
     planSummaryDiv.onclick = window.openActivePlanFromDashboard;
     planSummaryDiv.onkeydown = (event) => {
+      if (event.target !== event.currentTarget) return; // 卡片裡的按鈕自己處理 Enter／空白鍵
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         window.openActivePlanFromDashboard(event);
@@ -411,10 +420,21 @@ export function updateDashboardView() {
       <div class="empty-state" style="text-align: center; padding: 2rem 0;">
         <p style="color: var(--text-secondary); margin-bottom: 1rem;">${(window.APP_COPY && window.APP_COPY.plan.emptyBody) || "還沒加入讀經計畫"}</p>
         <button class="primary-btn" onclick="appRouter.switchTab('plan-view')">${(window.APP_COPY && window.APP_COPY.plan.emptyCta) || "去找計畫"}</button>
+        <div data-home-self-plan>${showAccountSwitchHint ? "" : selfPlanButtonMarkup()}</div>
       </div>
     `;
     if (showAccountSwitchHint) {
-      bindAccountSwitchHint(planSummaryDiv, { profileId: state.currentProfileId, onSwitch: switchToOriginalAccount, onRecover: startPlanRecovery, checkEligibility: checkPlanRecoveryEligibility });
+      // #801：有「找回計畫」提示時不放自建計畫的入口——先建了計畫，這張提示就不會再出現。按掉提示才放。
+      bindAccountSwitchHint(planSummaryDiv, {
+        profileId: state.currentProfileId,
+        onSwitch: switchToOriginalAccount,
+        onRecover: startPlanRecovery,
+        checkEligibility: checkPlanRecoveryEligibility,
+        onDismiss: () => {
+          const slot = planSummaryDiv.querySelector("[data-home-self-plan]");
+          if (slot) slot.innerHTML = selfPlanButtonMarkup();
+        }
+      });
     }
   }
 
