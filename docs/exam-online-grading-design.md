@@ -153,7 +153,7 @@
 |---|---|---|
 | `exam_list_gradable_attempts(p_paper_id, p_filter)` | 後台指派用：回該卷所有 attempt `{attemptId,name,greatRegion,pastoralZone,smallGroup,status,assignedGraderId,assignedGraderName}`，可依牧區/狀態/是否已指派篩選 | admin/pastor |
 | `exam_assign_attempts(p_paper_id, p_attempt_ids[], p_grader_profile_id)` | 後台把多張 attempt 指派/改派給某位 NLC 會友；**已 graded 的預設擋下**（要 `p_force` 才覆寫指派），改派時清該 attempt 的草稿 | admin/pastor |
-| `exam_get_grading_workspace(p_paper_id)` | 批改頁：回 `{ paper:{title,sections,resultsPublished}, roster:[{attemptId,name,greatRegion,pastoralZone,smallGroup,status,hasDraft,rev}] }`，**只回指派給我的**（含我已送出的，狀態標「已送出」） | 指派給我 |
+| `exam_get_grading_workspace(p_paper_id)` | 批改頁：回 `{ paper:{title,sections,resultsPublished}, roster:[{attemptId,name,greatRegion,pastoralZone,smallGroup,status,hasDraft,rev}] }`，**只回指派給我的**（含我已送出的，狀態標「已送出」） | 指派給我。#811 起不列「簡答全部未作答、已完成計分」的卷，另回 `hiddenBlankCount`；序號不重編 |
 | `exam_get_grading_sheet(p_attempt_id)` | 批改頁單卷：`{ examinee:{name,greatRegion,pastoralZone,smallGroup,submittedAt}, overallComment, rev, questions:[{answerId,position,points,stem,referenceAnswer,rubric,response,awardedPoints}] }`（只有簡答題） | 指派給我 or admin |
 | `exam_save_grading_draft(p_attempt_id, p_payload, p_base_rev)` | L2 草稿，回 `{savedAt,rev}`，rev 衝突 → `exam_grading_stale` | 指派給我 |
 | `exam_grade_attempt(p_attempt_id, p_grades, p_overall_comment, p_base_rev)` | L3 單張送出（見 L3）；**成績公布前可重複呼叫覆蓋**（第 5 節決策 5） | 指派給我 or admin |

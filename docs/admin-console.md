@@ -93,6 +93,7 @@
 - **能力**：區塊 → 能力的對照有三份：`admin-legacy/sections.mjs`（iframe）、`admin/src/legacy.ts`（外殼，含分頁名稱）、`policy.ts` 的 `LEGACY_EXPORT_SECTIONS`（admin-api），`scripts/admin-legacy.test.mjs` 檢查三邊與 App 的 `ADMIN_SECTIONS` 一致（計畫管理例外，檢查的是 `#admin-plan-card`）；稽核紀錄裡的區塊名稱在 `supabase/functions/admin-api/audit.ts` 的 `AUDIT_LEGACY_SECTION_LABEL`（`scripts/admin-api-audit.test.mjs` 比對；移除的區塊名稱留在 `RETIRED_LEGACY_SECTIONS`，舊的匯出紀錄才看得懂）。`operations.manage`、`content.manage`、`settings.manage` 都只有系統管理員有：App 管理分頁的加入計畫狀況、組員總覽、組隊狀況、計畫統計、小測驗、大測驗也開給牧者與各層小組長（看自己管理範圍的資料），但組長不進後台（維護者 2026-10-11 定案），他們的部分留在 App 的管理分頁，#551 重做成總覽／名單／團隊／測驗四個分頁（`js/modules/pastoral.js`），#570 改讀 nlc-data 組長版的 `plan_summary`／`plan_roster`，名單規則和後台同一份、App 不匯出。App 的舊網址 `#/admin/<系統管理區塊>` 會把系統管理員導到後台對應的頁面（`js/admin-console-link.mjs` 的 `ADMIN_CONSOLE_SECTION_ROUTES`，`scripts/admin-console-link.test.mjs` 檢查每個目標都是後台真的有的頁面）；個人頁的「開啟管理後台」給系統管理員與唯讀名單上的人（#753：`js/modules/admin-console-entry.mjs`，名單經 nlc-data 的 `get_my_console_viewer_status` 查，只查得到自己，暫存 5 分鐘）。
 - **只載入一次**：iframe 第一次進到照搬的區才建立，切到別區只是藏起來，回來不用再開機一次（舊程式開機要先載一輪資料）。iframe 固定高度、裡面自己捲（舊畫面的彈窗是 `position: fixed`）。
 - **小測驗／大測驗**要功能開關打開才看得到（同 App）；沒開時外殼顯示說明。其他區塊開不了只會是會友 App 的角色看不到（外殼的說明見 `legacy.ts` 的 `unavailableHint()`）。
+- **批改連結指向會友 App（#810）**：批改頁（`grade.html`）只在會友 App，所以「簡答指派」的連結用 `js/admin-console-link.mjs` 的 `examGradingUrl()`，不能用 `location.origin`。後台網域的 `/grade` 由 `vercel.admin.json` 的 `redirects` 依網域轉到同環境的會友 App（307，query 照帶）。照搬的畫面若要連到會友 App 的其他頁，也要走這個網址對照。
 
 ## 設定（一次性，維護者操作）
 

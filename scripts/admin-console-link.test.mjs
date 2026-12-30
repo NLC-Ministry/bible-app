@@ -6,11 +6,13 @@ import { dirname, join } from "node:path";
 import {
   ADMIN_CONSOLE_SECTION_ROUTES,
   ADMIN_CONSOLE_URL,
+  MEMBER_APP_URL,
   adminConsoleBase,
   adminConsoleSectionUrl,
-  adminConsoleUserUrl
+  adminConsoleUserUrl,
+  examGradingUrl
 } from "../js/admin-console-link.mjs";
-import { DEFAULT_ADMIN_ORIGINS } from "../supabase/functions/admin-api/policy.ts";
+import { DEFAULT_ADMIN_ORIGINS, MEMBER_APP_ORIGIN } from "../supabase/functions/admin-api/policy.ts";
 import { parseRoute } from "../admin/src/route.ts";
 import { LEGACY_SECTION_TABS } from "../js/modules/pastoral-metrics.mjs";
 import { createAdminConsoleEntry } from "../js/modules/admin-console-entry.mjs";
@@ -191,5 +193,31 @@ describe("createAdminConsoleEntry (#753)", () => {
     resolve({ success: true, isViewer: true });
     expect(await pending).toBe(false);
     expect(t.shown).toEqual([false]);
+  });
+});
+
+// #810：批改頁只在會友 App；大測驗管理畫面跑在後台網域，不能用目前的網域組連結。
+describe("examGradingUrl", () => {
+  it("正式後台（與會友 App 的兩個正式網域）給正式站的批改頁", () => {
+    for (const hostname of ["bible-speed-reading-admin.vercel.app", "bible.newlife.org.tw", "bible-speed-reading.vercel.app"]) {
+      expect(examGradingUrl(ID, { hostname }), hostname).toBe(`https://bible.newlife.org.tw/grade?paper=${ID}`);
+    }
+  });
+
+  it("staging 後台、本機都給 staging 會友 App 的批改頁", () => {
+    for (const hostname of ["bible-speed-reading-admin-staging.vercel.app", "bible-speed-reading-staging.vercel.app", "localhost", "", undefined]) {
+      expect(examGradingUrl(ID, { hostname }), String(hostname)).toBe(`https://bible-speed-reading-staging.vercel.app/grade?paper=${ID}`);
+    }
+  });
+
+  it("會友 App 網址和 admin-api 用的一致，而且不會是後台網域", () => {
+    expect(MEMBER_APP_URL).toEqual({ ...MEMBER_APP_ORIGIN });
+    for (const url of Object.values(MEMBER_APP_URL)) expect(Object.values(ADMIN_CONSOLE_URL)).not.toContain(url);
+  });
+
+  it("簡答指派畫面用它組連結，不用目前的網域", () => {
+    const exam = readFileSync(join(root, "js/modules/exam.js"), "utf8");
+    expect(exam).toContain("const gradeLink = examGradingUrl(paperId);");
+    expect(exam).not.toMatch(/location\.origin\}\/grade/);
   });
 });
