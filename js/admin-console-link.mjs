@@ -41,3 +41,22 @@ export function adminConsoleSectionUrl(section, { hostname = globalThis.location
   const route = Object.hasOwn(ADMIN_CONSOLE_SECTION_ROUTES, String(section || "")) ? ADMIN_CONSOLE_SECTION_ROUTES[section] : null;
   return route ? `${adminConsoleBase(hostname)}/${route}` : null;
 }
+
+// 反方向：後台 → 會友 App（#810）。批改頁（grade.html）只在會友 App，大測驗管理畫面卻跑在後台網域，
+// 所以批改連結不能用目前的網域組。後台已發出去的舊連結由 vercel.admin.json 的 redirects 轉過去。
+export const MEMBER_APP_URL = {
+  production: "https://bible.newlife.org.tw",
+  staging: "https://bible-speed-reading-staging.vercel.app"
+};
+
+const PRODUCTION_ANY_HOSTS = new Set([
+  new URL(ADMIN_CONSOLE_URL.production).host,
+  new URL(MEMBER_APP_URL.production).host,
+  "bible-speed-reading.vercel.app" // 會友 App 正式站的另一個網址
+]);
+
+/** 大測驗「線上簡答批改」頁的網址：正式環境給正式站，其他（staging、本機）給 staging。 */
+export function examGradingUrl(paperId, { hostname = globalThis.location?.hostname } = {}) {
+  const base = PRODUCTION_ANY_HOSTS.has(String(hostname || "")) ? MEMBER_APP_URL.production : MEMBER_APP_URL.staging;
+  return `${base}/grade?${new URLSearchParams({ paper: String(paperId) })}`;
+}
