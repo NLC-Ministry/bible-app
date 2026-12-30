@@ -12,7 +12,7 @@ describe("0197: exam_get_my_result gains timeSeconds + accuracyRate", () => {
 
   it("timeSeconds is available as soon as the attempt is submitted, not gated by show_full", () => {
     expect(fn).toContain("'timeSeconds',CASE WHEN at.status IN('submitted','graded')AND at.submitted_at IS NOT NULL AND at.started_at IS NOT NULL");
-    expect(fn).toContain("EXTRACT(EPOCH FROM(at.submitted_at-at.started_at))");
+    expect(fn).toContain("EXTRACT(EPOCH FROM(LEAST(at.submitted_at,CASE WHEN at.attempt_kind='official' THEN at.deadline_at END)-at.started_at))");
   });
 
   it("accuracyRate/accuracyCorrect/accuracyTotal are gated by the same show_full flag as autoCorrect", () => {
