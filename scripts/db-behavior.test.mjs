@@ -3732,6 +3732,85 @@ describe("測驗統計 exam_get_stats（#675 特徵）", () => {
   });
 });
 
+describe("大測驗作答時間最多算到個人截止時間（#809）", () => {
+  /** 建一份作答中的正式作答，started／deadline 是 SQL 時間運算式。 */
+  const startAttempt = async (tx, started, deadline) => {
+    await seedExamAttempt(tx, EX.attempt, EX.paper, ids.member, { status: "in_progress", deadline });
+    await tx.query(`UPDATE public.exam_attempts SET started_at = ${started} WHERE id = $1`, [EX.attempt]);
+  };
+  const submit = (tx, reason) => tx.query(
+    `SELECT public.exam_submit_attempt($1, '{}'::jsonb, $2, $3)`, [EX.attempt, reason, ids.member]
+  );
+  /** 會友成績頁、後台名單各自看到的秒數，以及送出時間有沒有保留實際收到的時間。 */
+  const seen = async (tx, attemptId = EX.attempt) => {
+    const { rows: [row] } = await tx.query(
+      `SELECT public.exam_get_my_result($1, $2, $4) AS mine, public.exam_get_stats($1, $3) AS stats`,
+      [EX.paper, ids.member, ids.admin, attemptId]
+    );
+    const { rows: [saved] } = await tx.query(
+      `SELECT submitted_at = now() AS received_now, submit_reason FROM public.exam_attempts WHERE id = $1`, [attemptId]
+    );
+    return {
+      mine: row.mine.timeSeconds,
+      roster: row.stats.roster.find(item => item.userId === ids.member)?.timeSeconds,
+      ...saved
+    };
+  };
+
+  it("時限內交卷：照實際花的時間", async () => {
+    await withExam(async (tx, seed) => {
+      await seed(() => startAttempt(tx, "now() - interval '50 minutes'", "now() + interval '50 minutes'"));
+      await submit(tx, "manual");
+      expect(await seen(tx)).toEqual({ mine: 3000, roster: 3000, received_now: true, submit_reason: "manual" });
+    });
+  });
+
+  it("時間到很久以後才自動送出：只算到截止時間，送出時間仍是實際收到的時間", async () => {
+    await withExam(async (tx, seed) => {
+      await seed(() => startAttempt(tx, "now() - interval '9 hours'", "now() - interval '9 hours' + interval '100 minutes'"));
+      await submit(tx, "timeout");
+      expect(await seen(tx)).toEqual({ mine: 6000, roster: 6000, received_now: true, submit_reason: "timeout" });
+    });
+  });
+
+  it("沒回來交卷、試卷關閉時才收卷：只算到個人截止時間", async () => {
+    await withExam(async (tx, seed) => {
+      await seed(async () => {
+        await tx.query(`UPDATE public.exam_papers SET close_at = now() - interval '1 second' WHERE id = $1`, [EX.paper]);
+        await startAttempt(tx, "now() - interval '20 hours'", "now() - interval '20 hours' + interval '100 minutes'");
+      });
+      await tx.query(`SELECT public._exam_close_expired_papers()`);
+      expect(await seen(tx)).toEqual({ mine: 6000, roster: 6000, received_now: true, submit_reason: "auto_close" });
+    });
+  });
+
+  it("晚開考、截止時間被試卷關閉時間提前：以提前後的截止時間為上限", async () => {
+    await withExam(async (tx, seed) => {
+      await seed(async () => {
+        await tx.query(`UPDATE public.exam_papers SET close_at = now() - interval '40 seconds' WHERE id = $1`, [EX.paper]);
+        await startAttempt(tx, "now() - interval '30 minutes 40 seconds'", "now() - interval '40 seconds'");
+      });
+      await tx.query(`SELECT public._exam_close_expired_papers()`);
+      expect(await seen(tx)).toMatchObject({ mine: 1800, roster: 1800 });
+    });
+  });
+
+  it("重作練習沒有作答時限，不套上限：舊練習存的截止時間偏早（0124 之前），到期收卷仍照實際算", async () => {
+    await withExam(async (tx, seed) => {
+      await seed(async () => {
+        await tx.query(`UPDATE public.exam_papers SET status = 'closed', close_at = now() - interval '1 day' WHERE id = $1`, [EX.paper]);
+        await seedExamAttempt(tx, EX.attempt, EX.paper, ids.member, { status: "submitted" });
+        await seedExamAttempt(tx, EX.practice, EX.paper, ids.member, {
+          status: "in_progress", kind: "practice", officialId: EX.attempt, deadline: "now() - interval '1 day'"
+        });
+        await tx.query(`UPDATE public.exam_attempts SET started_at = now() - interval '25 hours' WHERE id = $1`, [EX.practice]);
+      });
+      await tx.query(`SELECT public._exam_close_expired_papers()`);
+      expect(await seen(tx, EX.practice)).toMatchObject({ mine: 90000, submit_reason: "auto_close" });
+    });
+  });
+});
+
 describe("測驗相關索引（#675）", () => {
   it("新索引都建好；重複的都刪了，涵蓋它們的唯一索引都還在", async () => {
     const { rows } = await db.query(`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`);
