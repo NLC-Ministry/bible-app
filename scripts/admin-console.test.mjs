@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
 import { assertCspAllowsConfig, buildAdmin, cspDirective, listInlineHandlers, readAdminCsp, resolveAdminConfig } from "./build-admin.mjs";
 import { renderAdminVercelConfig } from "./lib/admin-vercel-config.mjs";
+import { ADMIN_CONSOLE_URL, MEMBER_APP_URL } from "../js/admin-console-link.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 // vercel.admin.json 裡的 Supabase 網址是占位符（#609）；這裡換成測試用的假 ref 再檢查
@@ -43,6 +44,20 @@ describe("admin console Vercel project (vercel.admin.json)", () => {
     // 只有首頁那一條（#560），不准任何把其他路徑導回殼的萬用改寫
     expect(adminCfg.rewrites).toEqual([{ source: "/", destination: "/index" }]);
     expect(memberCfg.outputDirectory).toBe("dist");
+  });
+
+  it("sends /grade links to the member app of the same environment (#810)", () => {
+    // 批改頁只在會友 App；已經發出去的後台網域連結靠這裡轉過去。Vercel 轉址會自動帶上原本的 query。
+    const target = host => adminCfg.redirects.filter(rule => rule.source === "/grade"
+      && rule.has.every(cond => cond.type === "host" && new RegExp(`^${cond.value}$`).test(host)));
+    for (const environment of ["production", "staging"]) {
+      const rules = target(new URL(ADMIN_CONSOLE_URL[environment]).host);
+      expect(rules, environment).toHaveLength(1);
+      expect(rules[0].destination).toBe(`${MEMBER_APP_URL[environment]}/grade`);
+      expect(rules[0].permanent).toBe(false); // 307：瀏覽器不記住，之後改得回來
+    }
+    expect(adminCfg.redirects).toHaveLength(2);
+    expect(target("bible-speed-reading-adminXvercel.app")).toEqual([]);
   });
 
   it("splits the CSP between the console and the legacy iframe by path", () => {

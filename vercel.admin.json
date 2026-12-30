@@ -12,6 +12,20 @@
       "destination": "/index"
     }
   ],
+  "redirects": [
+    {
+      "source": "/grade",
+      "has": [{ "type": "host", "value": "bible-speed-reading-admin\\.vercel\\.app" }],
+      "destination": "https://bible.newlife.org.tw/grade",
+      "permanent": false
+    },
+    {
+      "source": "/grade",
+      "has": [{ "type": "host", "value": "bible-speed-reading-admin-staging\\.vercel\\.app" }],
+      "destination": "https://bible-speed-reading-staging.vercel.app/grade",
+      "permanent": false
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

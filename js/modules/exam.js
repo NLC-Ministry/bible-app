@@ -21,6 +21,7 @@ import { applyExamMatchClick, examMatchingCardError } from "./exam-matching.mjs"
 import { examOptionOrder, examQuestionOrder, keepExamDisplayFields } from "./exam-display.mjs";
 import { closeQuizImageViewer, installQuizImageViewer, questionImageHtml } from "./quiz-image.mjs";
 import { isResultsReadOnly } from "./admin-results-readonly.mjs";
+import { examGradingUrl } from "../admin-console-link.mjs";
 import {
   EXAM_ROSTER_PAGE, EXAM_SCORE_TABS, filterRoster, isZhuyinComposing, newExamStatsView, sameGroupRowCount, scopeFromRow, scopeLabel
 } from "./exam-scores.mjs";
@@ -2010,7 +2011,7 @@ async function renderExamPracticeRecords(host, paperId) {
 let examAssignState = { graderId: null, graderName: "", selected: new Set() };
 async function renderExamAssign(host, paperId, locked = false) {
   examAssignState.selected = new Set();
-  const gradeLink = `${location.origin}/grade?paper=${paperId}`;
+  const gradeLink = examGradingUrl(paperId);
   const zoneFilterEl = () => host.querySelector("[data-ea-zone]");
   const statusFilterEl = () => host.querySelector("[data-ea-status]");
   const assignFilterEl = () => host.querySelector("[data-ea-assigned]");
