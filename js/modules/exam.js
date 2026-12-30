@@ -25,6 +25,7 @@ import {
   EXAM_ROSTER_PAGE, EXAM_SCORE_TABS, filterRoster, isZhuyinComposing, newExamStatsView, sameGroupRowCount, scopeFromRow, scopeLabel
 } from "./exam-scores.mjs";
 import { renderStandaloneLoginCard, useSignedInDataClient } from "../standalone-login.mjs";
+import { assignRange, isAssignable } from "./exam-assign-rows.mjs";
 
 const SECTION_ORDER = ["truefalse", "single", "multiple", "matching", "ordering", "shortanswer"];
 const SECTION_TITLE = {
@@ -2008,7 +2009,7 @@ async function renderExamPracticeRecords(host, paperId) {
 
 // ── 簡答指派（把 attempt 分給批改人員；批改本身在獨立頁 grade.html）──────────
 let examAssignState = { graderId: null, graderName: "", selected: new Set() };
-async function renderExamAssign(host, paperId, locked = false) {
+export async function renderExamAssign(host, paperId, locked = false) {
   examAssignState.selected = new Set();
   const gradeLink = `${location.origin}/grade?paper=${paperId}`;
   const zoneFilterEl = () => host.querySelector("[data-ea-zone]");
@@ -2037,7 +2038,9 @@ async function renderExamAssign(host, paperId, locked = false) {
       zsel.innerHTML = '<option value="">全部牧區</option>' + zones.map((z) => `<option value="${esc(z)}">${esc(z)}</option>`).join("");
       zsel.dataset.filled = "1";
     }
+    const blankCount = rows.filter((x) => !isAssignable(x)).length;
     if (listBox) listBox.innerHTML = `
+      ${blankCount ? `<p class="exam-assign__meta">其中 ${blankCount} 位簡答全部未作答、已完成計分，不用指派，也不會出現在批改人員的名單。</p>` : ""}
       <p class="exam-assign__meta">共 ${rows.length} 位。「批改序號」在指派當下就固定、之後不變（改派也保留同一號），批改頁看到的是同一個號碼——批改人員之間可以用「第 N 份」互相對照。尚未指派的還沒有號碼。左邊「#」只是目前清單的位置，供勾選範圍用。</p>
       <div class="exam-assign__list-wrap"><table class="exam-assign__table">
         <thead><tr>
@@ -2045,18 +2048,18 @@ async function renderExamAssign(host, paperId, locked = false) {
           <th>#</th><th>批改序號</th><th>姓名</th><th>牧區</th><th>小組</th><th>狀態</th><th>目前指派</th>
         </tr></thead>
         <tbody>${rows.map((x, idx) => `<tr>
-          <td><input type="checkbox" data-ea-pick="${esc(x.attemptId)}"></td>
+          <td><input type="checkbox" data-ea-pick="${esc(x.attemptId)}" ${isAssignable(x) ? "" : "disabled"}></td>
           <td>${idx + 1}</td>
           <td>${x.gradingSeq != null ? '第 ' + x.gradingSeq + ' 份' : '<span class="exam-assign__meta">—</span>'}</td>
           <td>${esc(x.name || "")}</td>
           <td>${esc(x.pastoralZone || "—")}</td>
           <td>${esc(x.smallGroup || "—")}</td>
-          <td>${x.status === "graded" ? "已批改" : "待批"}（${x.shortGraded || 0}/${x.shortTotal || 0}）</td>
+          <td>${x.status === "graded" ? "已批改" : "待批"}（${x.shortGraded || 0}/${x.shortTotal || 0}）${isAssignable(x) ? "" : "・全部未作答"}</td>
           <td>${x.assignedGraderName ? esc(x.assignedGraderName) : '<span class="exam-assign__meta">未指派</span>'}</td>
         </tr>`).join("")}</tbody>
       </table></div>`;
     listBox.querySelector("[data-ea-all]")?.addEventListener("change", (e) => {
-      listBox.querySelectorAll("[data-ea-pick]").forEach((cb) => {
+      listBox.querySelectorAll("[data-ea-pick]:not(:disabled)").forEach((cb) => {
         cb.checked = e.target.checked;
         if (e.target.checked) examAssignState.selected.add(cb.dataset.eaPick);
         else examAssignState.selected.delete(cb.dataset.eaPick);
@@ -2132,16 +2135,14 @@ async function renderExamAssign(host, paperId, locked = false) {
     const listBox = host.querySelector("[data-ea-list]");
     const checkboxes = [...(listBox?.querySelectorAll("[data-ea-pick]") || [])];
     if (!checkboxes.length) { toast("清單還沒載入"); return; }
-    examAssignState.selected = new Set();
-    checkboxes.forEach((cb, i) => {
-      const inRange = (i + 1) >= start && (i + 1) <= end;
-      cb.checked = inRange;
-      if (inRange) examAssignState.selected.add(cb.dataset.eaPick);
-    });
+    const range = assignRange(examAssignState._rows, start, end);
+    examAssignState.selected = range.ids;
+    checkboxes.forEach((cb) => { cb.checked = range.ids.has(cb.dataset.eaPick); });
     const allCb = listBox?.querySelector("[data-ea-all]");
-    if (allCb) allCb.checked = examAssignState.selected.size === checkboxes.length && checkboxes.length > 0;
+    const assignable = checkboxes.filter((cb) => !cb.disabled).length;
+    if (allCb) allCb.checked = assignable > 0 && range.ids.size === assignable;
     syncAssignBtn();
-    toast(`已選取序號 ${start}–${Math.min(end, checkboxes.length)}（共 ${examAssignState.selected.size} 張）`);
+    toast(`已選取序號 ${start}–${Math.min(end, checkboxes.length)}（共 ${range.ids.size} 張${range.skipped ? `，略過 ${range.skipped} 張全部未作答` : ""}）`);
   });
 
   let searchTimer = null;

@@ -3533,6 +3533,97 @@ describe("首頁測驗卡片（#675：不再執行關卷寫入，到時間仍立
   });
 });
 
+// #811：先指派、再按「未作答全部給 0 分」的卷沒有東西要批，不列進批改名單；還沒計分的空白卷要留著，不然沒人處理。
+describe("批改名單略過簡答全部未作答、已完成計分的卷（#811）", () => {
+  const call = async (tx, sql, params) => (await tx.query(`SELECT ${sql} AS r`, params)).rows[0].r;
+  const short2 = examId(19);
+  const person = n => `20000000-0000-4000-8000-0000000081${String(n).padStart(2, "0")}`;
+  const attemptId = n => examId(8100 + n);
+  const grader = person(90);
+  const otherGrader = person(91);
+  const pastor = person(92);
+  // [兩題簡答的作答, 計分後的狀態, 該不該列在名單]；undefined＝SQL NULL
+  const CASES = [
+    { name: "有作答、還沒批", answers: ["我的簡答", "第二題"], graded: false, listed: true },
+    { name: "全空（NULL、JSON null）、已給 0 分", answers: [undefined, null], graded: true, listed: false },
+    { name: "全空（空字串、各種空白字元）、已給 0 分", answers: ["", " \n\t\r\u3000\u00a0\u1680\u2007\u202f\ufeff"], graded: true, listed: false },
+    { name: "全空、還沒計分", answers: [undefined, ""], graded: false, listed: true },
+    { name: "只答一題、已批完", answers: ["", "只寫這題"], graded: true, listed: true },
+    { name: "有作答但得 0 分、已批完", answers: ["寫錯了", "也寫錯"], graded: true, listed: true },
+    { name: "只有 JS trim 不會去掉的 U+0085、已批完", answers: ["\u0085", ""], graded: true, listed: true },
+    { name: "內容前後有空白、已批完", answers: ["\n　恩典　\n", null], graded: true, listed: true }
+  ];
+
+  const withGrading = fn => withExam(async (tx, seed) => {
+    await seed(async () => {
+      await seedExamQuestion(tx, short2, EX.paper, "shortanswer", 2, 10, null);
+      const add = (id, name, role = null) => tx.query(
+        `INSERT INTO public.profiles (id, name, role_id, is_active)
+         SELECT $1, $2, COALESCE((SELECT id FROM public.role_definitions WHERE code = $4), role_id), TRUE FROM public.profiles WHERE id = $3`,
+        [id, name, ids.member, role]);
+      await add(grader, "批改甲");
+      await add(otherGrader, "批改乙");
+      await add(pastor, "牧者", "pastor");
+      for (const [i, item] of CASES.entries()) {
+        await add(person(i), item.name);
+        await seedExamAttempt(tx, attemptId(i), EX.paper, person(i), { status: item.graded ? "graded" : "submitted", total: item.graded ? 0 : null });
+        await seedExamAnswer(tx, attemptId(i), EX.q.short, "shortanswer", item.answers[0], item.graded ? 0 : null);
+        await seedExamAnswer(tx, attemptId(i), short2, "shortanswer", item.answers[1], item.graded ? 0 : null);
+        await tx.query(`INSERT INTO public.exam_grading_assignments (attempt_id, paper_id, grader_id, assigned_by, seq) VALUES ($1, $2, $3, $4, $5)`,
+          [attemptId(i), EX.paper, grader, ids.admin, i + 1]);
+      }
+      // 別人名下一份全空、已計分的卷：不能算進批改甲略過的份數
+      await add(person(50), "別人名下的卷");
+      await seedExamAttempt(tx, attemptId(50), EX.paper, person(50), { status: "graded", total: 0 });
+      await seedExamAnswer(tx, attemptId(50), EX.q.short, "shortanswer", undefined, 0);
+      await tx.query(`INSERT INTO public.exam_grading_assignments (attempt_id, paper_id, grader_id, assigned_by, seq) VALUES ($1, $2, $3, $4, 51)`,
+        [attemptId(50), EX.paper, otherGrader, ids.admin]);
+    });
+    await fn(tx);
+  });
+  const workspace = (tx, actor) => call(tx, `public.exam_get_grading_workspace($1, $2)`, [EX.paper, actor]);
+  const listedRows = CASES.map((item, i) => ({ name: item.name, seq: i + 1, listed: item.listed })).filter(item => item.listed)
+    .map(({ name, seq }) => ({ name, seq }));
+
+  it("批改人員、管理員、牧者看到的名單都只剩要看的卷，固定序號不變", async () => {
+    await withGrading(async tx => {
+      for (const [actor, hidden] of [[grader, 2], [ids.admin, 3], [pastor, 3]]) {
+        const data = await workspace(tx, actor);
+        expect(data.roster.map(({ name, seq }) => ({ name, seq }))).toEqual(listedRows);
+        expect(data.hiddenBlankCount).toBe(hidden);
+      }
+    });
+  });
+
+  it("名下全部都不用批：回空名單和份數，不會被當成沒被指派；真的沒被指派仍然擋", async () => {
+    await withGrading(async tx => {
+      const data = await workspace(tx, otherGrader);
+      expect(data.roster).toEqual([]);
+      expect(data.hiddenBlankCount).toBe(1);
+    });
+    await withGrading(async tx => {
+      await expect(workspace(tx, person(0))).rejects.toThrow("exam_grading_not_assigned");
+    });
+  });
+
+  it("重設批改後（退回未計分）會回到名單，序號還是同一號", async () => {
+    await withGrading(async tx => {
+      await call(tx, `public.exam_reset_attempt_grading($1, $2)`, [attemptId(1), ids.admin]);
+      expect((await workspace(tx, grader)).roster).toContainEqual(expect.objectContaining({ attemptId: attemptId(1), seq: 2 }));
+    });
+  });
+
+  it("後台簡答指派清單：一份都不少，用 blankGraded 標出不用指派的", async () => {
+    await withGrading(async tx => {
+      const rows = await call(tx, `public.exam_list_gradable_attempts($1, '{}'::jsonb, $2)`, [EX.paper, ids.admin]);
+      expect(rows).toHaveLength(CASES.length + 1);
+      for (const [i, item] of CASES.entries()) {
+        expect(rows.find(r => r.attemptId === attemptId(i)), item.name).toMatchObject({ blankGraded: !item.listed, gradingSeq: i + 1 });
+      }
+    });
+  });
+});
+
 // #789：大測驗當天換方式登入，會開出一個會員中心還不認得的新帳號（沒有牧區、沒有計畫）。要能考完，考後再合併。
 describe("沒有會員資料的新帳號考大測驗（#789）", () => {
   const newcomer = "20000000-0000-4000-8000-000000000789";

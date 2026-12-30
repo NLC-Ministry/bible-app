@@ -52,6 +52,7 @@ class GradingWorkspace {
     this.wantAttemptId = attemptId || null;
     this.paper = null;
     this.roster = [];
+    this.hiddenBlankCount = 0;       // 伺服器沒列出的「簡答全部未作答、已完成計分」份數（#811）
     this.currentId = null;
     this.rosterFilter = "";          // 名單搜尋關鍵字（姓名／牧區／小組／序號）
     this.sheetCache = new Map();     // attemptId -> { questions, examinee, attemptStatus }
@@ -97,6 +98,7 @@ class GradingWorkspace {
     }
     this.paper = res.data.paper || {};
     this.roster = Array.isArray(res.data.roster) ? res.data.roster.slice() : [];
+    this.hiddenBlankCount = Number(res.data.hiddenBlankCount) || 0;
     this.roster.forEach((r) => { if (r.hasDraft) this.draftSavedAt.set(r.attemptId, 0); });
     this._scanLocalDrafts();
 
@@ -108,7 +110,8 @@ class GradingWorkspace {
 
     if (!this.roster.length) {
       this.root.innerHTML = `<div class="grade-error">
-        <p>目前沒有指派給你批改的考卷。</p>
+        <p>${this.hiddenBlankCount ? "沒有需要批改的考卷。" : "目前沒有指派給你批改的考卷。"}</p>
+        ${this.hiddenBlankCount ? `<p class="grade-error__hint">${this.hiddenBlankCount} 份簡答全部未作答，已完成計分，不用批改。</p>` : ""}
         <p class="grade-error__hint">《${esc(this.paper.title || "測驗")}》</p>
       </div>`;
       return;
@@ -423,13 +426,14 @@ class GradingWorkspace {
     const seqs = this.roster.map((r) => r.seq).filter((s) => s != null);
     const jump = hasSeq && seqs.length ? `
       <form class="grade-roster__jump" data-g-jump>
-        <label>跳到第 <input type="number" inputmode="numeric" min="${Math.min(...seqs)}" max="${Math.max(...seqs)}"
+        <label>跳到第 <input type="number" inputmode="numeric" min="1" step="1"
           data-g-jump-seq placeholder="${Math.min(...seqs)}–${Math.max(...seqs)}" aria-label="輸入批改序號"> 份</label>
         <button type="submit" class="secondary-btn">前往</button>
         <span class="grade-roster__jump-msg" data-g-jump-msg></span>
       </form>` : "";
     return `<details class="grade-roster" open>
       <summary>名單（${this.roster.length}）</summary>
+      ${this.hiddenBlankCount ? `<p class="grade-roster__note">另有 ${this.hiddenBlankCount} 份簡答全部未作答，已完成計分，不用批改，所以沒有列出${hasSeq ? "；「第 N 份」的編號可能不連續" : ""}。</p>` : ""}
       <div class="grade-roster__search">
         <input type="search" data-g-roster-search placeholder="搜尋姓名／牧區／小組"
           value="${esc(this.rosterFilter)}" aria-label="搜尋名單">
@@ -456,7 +460,7 @@ class GradingWorkspace {
         if (msg) msg.textContent = "";
         this.openAttempt(hit.attemptId);
       } else if (msg) {
-        msg.textContent = "沒有第 " + (inp ? inp.value : "") + " 份";
+        msg.textContent = "名單裡沒有第 " + (inp ? inp.value : "") + " 份";
       }
     });
 

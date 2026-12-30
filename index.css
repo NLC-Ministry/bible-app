@@ -19623,6 +19623,7 @@ textarea::placeholder {
   width: 100%; padding: 0.4rem 0.7rem; border-radius: 8px;
   border: 1px solid var(--border-card); background: var(--bg-input); color: var(--text-primary); font: inherit;
 }
+.grade-roster__note { margin: 0; padding: 0 0.85rem 0.6rem; font-size: 0.875rem; color: var(--text-muted); }
 .grade-roster__empty { padding: 0.85rem; font-size: 0.9375rem; color: var(--text-muted); }
 .grade-rrow {
   display: flex; align-items: center; gap: 0.6rem; text-align: left;
