@@ -14048,7 +14048,50 @@ button.admin-lightning-quiz-calendar__day {
 .admin-lightning-quiz-status--wrong { color: var(--color-danger-foreground); }
 .admin-lightning-quiz-status--in_progress { color: var(--text-secondary); }
 
-/* 單題作答明細：作答總覽、牧區分析、大區分析三段，各自帶匯出按鈕 */
+/* 子分頁保留觸控高度，手機上平均分配四顆按鈕的空間（#819）。 */
+.admin-lq-segments {
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  margin-bottom: 0.75rem;
+}
+.admin-lq-segments .segment-toggle-btn {
+  min-height: 44px;
+  padding-inline: 0.5rem;
+  white-space: nowrap;
+}
+.admin-lq-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem 0.75rem;
+  margin-block: 0.75rem;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 480px) {
+  .admin-lq-segments {
+    width: 100%;
+  }
+  .admin-lq-segments .segment-toggle-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-inline: 0.125rem;
+  }
+  .admin-lq-pagination {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .admin-lq-pagination > span {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    text-align: center;
+  }
+}
+
+/* 單題作答明細：作答名單、牧區分析、大區分析三個子分頁，各自帶匯出按鈕（#819）。 */
 .admin-lightning-quiz-detail {
   margin-top: 1rem;
   padding-top: 1rem;
@@ -15995,8 +16038,6 @@ body.profile-subpage-open .main-content {
 
 /* 後台統計「得獎與兌換」（#614） */
 .admin-lq-awards .admin-lightning-quiz-stats-table tr.is-active td { background: color-mix(in srgb, var(--color-brand) 8%, var(--bg-card)); }
-.admin-lq-awards__scope { margin: 0.5rem 0 0; font-size: 0.875rem; color: var(--text-secondary); }
-.admin-lq-awards__scope strong { color: var(--text-primary); font-weight: 500; }
 .admin-lq-awards__filters label,
 .admin-lq-awards__expiry label { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; color: var(--text-secondary); }
 .admin-lq-awards__filters select { width: auto; }

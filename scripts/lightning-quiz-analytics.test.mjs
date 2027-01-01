@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { currentMigrationSql } from "./migration-sql.mjs";
 import {
+  LIGHTNING_QUIZ_PAGE_SIZE,
   buildOverviewCsv,
   buildRegionCsv,
   buildZoneCsv,
   filterAttempts,
+  paginateLightningQuizRows,
   rankAttempts,
   formatElapsedSeconds,
   sortZoneRowsByRegion,
@@ -151,5 +153,28 @@ describe("wiring", () => {
 
   it("nlc-data allows the new RPC", () => {
     expect(nlcData).toContain('"admin_get_lightning_quiz_results"');
+  });
+});
+
+describe("pagination (#819)", () => {
+  const rows = Array.from({ length: 41 }, (_, index) => index + 1);
+
+  it("returns the requested 20-row slice and one-based bounds", () => {
+    expect(LIGHTNING_QUIZ_PAGE_SIZE).toBe(20);
+    expect(paginateLightningQuizRows(rows, 2)).toEqual({
+      items: rows.slice(20, 40), page: 2, pageCount: 3, from: 21, to: 40, total: 41
+    });
+  });
+
+  it("clamps out-of-range and invalid pages and represents an empty list", () => {
+    expect(paginateLightningQuizRows(rows, 12)).toEqual({
+      items: [41], page: 3, pageCount: 3, from: 41, to: 41, total: 41
+    });
+    for (const page of [0, -2, NaN, Infinity, 1.5, "2"]) {
+      expect(paginateLightningQuizRows(rows, page).page).toBe(1);
+    }
+    expect(paginateLightningQuizRows([], 4)).toEqual({
+      items: [], page: 1, pageCount: 1, from: 0, to: 0, total: 0
+    });
   });
 });

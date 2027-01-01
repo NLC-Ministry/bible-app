@@ -77,6 +77,11 @@ const rankingWithViewers = () => ({
   days: rankingData.days.map(day => ({ ...day, candidates: day.candidates.map(c => ({ ...c, isViewer: c.userId === "u1" || c.userId === "u3" })) }))
 });
 
+const change = (field, value, type = "change") => {
+  field.value = value;
+  field.dispatchEvent(new dom.window.Event(type, { bubbles: true }));
+};
+
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 // 用 index.html 裡真正的雲柱測驗區塊（作答明細是它裡面的完整頁面，#317）
@@ -96,6 +101,7 @@ beforeEach(async () => {
   dom = new JSDOM(`<!doctype html><body><section class="view-pane active">${sectionHtml}</section>${sheetsHtml}</body>`, { url: "https://example.test" });
   downloads = [];
   vi.stubGlobal("window", dom.window);
+  await import("../js/copy/zh-Hant.js");
   vi.stubGlobal("document", dom.window.document);
   vi.stubGlobal("sessionStorage", dom.window.sessionStorage);
   vi.stubGlobal("state", { currentUser: { role: "admin" }, activePlan: null });
@@ -113,6 +119,8 @@ beforeEach(async () => {
     adminListLightningQuizVouchers: vi.fn(async () => ({ success: true, data: { vouchers: [] } })),
     adminSetLightningQuizVoucherRedeemed: vi.fn(async () => ({ success: true, data: {} })),
     adminSetLightningQuizVouchersExpiry: vi.fn(async (ids) => ({ success: true, data: { updated: ids.length, skipped: 0 } })),
+    adminGetLightningQuizSettings: vi.fn(async () => ({ success: false })),
+    adminListVoucherMerchants: vi.fn(async () => ({ success: true, data: { merchants: [] } })),
     adminListLightningQuizQuestions: vi.fn(async () => ({ success: true, data: lqQuestions }))
   });
   dom.window.showConfirmDialog = vi.fn(async () => true);
@@ -159,7 +167,9 @@ describe("雲柱測驗 作答明細", () => {
     expect(detail.querySelector("[data-lq-overview-body]").textContent).not.toContain("王小明");
 
     detail.querySelector('[data-lq-export="overview"]').click();
+    detail.querySelector('[data-lq-detail-tab="zone"]').click();
     detail.querySelector('[data-lq-export="zone"]').click();
+    detail.querySelector('[data-lq-detail-tab="region"]').click();
     detail.querySelector('[data-lq-export="region"]').click();
     expect(downloads.map(d => d.filename)).toEqual([
       "雲柱測驗_作答總覽_2026-09-24.csv",
@@ -215,6 +225,76 @@ describe("雲柱測驗 作答明細", () => {
       "雲柱測驗_週牧區分析_2026-09-21週.csv"
     ]);
     expect(await downloads[0].blob.text()).toContain('"1","王小明"');
+  });
+
+
+  it("shows newest daily rows first, computes growth chronologically, and opens details from page 2 (#819)", async () => {
+    const timeline = Array.from({ length: 21 }, (_, index) => ({
+      ...days[0], questionId: "daily-" + index,
+      riseDate: "2026-09-" + String(index === 0 ? 1 : index + 2).padStart(2, "0"),
+      participationRate: index === 0 ? 0.1 : index === 1 ? 0.2 : 0.3
+    }));
+    db.adminGetLightningQuizTrend.mockResolvedValue({ success: true, data: { days: timeline } });
+    await renderAdminLightningQuizStats();
+    document.querySelector('[data-lq-stats-tab="daily"]').click();
+    const panel = document.querySelector('[data-lq-stats-panel="daily"]');
+    expect(panel.querySelectorAll("tbody tr")).toHaveLength(20);
+    expect(panel.querySelector("tbody tr").dataset.lightningQuizStatsRow).toBe("daily-20");
+    expect(panel.querySelector("tbody tr:last-child").cells[2].textContent).toBe("+100%");
+    vi.spyOn(panel, "getBoundingClientRect").mockReturnValue({ top: -50 });
+    const scroll = vi.spyOn(panel, "scrollIntoView");
+    panel.querySelector('[data-lq-page="next"]').click();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: "start", behavior: "instant" });
+    expect(panel.querySelector("tbody tr").cells[2].textContent).toBe("—");
+    panel.querySelector('[data-lightning-quiz-detail="daily-0"]').click();
+    expect(db.adminGetLightningQuizResults).toHaveBeenCalledWith("daily-0");
+  });
+
+
+  it("compares adjacent server rows even when two questions share a date (#819)", async () => {
+    const timeline = [
+      { ...days[0], questionId: "earlier", riseDate: "2026-09-21", participationRate: 0.1 },
+      { ...days[0], questionId: "first", riseDate: "2026-09-23", publishedAt: "2026-09-23T01:00:00Z", participationRate: 0.2 },
+      { ...days[0], questionId: "second", riseDate: "2026-09-23", publishedAt: "2026-09-23T02:00:00Z", participationRate: 0.3 }
+    ];
+    db.adminGetLightningQuizTrend.mockResolvedValue({ success: true, data: { days: timeline } });
+    await renderAdminLightningQuizStats();
+    document.querySelector('[data-lq-stats-tab="daily"]').click();
+    const rows = [...document.querySelectorAll('[data-lq-stats-panel="daily"] tbody tr')];
+    expect(rows.map(row => [row.dataset.lightningQuizStatsRow, row.cells[2].textContent]))
+      .toEqual([["second", "+50%"], ["first", "+100%"], ["earlier", "—"]]);
+  });
+
+  it("pages the answer roster and pastoral zones while keeping search and exporting all matches (#819)", async () => {
+    const attempts = Array.from({ length: 23 }, (_, index) => ({
+      ...results.attempts[0], name: (index === 0 ? "其他 " : "名單 ") + index, pastoralZone: "牧區 " + index,
+      elapsedMs: 4200 + index
+    }));
+    db.adminGetLightningQuizResults.mockResolvedValue({ success: true, data: { ...results, attempts } });
+    await renderAdminLightningQuizStats();
+    document.querySelector('[data-lq-stats-tab="daily"]').click();
+    document.querySelector('[data-lightning-quiz-detail="q1"]').click();
+    await flush();
+    const detail = document.getElementById("admin-lightning-quiz-results-body");
+    const overview = detail.querySelector('[data-lq-detail-panel="overview"]');
+    const zones = detail.querySelector('[data-lq-detail-panel="zone"]');
+    const search = overview.querySelector("[data-lq-overview-search]");
+    change(search, "名單", "input");
+    expect(overview.querySelectorAll("tbody tr")).toHaveLength(20);
+    overview.querySelector('[data-lq-page="next"]').click();
+    expect(overview.querySelectorAll("tbody tr")).toHaveLength(2);
+    detail.querySelector('[data-lq-detail-tab="zone"]').click();
+    expect(zones.hidden).toBe(false);
+    expect(overview.hidden).toBe(true);
+    zones.querySelector('[data-lq-page="next"]').click();
+    expect(zones.querySelector("tbody tr:last-child").textContent).toContain("全教會合計");
+    detail.querySelector('[data-lq-detail-tab="overview"]').click();
+    expect(search.value).toBe("名單");
+    expect(overview.querySelectorAll("tbody tr")).toHaveLength(2);
+    overview.querySelector("[data-lq-export]").click();
+    expect((await downloads[0].blob.text()).match(/名單 /g)).toHaveLength(22);
+    change(search, "其他", "input");
+    expect(overview.querySelector("tbody tr").textContent).toContain("其他 0");
   });
 
   it("moves between weeks; the next button stops at this week", async () => {
@@ -320,6 +400,56 @@ describe("雲柱測驗 首頁公布前三名（#429）", () => {
       { q1: ["u2"], "2026-09-21": ["u2"], q2: [], "2026-09-23": [] },
       3
     );
+  });
+
+
+  it("keeps the new week's ranking when a previous publication finishes (#819)", async () => {
+    let finishPublish;
+    db.adminPublishLightningQuizWeekRanking.mockImplementation(() => new Promise(resolve => { finishPublish = resolve; }));
+    db.adminGetLightningQuizWeekRanking.mockImplementation(async weekStart => ({
+      success: true,
+      data: weekStart === "2026-09-21" ? rankingData : {
+        ...rankingData, weekStart, days: [{ ...rankingData.days[0], candidates: [{ ...rankingData.days[0].candidates[0], name: "新週候選人" }] }]
+      }
+    }));
+    await renderAdminLightningQuizAwards({ weekStart: "2026-09-21" });
+    const ranking = document.querySelector("[data-lq-week-ranking]");
+    ranking.querySelector("[data-lq-ranking-publish]").click();
+    await flush();
+    document.querySelector("[data-lq-awards-week-next]").click();
+    await flush();
+    expect(ranking.textContent).toContain("新週候選人");
+    finishPublish({ success: true, data: { displayUntil: "2026-09-29" } });
+    await flush();
+    expect(ranking.textContent).toContain("新週候選人");
+    expect(db.adminGetLightningQuizWeekRanking.mock.calls.map(([week]) => week)).toEqual(["2026-09-21", "2026-09-28"]);
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("已公布"));
+    expect(db.adminListLightningQuizVouchers.mock.calls.filter(([week]) => !week)).toHaveLength(2);
+  });
+
+  it.each([false, true])("opens the publication week after correcting an answer (already opened: %s) (#819)", async alreadyOpen => {
+    db.adminSetLightningQuizAnswerKey = vi.fn(async () => ({
+      success: true, data: { answerChanged: true, weekRankingPublished: true, weekStart: "2026-09-21" }
+    }));
+    await renderAdminLightningQuizQuestions();
+    if (alreadyOpen) {
+      await renderAdminLightningQuizAwards({ weekStart: "2026-09-28" });
+      document.querySelector('[data-lq-awards-tab="analysis"]').click();
+      document.querySelector('[data-lq-tab="awards"]').click();
+      expect(document.querySelector('[data-lq-awards-tab="analysis"]').getAttribute("aria-selected")).toBe("true");
+    }
+    document.querySelector('[data-lq-tab="list"]').click();
+    document.querySelector('[data-lq-list-filter="ended"]').click();
+    document.querySelector('[data-admin-lightning-quiz-id="lq-ended"]').click();
+    document.querySelector('[data-lq-detail-action="correct"]').click();
+    const form = document.querySelector("[data-lq-correct-form]");
+    form.querySelector('[data-lq-correct-choice][value="0"]').checked = true;
+    form.dispatchEvent(new dom.window.Event("submit", { cancelable: true }));
+    await flush();
+    document.querySelector("[data-lq-correct-republish]").click();
+    await flush();
+    expect(document.querySelector('[data-lq-awards-tab="week"]').getAttribute("aria-selected")).toBe("true");
+    expect(db.adminGetLightningQuizWeekRanking).toHaveBeenLastCalledWith("2026-09-21");
   });
 
   // #718：同一天兩題各自排除，標題寫第幾題與時段
@@ -449,7 +579,7 @@ describe("雲柱測驗 得獎與兌換（#614）", () => {
   const detailCodes = panel => [...panel.querySelectorAll("[data-lq-awards-detail] .admin-lq-vouchers__code")].map(el => el.textContent);
   const firstCells = (panel, selector, count) => [...panel.querySelectorAll(`${selector} tbody tr`)].map(row => [...row.cells].slice(0, count).map(cell => cell.textContent));
 
-  async function openAwards() {
+  async function openAwards(tab = "vouchers") {
     // 每週統計只拿那週的券；總覽不帶週＝全部週
     db.adminListLightningQuizVouchers.mockImplementation(async weekStart => ({
       success: true,
@@ -460,12 +590,13 @@ describe("雲柱測驗 得獎與兌換（#614）", () => {
     // 上面是選的那週（只拿那週的券），下面的跨週總覽不帶週
     expect(db.adminListLightningQuizVouchers).toHaveBeenCalledWith("2026-10-19");
     expect(db.adminListLightningQuizVouchers).toHaveBeenCalledWith();
+    if (tab !== "week") document.querySelector(`[data-lq-awards-tab="${tab}"]`).click();
     return document.querySelector("[data-lq-awards-overview]");
   }
 
   it("loads all weeks when opened: summary, by-week, by-zone, wins per person and the detail list", async () => {
     const panel = await openAwards();
-    const summary = text(panel.querySelector(".admin-daily-quiz-metrics"));
+    const summary = text(panel.querySelector('[data-lq-awards-panel="vouchers"] .admin-daily-quiz-metrics'));
     expect(summary).toContain("發出 6 張");
     expect(summary).toContain("已兌換 2 張（33.3%）");
     expect(summary).toContain("可使用 3 張（7 天內到期 2 張）");
@@ -494,21 +625,27 @@ describe("雲柱測驗 得獎與兌換（#614）", () => {
     expect(detailCodes(panel)).toContain("AAA333");
   });
 
-  it("picking a week narrows everything below it; the zone filter narrows wins and the detail list", async () => {
+  it("picking a week filters the report without changing or refetching the publication week", async () => {
     const panel = await openAwards();
+    const analysisTab = document.querySelector('[data-lq-awards-tab="analysis"]');
+    analysisTab.click();
+    const scroll = vi.spyOn(dom.window.HTMLElement.prototype, "scrollIntoView");
     panel.querySelector('[data-lq-awards-week="2026-10-12"]').click();
     await flush();
-    expect(text(panel.querySelector("[data-lq-awards-scope]"))).toContain("下面只看 10/12～10/18");
-    // 點一週＝上面的公布前三名與這週的券也切到那一週（#620）
-    expect(db.adminGetLightningQuizWeekRanking).toHaveBeenLastCalledWith("2026-10-12");
-    expect(db.adminListLightningQuizVouchers).toHaveBeenCalledWith("2026-10-12");
+    expect(panel.querySelector("[data-lq-awards-filter-week]").value).toBe("2026-10-12");
+    expect(analysisTab.getAttribute("aria-selected")).toBe("true");
+    expect(scroll).not.toHaveBeenCalled();
+    expect(db.adminGetLightningQuizWeekRanking.mock.calls).toEqual([["2026-10-19"]]);
+    expect(db.adminListLightningQuizVouchers.mock.calls).toEqual([["2026-10-19"], []]);
     expect(panel.querySelector("[data-lq-awards-weeks] tr.is-active").cells[0].textContent).toBe("10/12～10/18");
     expect(detailCodes(panel)).toEqual(["AAA111", "AAA222"]);
     expect(firstCells(panel, "[data-lq-awards-winners]", 1)).toEqual([["甲"], ["乙"]]);
     // 摘要不跟著週
-    expect(text(panel.querySelector(".admin-daily-quiz-metrics"))).toContain("發出 6 張");
+    expect(text(panel.querySelector('[data-lq-awards-panel="vouchers"] .admin-daily-quiz-metrics'))).toContain("發出 6 張");
 
-    panel.querySelector("[data-lq-awards-scope] [data-lq-awards-all-weeks]").click();
+    panel.querySelector("[data-lq-awards-all-weeks]").click();
+    expect(analysisTab.getAttribute("aria-selected")).toBe("true");
+    expect(panel.querySelector("[data-lq-awards-filter-week]").value).toBe("");
     const zone = panel.querySelector("[data-lq-awards-zone]");
     zone.value = "文山";
     zone.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
@@ -521,6 +658,140 @@ describe("雲柱測驗 得獎與兌換（#614）", () => {
     status.value = "available";
     status.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
     expect(detailCodes(panel)).toEqual(["AAA222", "BBB333"]);
+  });
+
+
+  it("keeps the shared filters and publication draft when switching award panels (#819)", async () => {
+    const panel = await openAwards("week");
+    const tabs = [...document.querySelectorAll("[data-lq-awards-tab]")];
+    expect(tabs.map(tab => tab.textContent)).toEqual(["每週公布", "兌換券", "得獎分析", "店家帳號"]);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    const ranking = document.querySelector("[data-lq-week-ranking]");
+    const toggle = '[data-lq-ranking-toggle][data-question="q1"][data-user="u1"]';
+    ranking.querySelector(toggle).click();
+    const displayDays = ranking.querySelector("[data-lq-ranking-days]");
+    displayDays.value = "4";
+
+    tabs[1].click();
+    expect(panel.hidden).toBe(false);
+    const week = panel.querySelector("[data-lq-awards-filter-week]");
+    const zone = panel.querySelector("[data-lq-awards-zone]");
+    change(week, "2026-10-19");
+    change(zone, "中永和");
+    expect(detailCodes(panel)).toEqual(["BBB111", "BBB222"]);
+    tabs[2].click();
+    expect(panel.querySelector("[data-lq-awards-filter-week]")).toBe(week);
+    expect(week.value).toBe("2026-10-19");
+    expect(zone.value).toBe("中永和");
+    expect(firstCells(panel, "[data-lq-awards-winners]", 1)).toEqual([["甲"]]);
+    tabs[0].click();
+    expect(panel.hidden).toBe(true);
+    expect(ranking.querySelector("[data-lq-ranking-days]")).toBe(displayDays);
+    expect(displayDays.value).toBe("4");
+    expect(ranking.querySelector(toggle).textContent).toContain("取消排除");
+    tabs[1].click();
+    expect(detailCodes(panel)).toEqual(["BBB111", "BBB222"]);
+  });
+
+  const longVouchers = Array.from({ length: 21 }, (_, index) => ({
+    ...allVouchers[3], id: "long-" + index, userId: "long-user-" + index,
+    code: "CODE-" + index, name: "得獎者 " + index, pastoralZone: "牧區 " + index
+  }));
+
+  async function openLongAwards() {
+    db.adminListLightningQuizVouchers.mockImplementation(async week => ({
+      success: true, data: { today: TODAY, vouchers: week ? [] : longVouchers }
+    }));
+    await renderAdminLightningQuizAwards();
+    document.querySelector('[data-lq-awards-tab="vouchers"]').click();
+    return document.querySelector("[data-lq-awards-overview]");
+  }
+
+  it("selects eligible vouchers across pages, restores checkbox and keyboard focus, and exports all matching rows (#819)", async () => {
+    const panel = await openLongAwards();
+    const detail = panel.querySelector("[data-lq-awards-detail]");
+    expect(detailCodes(panel)).toHaveLength(20);
+    expect(detail.querySelector("nav").textContent).toContain("第 1–20 筆，共 21 筆");
+    panel.querySelector("[data-lq-awards-select-all]").click();
+    expect(text(panel.querySelector("[data-lq-awards-selected]"))).toBe("已選 21 張（包含其他頁）");
+    const next = detail.querySelector('[data-lq-page="next"]');
+    next.focus();
+    next.click();
+    expect(detailCodes(panel)).toEqual(["CODE-20"]);
+    expect(detail.querySelector("[data-lq-awards-select]").checked).toBe(true);
+    expect(document.activeElement).toBe(detail.querySelector('[data-lq-page="prev"]'));
+    panel.querySelector('[data-lq-awards-export="detail"]').click();
+    expect((await downloads[0].blob.text()).match(/CODE-/g)).toHaveLength(21);
+    change(panel.querySelector("[data-lq-awards-status]"), "available");
+    expect(detailCodes(panel)).toHaveLength(20);
+    expect(detail.querySelector("[data-lq-awards-select]:checked")).toBeNull();
+    expect(text(panel.querySelector("[data-lq-awards-selected]"))).toBe("已選 0 張");
+    expect(db.adminListLightningQuizVouchers).toHaveBeenCalledTimes(2);
+  });
+
+
+  it("scrolls to the voucher section on page change only when its start is above the viewport (#819)", async () => {
+    const panel = await openLongAwards();
+    const detail = panel.querySelector("[data-lq-awards-detail]");
+    const section = detail.closest("section");
+    const bounds = vi.spyOn(section, "getBoundingClientRect").mockReturnValue({ top: -40 });
+    const scroll = vi.spyOn(section, "scrollIntoView");
+    const focus = vi.spyOn(dom.window.HTMLElement.prototype, "focus");
+
+    detail.querySelector('[data-lq-page="next"]').click();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: "start", behavior: "instant" });
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    expect(document.activeElement).toBe(detail.querySelector('[data-lq-page="prev"]'));
+
+    bounds.mockReturnValue({ top: 20 });
+    detail.querySelector('[data-lq-page="prev"]').click();
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(detail.querySelector('[data-lq-page="next"]'));
+  });
+
+  it("pages through every winner and pastoral zone with the full total on the last page (#819)", async () => {
+    const panel = await openLongAwards();
+    document.querySelector('[data-lq-awards-tab="analysis"]').click();
+    const winners = panel.querySelector("[data-lq-awards-winners]");
+    const zones = panel.querySelector("[data-lq-awards-zones]");
+    expect(winners.querySelectorAll("tbody tr")).toHaveLength(20);
+    expect(winners.querySelector("[data-lq-awards-people-more]")).toBeNull();
+    expect(zones.querySelectorAll("tbody tr")).toHaveLength(21);
+    winners.querySelector('[data-lq-page="next"]').click();
+    zones.querySelector('[data-lq-page="next"]').click();
+    expect(winners.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(zones.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(text(zones.querySelector("tbody tr:last-child"))).toMatch(/合計\s*21\s*21/);
+    panel.querySelector('[data-lq-awards-export="winners"]').click();
+    panel.querySelector('[data-lq-awards-export="zone"]').click();
+    expect((await downloads[0].blob.text()).match(/得獎者 /g)).toHaveLength(21);
+    expect((await downloads[1].blob.text()).match(/牧區 /g)).toHaveLength(21);
+  });
+
+  it.each(["redeem", "expiry"])("keeps filters and clamps the page after %s reloads fewer matching vouchers (#819)", async operation => {
+    const panel = await openLongAwards();
+    change(panel.querySelector("[data-lq-awards-filter-week]"), "2026-10-19");
+    change(panel.querySelector("[data-lq-awards-status]"), "available");
+    panel.querySelector('[data-lq-awards-detail] [data-lq-page="next"]').click();
+    const reloaded = longVouchers.filter(voucher => voucher.id !== "long-20").map(voucher =>
+      operation === "redeem" && voucher.id === "long-19" ? { ...voucher, status: "redeemed" } : voucher
+    );
+    db.adminListLightningQuizVouchers.mockImplementation(async week => ({
+      success: true, data: { today: TODAY, vouchers: week ? [] : reloaded }
+    }));
+    panel.querySelector("[data-lq-awards-select-all]").click();
+    if (operation === "redeem") {
+      panel.querySelector('[data-lq-awards-detail] [data-lq-voucher-redeem="long-20"]').click();
+    } else {
+      panel.querySelector("[data-lq-awards-expiry]").value = "2026-11-30";
+      panel.querySelector("[data-lq-awards-expiry-apply]").click();
+    }
+    await flush();
+    expect(detailCodes(panel)).toHaveLength(operation === "redeem" ? 19 : 20);
+    expect(panel.querySelector("[data-lq-awards-detail] nav")).toBeNull();
+    expect(panel.querySelector("[data-lq-awards-filter-week]").value).toBe("2026-10-19");
+    expect(panel.querySelector("[data-lq-awards-status]").value).toBe("available");
+    expect(text(panel.querySelector("[data-lq-awards-selected]"))).toBe(operation === "redeem" ? "已選 19 張" : "已選 0 張");
   });
 
   it("changes the expiry of the selected vouchers after confirming, then reloads", async () => {
@@ -576,7 +847,7 @@ describe("雲柱測驗 得獎與兌換（#614）", () => {
     const panel = await openAwards();
     panel.querySelector('[data-lq-awards-select="a2"]').click();
     expect(text(panel.querySelector("[data-lq-awards-selected]"))).toBe("已選 1 張");
-    panel.querySelector('[data-lq-awards-week="2026-10-19"]').click();
+    change(panel.querySelector("[data-lq-awards-filter-week]"), "2026-10-19");
     expect(text(panel.querySelector("[data-lq-awards-selected]"))).toBe("已選 0 張");
     expect(panel.querySelector("[data-lq-awards-expiry-apply]").disabled).toBe(true);
   });
@@ -595,9 +866,11 @@ describe("雲柱測驗 得獎與兌換（#614）", () => {
   });
 
   it("exports the by-week, by-zone, per-person and detail tables", async () => {
-    const panel = await openAwards();
+    const panel = await openAwards("analysis");
     panel.querySelector('[data-lq-awards-week="2026-10-19"]').click();
-    for (const kind of ["week", "zone", "winners", "detail"]) panel.querySelector(`[data-lq-awards-export="${kind}"]`).click();
+    for (const kind of ["week", "zone", "winners"]) panel.querySelector(`[data-lq-awards-export="${kind}"]`).click();
+    document.querySelector('[data-lq-awards-tab="vouchers"]').click();
+    panel.querySelector('[data-lq-awards-export="detail"]').click();
     expect(downloads.map(d => d.filename)).toEqual([
       "雲柱測驗_兌換券依週_2026-10-26.csv",
       "雲柱測驗_兌換券依牧區_2026-10-19週.csv",
@@ -616,6 +889,7 @@ describe("雲柱測驗 得獎與兌換（#614）", () => {
     await renderAdminLightningQuizAwards();
     await flush();
     expect(document.querySelector("[data-lq-awards-overview]").textContent).toContain("還沒有發出任何兌換券");
+    expect(document.querySelector("[data-lq-awards-overview]").textContent).toContain("在「每週公布」公布");
   });
 
   it("the publish screen shows how many times a candidate won before this week", async () => {
@@ -706,13 +980,15 @@ describe("雲柱測驗 後台唯讀名單（#743）：只看結果，沒有寫�
       "[data-lq-ranking-toggle]", "[data-lq-ranking-publish]", "[data-lq-ranking-revoke]", "[data-lq-ranking-days]",
       "[data-lq-voucher-redeem]", "[data-lq-voucher-undo]",
       "[data-lq-awards-select]", "[data-lq-awards-select-all]", "[data-lq-awards-expiry]", "[data-lq-awards-expiry-apply]",
-      "[data-lq-vouchers-export]", "[data-lq-awards-export]", "[data-lq-voucher-merchants]"
+      "[data-lq-vouchers-export]", "[data-lq-awards-export]", "[data-lq-voucher-merchants]",
+      '[data-lq-awards-tab="merchants"]', '[data-lq-awards-panel="merchants"]'
     ]) {
       expect(host.querySelector(selector), selector).toBeNull();
     }
     expect(db.adminPublishLightningQuizWeekRanking).not.toHaveBeenCalled();
     expect(db.adminSetLightningQuizVoucherRedeemed).not.toHaveBeenCalled();
     expect(db.adminSetLightningQuizVouchersExpiry).not.toHaveBeenCalled();
+    expect(db.adminListVoucherMerchants).not.toHaveBeenCalled();
   });
 
   it("題目（#747）：清單看得到接下來的草稿與已結束的題目，詳情只有試作", async () => {
