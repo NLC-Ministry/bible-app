@@ -904,7 +904,7 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
   const roster = d.roster || [];
   const unitRows = { region: d.byRegion || [], zone: d.byZone || [], group: d.byGroup || [] };
   // 單位表：整列可點，名稱另放按鈕給鍵盤和報讀用（點擊都由 wireExamScores 的事件代理處理）
-  const unitPane = (level, rows, leadCols) => `<div data-exam-score-pane="${level}">${rows.length ? tbl(rows, [
+  const unitPane = (level, rows, leadCols, toolbar = "") => `<div data-exam-score-pane="${level}">${rows.length ? toolbar + tbl(rows, [
     ...leadCols,
     { h: EXAM_SCORE_TABS.find((t) => t.id === level).label, f: (r) => `<button type="button" class="exam-stats__unit">${esc(r.name)}</button>` },
     { h: "作答", f: (r) => r.count }, { h: "已批", f: (r) => r.graded }, { h: "平均總分", f: (r) => num(r.avgTotal) },
@@ -964,7 +964,9 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
         ${EXAM_SCORE_TABS.map((t) => `<button type="button" class="segment-toggle-btn" data-exam-score-tab="${t.id}">${t.label}</button>`).join("")}
       </div>
       ${unitPane("region", unitRows.region, [])}
-      ${unitPane("zone", unitRows.zone, [{ h: "大區", f: (r) => esc(r.region) }])}
+      ${unitPane("zone", unitRows.zone, [{ h: "大區", f: (r) => esc(r.region) }], canExport ? `<div class="exam-stats__toolbar">
+        <button type="button" class="secondary-btn" id="exam-zone-csv">匯出牧區成績 CSV</button>
+      </div>` : "")}
       ${unitPane("group", unitRows.group, [{ h: "牧區", f: (r) => esc(r.zone) }])}
       <div data-exam-score-pane="roster">
         ${canExport ? `<div class="exam-stats__toolbar">
@@ -1037,6 +1039,20 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `exam_${(d.paper && d.paper.title) || "results"}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  // 匯出各牧區統計表（#817）：欄位、順序跟畫面上的牧區表一樣
+  host.querySelector("#exam-zone-csv")?.addEventListener("click", () => {
+    const head = ["大區", "牧區", "作答", "已批", "平均總分"].concat(prVisible ? ["PR"] : []);
+    const csv = [head.join(",")].concat(unitRows.zone.map((r) => [
+      r.region, r.name, r.count, r.graded, r.avgTotal
+    ].concat(prVisible ? [r.pr] : []).map(csvCell).join(","))).join("\r\n");
+    const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `exam_${(d.paper && d.paper.title) || "results"}_牧區成績${requireRead ? "_只計讀完" : ""}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
