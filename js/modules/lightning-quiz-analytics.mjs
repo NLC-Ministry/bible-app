@@ -9,6 +9,18 @@ import { csvCell } from "./csv-cell.mjs";
 export const UNASSIGNED_ZONE_LABEL = "未分配牧區";
 export const UNASSIGNED_REGION_LABEL = "未分配大區";
 
+export const LIGHTNING_QUIZ_PAGE_SIZE = 20;
+
+// 清單縮短時沿用最後一個有效頁；空清單保留第 1 頁，筆數範圍用 0 表示（#819）。
+export function paginateLightningQuizRows(rows, requestedPage = 1) {
+  const total = rows.length;
+  const pageCount = Math.max(1, Math.ceil(total / LIGHTNING_QUIZ_PAGE_SIZE));
+  const page = Number.isInteger(requestedPage) ? Math.min(pageCount, Math.max(1, requestedPage)) : 1;
+  const offset = (page - 1) * LIGHTNING_QUIZ_PAGE_SIZE;
+  const to = Math.min(offset + LIGHTNING_QUIZ_PAGE_SIZE, total);
+  return { items: rows.slice(offset, to), page, pageCount, from: total ? offset + 1 : 0, to, total };
+}
+
 export const ATTEMPT_STATUS_LABELS = Object.freeze({
   correct: "答對",
   wrong: "答錯",

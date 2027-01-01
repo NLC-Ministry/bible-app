@@ -73,6 +73,7 @@ import {
   formatRankLabel,
   isVoucherExpiringSoon,
   normalizeRankingExcluded,
+  paginateLightningQuizRows,
   pickDayWinners,
   rankAttempts,
   sortZoneRowsByRegion,
@@ -2848,7 +2849,54 @@ function adminLightningQuizOrgTable(headers, bodyRows) {
   </div>`;
 }
 
-// 一題的作答明細：作答總覽（依名次，可搜尋／篩選）、牧區分析、大區分析，各自可匯出 CSV。
+function adminLightningQuizSegments(kind, label, tabs) {
+  return `<div class="capsule-segmented-control segment-track admin-lq-segments" role="tablist" aria-label="${label}">
+    ${tabs.map(([key, text], index) => `<button type="button" class="segment-toggle-btn${index === 0 ? ' active' : ''}" role="tab" aria-selected="${index === 0}" data-lq-${kind}-tab="${key}">${text}</button>`).join('')}
+  </div>`;
+}
+
+// 切換子分頁只隱藏面板，保留公布草稿與搜尋欄位（#819）。
+function selectAdminLightningQuizSegment(host, kind, key) {
+  const tabAttr = `data-lq-${kind}-tab`;
+  const panelAttr = `data-lq-${kind}-panel`;
+  host.querySelectorAll(`[${tabAttr}]`).forEach(button => {
+    const active = button.getAttribute(tabAttr) === key;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
+  host.querySelectorAll(`[${panelAttr}]`).forEach(panel => {
+    panel.hidden = panel.getAttribute(panelAttr) !== key;
+  });
+}
+
+function adminLightningQuizPaginationHtml(key, label, { page, pageCount, from, to, total }) {
+  if (pageCount <= 1) return '';
+  return `<nav class="admin-lq-pagination" data-lq-pagination="${key}" aria-label="${label}換頁">
+    <button type="button" class="secondary-btn" data-lq-page="prev"${page === 1 ? ' disabled' : ''}>上一頁</button>
+    <span>第 ${from}–${to} 筆，共 ${total} 筆</span>
+    <button type="button" class="secondary-btn" data-lq-page="next"${page === pageCount ? ' disabled' : ''}>下一頁</button>
+  </nav>`;
+}
+
+function handleAdminLightningQuizPageClick(host, event, changePage) {
+  const button = event.target.closest('[data-lq-page]');
+  if (!button || button.disabled) return false;
+  const { lqPagination: key } = button.closest('[data-lq-pagination]').dataset;
+  const direction = button.dataset.lqPage;
+  const section = button.closest('section');
+  const start = section && host.contains(section) ? section : host;
+  changePage(key, direction === 'next' ? 1 : -1);
+  // 換頁會換掉原本的按鈕；到首末頁時把焦點交給仍可操作的方向（#819）。
+  const pager = host.querySelector(`[data-lq-pagination="${key}"]`);
+  const enabled = pager?.querySelector(`[data-lq-page="${direction}"]:enabled`)
+    || pager?.querySelector('[data-lq-page]:enabled');
+  enabled?.focus({ preventScroll: true });
+  // 已滑過表頭才回到區塊開頭，空間足夠時讓畫面留在原位（#819）。
+  if (start.getBoundingClientRect().top < 0) start.scrollIntoView({ block: 'start', behavior: 'instant' });
+  return true;
+}
+
+// 一題的作答明細：作答名單（依名次，可搜尋／篩選）、牧區分析、大區分析，各自可匯出 CSV。
 // 顯示在完整頁面裡（#317），名次在搜尋／篩選之前算好（#316）。
 async function renderAdminLightningQuizDetail(detailHost, day) {
   detailHost.innerHTML = '<div class="admin-user-directory__empty">正在載入作答明細…</div>';
@@ -2866,9 +2914,10 @@ async function renderAdminLightningQuizDetail(detailHost, day) {
   const fileSuffix = day.riseDate;
 
   detailHost.innerHTML = `
-    <section class="admin-lightning-quiz-detail__section" aria-label="作答總覽">
+    ${adminLightningQuizSegments('detail', '作答明細', [['overview', '作答名單'], ['zone', '牧區分析'], ['region', '大區分析']])}
+    <section class="admin-lightning-quiz-detail__section" data-lq-detail-panel="overview" role="tabpanel" aria-label="作答名單">
       <div class="admin-lightning-quiz-detail__section-head">
-        <h5>作答總覽（依名次：答對的依作答時間由快到慢）</h5>
+        <h5>作答名單（答對的依作答時間由快到慢）</h5>
         ${adminLightningQuizExportButton('data-lq-export="overview"')}
       </div>
       <div class="admin-quiz-stats-roster-toolbar">
@@ -2883,28 +2932,21 @@ async function renderAdminLightningQuizDetail(detailHost, day) {
       <div class="admin-lightning-quiz-stats-table-wrap">
         <table class="admin-lightning-quiz-stats-table">
           <thead><tr><th>名次</th><th>姓名</th><th>牧區</th><th>小組</th><th>結果</th><th>作答時間</th></tr></thead>
-          <tbody data-lq-overview-body>${renderAdminLightningQuizOverviewRows(attempts)}</tbody>
+          <tbody data-lq-overview-body></tbody>
         </table>
       </div>
+      <div data-lq-overview-pagination></div>
     </section>
 
-    <section class="admin-lightning-quiz-detail__section" aria-label="牧區分析">
+    <section class="admin-lightning-quiz-detail__section" data-lq-detail-panel="zone" role="tabpanel" aria-label="牧區分析" hidden>
       <div class="admin-lightning-quiz-detail__section-head">
         <h5>牧區分析</h5>
         ${adminLightningQuizExportButton('data-lq-export="zone"')}
       </div>
-      ${adminLightningQuizOrgTable(
-        ['大區', '牧區', '應答人數', '作答人數', '參與率', '答對人數', '答對率'],
-        zoneRows.map(row => `<tr>
-          <td>${escapeHTML(row.greatRegion || UNASSIGNED_REGION_LABEL)}</td>
-          <td>${escapeHTML(row.pastoralZone || UNASSIGNED_ZONE_LABEL)}</td>
-          ${adminLightningQuizOrgStatCells(row)}
-        </tr>`).join('')
-          + `<tr class="admin-lightning-quiz-stats-total"><td colspan="2">全教會合計</td>${adminLightningQuizOrgStatCells(zoneSummary.total)}</tr>`
-      )}
+      <div data-lq-detail-zones></div>
     </section>
 
-    <section class="admin-lightning-quiz-detail__section" aria-label="大區分析">
+    <section class="admin-lightning-quiz-detail__section" data-lq-detail-panel="region" role="tabpanel" aria-label="大區分析" hidden>
       <div class="admin-lightning-quiz-detail__section-head">
         <h5>大區分析</h5>
         ${adminLightningQuizExportButton('data-lq-export="region"')}
@@ -2924,10 +2966,46 @@ async function renderAdminLightningQuizDetail(detailHost, day) {
   const searchInput = detailHost.querySelector('[data-lq-overview-search]');
   const statusSelect = detailHost.querySelector('[data-lq-overview-status]');
   const overviewBody = detailHost.querySelector('[data-lq-overview-body]');
+  const overviewPagination = detailHost.querySelector('[data-lq-overview-pagination]');
+  const zonesHost = detailHost.querySelector('[data-lq-detail-zones]');
+  const pages = { overview: 1, zone: 1 };
   const currentOverview = () => filterAttempts(attempts, { search: searchInput.value, status: statusSelect.value });
-  const rerenderOverview = () => { overviewBody.innerHTML = renderAdminLightningQuizOverviewRows(currentOverview()); };
-  searchInput.addEventListener('input', rerenderOverview);
-  statusSelect.addEventListener('change', rerenderOverview);
+  const drawOverview = () => {
+    const page = paginateLightningQuizRows(currentOverview(), pages.overview);
+    pages.overview = page.page;
+    overviewBody.innerHTML = renderAdminLightningQuizOverviewRows(page.items);
+    overviewPagination.innerHTML = adminLightningQuizPaginationHtml('overview', '作答名單', page);
+  };
+  const drawZones = () => {
+    const page = paginateLightningQuizRows(zoneRows, pages.zone);
+    pages.zone = page.page;
+    zonesHost.innerHTML = adminLightningQuizOrgTable(
+      ['大區', '牧區', '應答人數', '作答人數', '參與率', '答對人數', '答對率'],
+      page.items.map(row => `<tr>
+        <td>${escapeHTML(row.greatRegion || UNASSIGNED_REGION_LABEL)}</td>
+        <td>${escapeHTML(row.pastoralZone || UNASSIGNED_ZONE_LABEL)}</td>
+        ${adminLightningQuizOrgStatCells(row)}
+      </tr>`).join('')
+        + `<tr class="admin-lightning-quiz-stats-total"><td colspan="2">全教會合計</td>${adminLightningQuizOrgStatCells(zoneSummary.total)}</tr>`
+    ) + adminLightningQuizPaginationHtml('zone', '作答牧區分析', page);
+  };
+  const resetOverview = () => {
+    pages.overview = 1;
+    drawOverview();
+  };
+  searchInput.addEventListener('input', resetOverview);
+  statusSelect.addEventListener('change', resetOverview);
+  detailHost.onclick = event => {
+    const tab = event.target.closest('[data-lq-detail-tab]');
+    if (tab) selectAdminLightningQuizSegment(detailHost, 'detail', tab.dataset.lqDetailTab);
+    handleAdminLightningQuizPageClick(detailHost, event, (key, step) => {
+      pages[key] += step;
+      if (key === 'overview') drawOverview();
+      else drawZones();
+    });
+  };
+  drawOverview();
+  drawZones();
 
   detailHost.querySelectorAll('[data-lq-export]').forEach(button => {
     button.addEventListener('click', () => {
@@ -3158,7 +3236,8 @@ export function defaultRankingExcludedIds(candidates) {
 
 // onPublished：公布／重新公布後通知得獎與兌換重畫這週的券與跨週總覽（#445、#620）。
 async function renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, onPublished) {
-  if (!host) return;
+  // 舊週的公布／撤下完成時，共用的 host 可能已經在顯示新週（#819）。
+  if (!host || !isCurrent()) return;
   host.onclick = null;
   host.innerHTML = '<div class="admin-user-directory__empty">正在載入這週的答對名單…</div>';
   const result = await db.adminGetLightningQuizWeekRanking(weekStart);
@@ -3232,19 +3311,19 @@ async function renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, o
       cancelText: '取消'
     });
     if (!confirmed) return;
-    button.disabled = true;
+    if (isCurrent()) button.disabled = true;
     const excludedPayload = normalizeRankingExcluded(days, Object.fromEntries(
       Object.entries(excluded).map(([key, set]) => [key, [...set]])
     ));
     const published = await db.adminPublishLightningQuizWeekRanking(data.weekStart, excludedPayload, displayDays);
     if (!published.success) {
-      button.disabled = false;
+      if (isCurrent()) button.disabled = false;
       showToast(published.message || '公布失敗，請稍後再試。');
       return;
     }
     showToast(`已公布，首頁顯示到 ${formatWeekday(published.data?.displayUntil)} 23:59；得獎者的兌換券已發出。`);
     if (typeof onPublished === 'function') onPublished();
-    void renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, onPublished);
+    if (isCurrent()) void renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, onPublished);
   };
 
   const revoke = async () => {
@@ -3262,7 +3341,7 @@ async function renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, o
       return;
     }
     showToast('已撤下。');
-    void renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, onPublished);
+    if (isCurrent()) void renderAdminLightningQuizWeekRanking(host, weekStart, isCurrent, onPublished);
   };
 
   // 用 onclick（不是 addEventListener）：公布／撤下後同一個 host 會重畫，不能疊監聽。
@@ -3391,36 +3470,43 @@ async function confirmAdminVoucherRedeemed(button, vouchers, voucherId, redeemed
 }
 
 // ── 得獎與兌換（#614；#620 從統計底下提成雲柱的分頁）────────────────────────────
-// 上面選一週：這週的公布前三名與兌換券（renderAdminLightningQuizAwards）。下面是跨週總覽
-// （renderAdminLightningQuizAwardsPanel）：跨週追蹤英雄榜兌換券、分析得獎次數，各表可匯出，也能改已發出的券的
-// 期限。每次切進來都向伺服器拿全部週的券（admin_list_lightning_quiz_vouchers 不帶週），
-// 篩選、彙總都在前端做。點依週表的一週，下面的區塊只看那週、上面也切到那週；牧區篩選套用在得獎次數與明細。
-const ADMIN_LQ_AWARDS_PEOPLE_SHOWN = 20;
+// 每週公布與跨週篩選各自保留狀態（#819）。跨週資料在前端篩選、切頁，CSV 涵蓋整個篩選結果。
 const ADMIN_LQ_AWARDS_ALL_ZONES = '__all__';
 const ADMIN_LQ_AWARDS_NO_ZONE = '__none__';
 
-function adminLightningQuizAwardsZoneOptions(vouchers, zone) {
-  const names = [...new Set(vouchers.map(voucher => voucher.pastoralZone || ''))]
-    .sort((a, b) => (!a !== !b ? (a ? -1 : 1) : a.localeCompare(b, 'zh-Hant')));
-  const current = zone === null ? ADMIN_LQ_AWARDS_ALL_ZONES : zone || ADMIN_LQ_AWARDS_NO_ZONE;
-  const option = (value, label) => `<option value="${escapeHTML(value)}"${value === current ? ' selected' : ''}>${escapeHTML(label)}</option>`;
-  return option(ADMIN_LQ_AWARDS_ALL_ZONES, '全部牧區')
-    + names.map(name => option(name || ADMIN_LQ_AWARDS_NO_ZONE, name || UNASSIGNED_ZONE_LABEL)).join('');
+function adminLightningQuizAwardsOption(value, label, current) {
+  return `<option value="${escapeHTML(value)}"${value === current ? ' selected' : ''}>${escapeHTML(label)}</option>`;
 }
 
-// onPickWeek：點了依週表的一週；onChanged：標記兌換、改期限之後（上面這週的券要重拿）
-function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChanged = null } = {}) {
+function adminLightningQuizAwardsWeekOptions(vouchers, weekStart) {
+  const weeks = new Set(vouchers.map(voucher => voucher.weekStart).filter(Boolean));
+  // 重載時就算暫時沒有符合的券，仍保留目前選的週次和牧區（#819）。
+  if (weekStart) weeks.add(weekStart);
+  return adminLightningQuizAwardsOption('', '全部週', weekStart)
+    + [...weeks].sort().reverse().map(week => adminLightningQuizAwardsOption(week, formatWeekRange(week), weekStart)).join('');
+}
+
+function adminLightningQuizAwardsZoneOptions(vouchers, zone) {
+  const names = new Set(vouchers.map(voucher => voucher.pastoralZone || ''));
+  if (zone !== null) names.add(zone);
+  const sorted = [...names].sort((a, b) => (!a !== !b ? (a ? -1 : 1) : a.localeCompare(b, 'zh-Hant')));
+  const current = zone === null ? ADMIN_LQ_AWARDS_ALL_ZONES : zone || ADMIN_LQ_AWARDS_NO_ZONE;
+  return adminLightningQuizAwardsOption(ADMIN_LQ_AWARDS_ALL_ZONES, '全部牧區', current)
+    + sorted.map(name => adminLightningQuizAwardsOption(name || ADMIN_LQ_AWARDS_NO_ZONE, name || UNASSIGNED_ZONE_LABEL, current)).join('');
+}
+
+// onChanged：標記／撤銷兌換、改期限之後，同步刷新每週公布的兌換券（#819）。
+function renderAdminLightningQuizAwardsPanel(panel, { getTab, onChanged }) {
   let vouchers = [];
   let today = '';
   const filters = { weekStart: '', zone: null, status: 'all', showVoid: false };
   const selected = new Set();
-  let showAllPeople = false;
+  const pages = { zones: 1, winners: 1, detail: 1 };
   let requestSeq = 0;
 
   const weekScoped = () => filterVouchers(vouchers, { weekStart: filters.weekStart, showVoid: true });
   const zoneScoped = () => filterVouchers(vouchers, { weekStart: filters.weekStart, zone: filters.zone, showVoid: true });
   const detailList = () => filterVouchers(vouchers, filters);
-  const scopeLabel = () => (filters.weekStart ? formatWeekRange(filters.weekStart) : '全部週');
   const fileSuffix = () => (filters.weekStart ? `${filters.weekStart}週` : `全部週_${today}`);
 
   const summaryHtml = () => {
@@ -3455,22 +3541,25 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
 
   const zoneTableHtml = () => {
     const summary = summarizeVouchersByZone(weekScoped());
+    const page = paginateLightningQuizRows(summary.rows, pages.zones);
+    pages.zones = page.page;
     const cells = row => `<td>${escapeHTML(String(row.winners))}</td>
       <td>${escapeHTML(String(row.issued))}</td>
       <td>${escapeHTML(String(row.redeemed))}</td>
       <td>${escapeHTML(formatRate(row.redeemRate))}</td>`;
-    if (!summary.rows.length) return '<div class="admin-user-directory__empty">這個範圍沒有發出的兌換券。</div>';
+    if (!page.total) return '<div class="admin-user-directory__empty">這個範圍沒有發出的兌換券。</div>';
     return adminLightningQuizOrgTable(
       ['牧區', '得獎人數', '發出（得獎人次）', '已兌換', '兌換率'],
-      summary.rows.map(row => `<tr><td>${escapeHTML(row.pastoralZone || UNASSIGNED_ZONE_LABEL)}</td>${cells(row)}</tr>`).join('')
+      page.items.map(row => `<tr><td>${escapeHTML(row.pastoralZone || UNASSIGNED_ZONE_LABEL)}</td>${cells(row)}</tr>`).join('')
         + `<tr class="admin-lightning-quiz-stats-total"><td>合計</td>${cells(summary.total)}</tr>`
-    );
+    ) + adminLightningQuizPaginationHtml('zones', '得獎依牧區', page);
   };
 
   const winnersHtml = () => {
     const winners = summarizeWinners(zoneScoped());
-    if (!winners.winners) return '<div class="admin-user-directory__empty">這個範圍沒有得獎紀錄。</div>';
-    const shown = showAllPeople ? winners.people : winners.people.slice(0, ADMIN_LQ_AWARDS_PEOPLE_SHOWN);
+    const page = paginateLightningQuizRows(winners.people, pages.winners);
+    pages.winners = page.page;
+    if (!page.total) return '<div class="admin-user-directory__empty">這個範圍沒有得獎紀錄。</div>';
     return `<div class="admin-daily-quiz-metrics">
         <span>得獎人數 <strong>${escapeHTML(String(winners.winners))} 人</strong></span>
         <span>得獎人次 <strong>${escapeHTML(String(winners.totalWins))} 次</strong></span>
@@ -3478,7 +3567,7 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
       </div>
       ${adminLightningQuizOrgTable(
         ['姓名', '牧區', '得獎次數', '第一名', '第二名', '第三名', '已兌換', '得獎日期'],
-        shown.map(person => `<tr>
+        page.items.map(person => `<tr>
           <td>${escapeHTML(person.name || '（未命名）')}</td>
           <td>${escapeHTML(person.pastoralZone || UNASSIGNED_ZONE_LABEL)}</td>
           <td>${escapeHTML(String(person.wins))}</td>
@@ -3489,13 +3578,14 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
           <td>${escapeHTML(person.dates.map(formatMonthDay).join('、'))}</td>
         </tr>`).join('')
       )}
-      ${winners.people.length > shown.length ? `<button type="button" class="pill-btn" data-lq-awards-people-more>看全部（${escapeHTML(String(winners.people.length))} 人）</button>` : ''}`;
+      ${adminLightningQuizPaginationHtml('winners', '得獎次數', page)}`;
   };
 
   const detailHtml = () => {
-    const list = detailList();
-    if (!list.length) return '<div class="admin-user-directory__empty">這個範圍沒有符合的兌換券。</div>';
-    return `<ul class="admin-lq-vouchers__list">${list.map(voucher => {
+    const page = paginateLightningQuizRows(detailList(), pages.detail);
+    pages.detail = page.page;
+    if (!page.total) return '<div class="admin-user-directory__empty">這個範圍沒有符合的兌換券。</div>';
+    return `<ul class="admin-lq-vouchers__list">${page.items.map(voucher => {
       const id = String(voucher.id);
       // 唯讀名單（#743）不能改期限：不畫勾選框
       if (isResultsReadOnly()) return adminVoucherRowHtml(voucher, { today });
@@ -3503,95 +3593,120 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
         ? `<input type="checkbox" class="admin-lq-awards__check" data-lq-awards-select="${escapeHTML(id)}" aria-label="選取這張券"${selected.has(id) ? ' checked' : ''}>`
         : '<span class="admin-lq-awards__check" aria-hidden="true"></span>';
       return adminVoucherRowHtml(voucher, { leading, today });
-    }).join('')}</ul>`;
+    }).join('')}</ul>` + adminLightningQuizPaginationHtml('detail', '兌換券明細', page);
   };
-
-  const selectionHtml = () => `已選 <strong>${escapeHTML(String(selected.size))}</strong> 張`;
 
   const drawSelection = () => {
     const count = panel.querySelector('[data-lq-awards-selected]');
-    if (count) count.innerHTML = selectionHtml();
+    if (count) {
+      const onPage = panel.querySelectorAll('[data-lq-awards-select]:checked').length;
+      count.innerHTML = `已選 <strong>${escapeHTML(String(selected.size))}</strong> 張${selected.size > onPage ? '（包含其他頁）' : ''}`;
+    }
     const button = panel.querySelector('[data-lq-awards-expiry-apply]');
     if (button) button.disabled = selected.size === 0;
   };
 
-  // 換週、換牧區、換狀態：重畫下面幾區；選取清掉，免得改到看不見的券。
+  const drawPage = key => {
+    if (key === 'zones') panel.querySelector('[data-lq-awards-zones]').innerHTML = zoneTableHtml();
+    else if (key === 'winners') panel.querySelector('[data-lq-awards-winners]').innerHTML = winnersHtml();
+    else {
+      panel.querySelector('[data-lq-awards-detail]').innerHTML = detailHtml();
+      drawSelection();
+    }
+  };
+
   const drawScoped = () => {
+    panel.querySelector('[data-lq-awards-filter-week]').value = filters.weekStart;
+    panel.querySelector('[data-lq-awards-weeks]').innerHTML = weekTableHtml();
+    drawPage('zones');
+    drawPage('winners');
+    drawPage('detail');
+  };
+
+  // 篩選範圍改了才清空勾選；換頁、切子分頁與重載仍保留有效選取（#819）。
+  const applyFilters = (...keys) => {
     selected.clear();
-    const set = (selector, html) => { const el = panel.querySelector(selector); if (el) el.innerHTML = html; };
-    set('[data-lq-awards-weeks]', weekTableHtml());
-    set('[data-lq-awards-scope]', `下面只看 <strong>${escapeHTML(scopeLabel())}</strong>${filters.weekStart ? ' <button type="button" class="pill-btn" data-lq-awards-all-weeks>看全部週</button>' : ''}`);
-    set('[data-lq-awards-zones]', zoneTableHtml());
-    set('[data-lq-awards-winners]', winnersHtml());
-    set('[data-lq-awards-detail]', detailHtml());
-    drawSelection();
+    keys.forEach(key => { pages[key] = 1; });
+    drawScoped();
+  };
+
+  const setWeekFilter = week => {
+    filters.weekStart = week;
+    applyFilters('zones', 'winners', 'detail');
   };
 
   const draw = () => {
     if (!vouchers.length) {
-      panel.innerHTML = '<div class="admin-user-directory__empty">還沒有發出任何兌換券；在上面公布這週的前三名後會自動發給得獎者。</div>';
+      pages.zones = 1;
+      pages.winners = 1;
+      pages.detail = 1;
+      panel.innerHTML = '<div class="admin-user-directory__empty">還沒有發出任何兌換券。在「每週公布」公布前三名後會自動發給得獎者。</div>';
       return;
     }
-    const zoneValue = filters.zone;
     panel.innerHTML = `
-      ${summaryHtml()}
-
-      <section class="admin-lightning-quiz-detail__section" aria-label="依週">
-        <div class="admin-lightning-quiz-detail__section-head">
-          <h5>依週</h5>
-          ${adminLightningQuizExportButton('data-lq-awards-export="week"')}
-        </div>
-        <div data-lq-awards-weeks></div>
-        <p class="admin-lq-awards__scope" data-lq-awards-scope></p>
-      </section>
-
-      <section class="admin-lightning-quiz-detail__section" aria-label="依牧區">
-        <div class="admin-lightning-quiz-detail__section-head">
-          <h5>依牧區（公布當時的牧區）</h5>
-          ${adminLightningQuizExportButton('data-lq-awards-export="zone"')}
-        </div>
-        <div data-lq-awards-zones></div>
-      </section>
-
       <div class="admin-quiz-stats-roster-toolbar admin-lq-awards__filters">
-        <label>牧區
-          <select class="form-control" data-lq-awards-zone aria-label="篩選牧區">${adminLightningQuizAwardsZoneOptions(vouchers, zoneValue)}</select>
+        <label>週次
+          <select class="form-control" data-lq-awards-filter-week aria-label="篩選週次">${adminLightningQuizAwardsWeekOptions(vouchers, filters.weekStart)}</select>
         </label>
-        <span class="admin-daily-quiz-note">牧區篩選套用在下面的得獎次數與明細。</span>
+        <label>牧區
+          <select class="form-control" data-lq-awards-zone aria-label="篩選牧區">${adminLightningQuizAwardsZoneOptions(vouchers, filters.zone)}</select>
+        </label>
+      </div>
+      <p class="admin-daily-quiz-note">總數摘要與依週表顯示全部資料，依牧區表只套用週次。</p>
+
+      <div data-lq-awards-panel="analysis" role="tabpanel" aria-label="得獎分析"${getTab() === 'analysis' ? '' : ' hidden'}>
+        <section class="admin-lightning-quiz-detail__section" aria-label="依週">
+          <div class="admin-lightning-quiz-detail__section-head">
+            <h5>依週</h5>
+            ${adminLightningQuizExportButton('data-lq-awards-export="week"')}
+          </div>
+          <div data-lq-awards-weeks></div>
+        </section>
+
+        <section class="admin-lightning-quiz-detail__section" aria-label="依牧區">
+          <div class="admin-lightning-quiz-detail__section-head">
+            <h5>依牧區（公布當時的牧區）</h5>
+            ${adminLightningQuizExportButton('data-lq-awards-export="zone"')}
+          </div>
+          <div data-lq-awards-zones></div>
+        </section>
+
+        <section class="admin-lightning-quiz-detail__section" aria-label="得獎次數">
+          <div class="admin-lightning-quiz-detail__section-head">
+            <h5>得獎次數（次數多的在前，同次數比第一名次數）</h5>
+            ${adminLightningQuizExportButton('data-lq-awards-export="winners"')}
+          </div>
+          <div data-lq-awards-winners></div>
+        </section>
       </div>
 
-      <section class="admin-lightning-quiz-detail__section" aria-label="得獎次數">
-        <div class="admin-lightning-quiz-detail__section-head">
-          <h5>得獎次數（次數多的在前，同次數比第一名次數）</h5>
-          ${adminLightningQuizExportButton('data-lq-awards-export="winners"')}
-        </div>
-        <div data-lq-awards-winners></div>
-      </section>
-
-      <section class="admin-lightning-quiz-detail__section" aria-label="兌換券明細">
-        <div class="admin-lightning-quiz-detail__section-head">
-          <h5>兌換券明細</h5>
-          ${adminLightningQuizExportButton('data-lq-awards-export="detail"')}
-        </div>
-        <div class="admin-quiz-stats-roster-toolbar">
-          <select class="form-control" data-lq-awards-status aria-label="篩選狀態">
-            ${[['all', '全部狀態'], ['available', '可使用'], ['redeemed', '已兌換'], ['expired', '已過期']]
-              .map(([value, label]) => `<option value="${value}"${filters.status === value ? ' selected' : ''}>${label}</option>`).join('')}
-          </select>
-          <label class="admin-lq-awards__toggle"><input type="checkbox" data-lq-awards-show-void${filters.showVoid ? ' checked' : ''}> 顯示已作廢</label>
-        </div>
-        ${isResultsReadOnly() ? '' : `<div class="admin-lq-awards__expiry">
-          <span data-lq-awards-selected></span>
-          <button type="button" class="pill-btn" data-lq-awards-select-all>全選目前篩選結果</button>
-          <button type="button" class="pill-btn" data-lq-awards-select-none>清除選取</button>
-          <label>新的有效期限
-            <input type="date" class="form-control" data-lq-awards-expiry min="${escapeHTML(today)}" max="${escapeHTML(addDays(today, 365))}">
-          </label>
-          <button type="button" class="primary-btn" data-lq-awards-expiry-apply disabled>更改期限</button>
-        </div>
-        <p class="admin-daily-quiz-note">只有可使用與已過期的券能改期限；新日期要在今天到一年內。已過期的券延長後會恢復成可使用，會友在「我的兌換券」會直接看到新日期。</p>`}
-        <div data-lq-awards-detail></div>
-      </section>
+      <div data-lq-awards-panel="vouchers" role="tabpanel" aria-label="兌換券"${getTab() === 'vouchers' ? '' : ' hidden'}>
+        ${summaryHtml()}
+        <section class="admin-lightning-quiz-detail__section" aria-label="兌換券明細">
+          <div class="admin-lightning-quiz-detail__section-head">
+            <h5>兌換券明細</h5>
+            ${adminLightningQuizExportButton('data-lq-awards-export="detail"')}
+          </div>
+          <div class="admin-quiz-stats-roster-toolbar">
+            <select class="form-control" data-lq-awards-status aria-label="篩選狀態">
+              ${[['all', '全部狀態'], ['available', '可使用'], ['redeemed', '已兌換'], ['expired', '已過期']]
+                .map(([value, label]) => `<option value="${value}"${filters.status === value ? ' selected' : ''}>${label}</option>`).join('')}
+            </select>
+            <label class="admin-lq-awards__toggle"><input type="checkbox" data-lq-awards-show-void${filters.showVoid ? ' checked' : ''}> 顯示已作廢</label>
+          </div>
+          ${isResultsReadOnly() ? '' : `<div class="admin-lq-awards__expiry">
+            <span data-lq-awards-selected></span>
+            <button type="button" class="pill-btn" data-lq-awards-select-all>全選目前篩選結果</button>
+            <button type="button" class="pill-btn" data-lq-awards-select-none>清除選取</button>
+            <label>新的有效期限
+              <input type="date" class="form-control" data-lq-awards-expiry min="${escapeHTML(today)}" max="${escapeHTML(addDays(today, 365))}">
+            </label>
+            <button type="button" class="primary-btn" data-lq-awards-expiry-apply disabled>更改期限</button>
+          </div>
+          <p class="admin-daily-quiz-note">只有可使用與已過期的券能改期限；新日期要在今天到一年內。已過期的券延長後會恢復成可使用，會友在「我的兌換券」會直接看到新日期。</p>`}
+          <div data-lq-awards-detail></div>
+        </section>
+      </div>
     `;
     if (typeof hydrateIcons === 'function') hydrateIcons(panel);
     drawScoped();
@@ -3608,9 +3723,10 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
     }
     vouchers = Array.isArray(result.data?.vouchers) ? result.data.vouchers : [];
     today = result.data?.today || formatTaiwanDate();
-    // 重新載入後，原本選的週／牧區沒有券了就回到全部
-    if (filters.weekStart && !vouchers.some(voucher => voucher.weekStart === filters.weekStart)) filters.weekStart = '';
-    if (filters.zone !== null && !vouchers.some(voucher => (voucher.pastoralZone || '') === filters.zone)) filters.zone = null;
+    if (selected.size) {
+      const eligible = new Set(vouchers.filter(canChangeVoucherExpiry).map(voucher => String(voucher.id)));
+      selected.forEach(id => { if (!eligible.has(id)) selected.delete(id); });
+    }
     draw();
   };
 
@@ -3661,21 +3777,13 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
   // 用 onclick／onchange（不是 addEventListener）：每次切進來都會重新載入、重畫同一個 panel。
   panel.onclick = event => {
     const target = event.target;
+    if (handleAdminLightningQuizPageClick(panel, event, (key, step) => {
+      pages[key] += step;
+      drawPage(key);
+    })) return;
     const week = target.closest('[data-lq-awards-week]');
-    if (week) {
-      filters.weekStart = week.dataset.lqAwardsWeek;
-      showAllPeople = false;
-      drawScoped();
-      if (typeof onPickWeek === 'function') onPickWeek(filters.weekStart);
-      return;
-    }
-    if (target.closest('[data-lq-awards-all-weeks]')) { filters.weekStart = ''; showAllPeople = false; drawScoped(); return; }
-    if (target.closest('[data-lq-awards-people-more]')) {
-      showAllPeople = true;
-      const host = panel.querySelector('[data-lq-awards-winners]');
-      if (host) host.innerHTML = winnersHtml();
-      return;
-    }
+    if (week) { setWeekFilter(week.dataset.lqAwardsWeek); return; }
+    if (target.closest('[data-lq-awards-all-weeks]')) { setWeekFilter(''); return; }
     const exportButton = target.closest('[data-lq-awards-export]');
     if (exportButton) { exportCsv(exportButton.dataset.lqAwardsExport); return; }
     if (target.closest('[data-lq-awards-select-all]')) {
@@ -3710,17 +3818,18 @@ function renderAdminLightningQuizAwardsPanel(panel, { onPickWeek = null, onChang
       if (target.checked) selected.add(target.dataset.lqAwardsSelect);
       else selected.delete(target.dataset.lqAwardsSelect);
       drawSelection();
+    } else if (target.matches('[data-lq-awards-filter-week]')) {
+      setWeekFilter(target.value);
     } else if (target.matches('[data-lq-awards-zone]')) {
       const value = target.value;
       filters.zone = value === ADMIN_LQ_AWARDS_ALL_ZONES ? null : value === ADMIN_LQ_AWARDS_NO_ZONE ? '' : value;
-      showAllPeople = false;
-      drawScoped();
+      applyFilters('winners', 'detail');
     } else if (target.matches('[data-lq-awards-status]')) {
       filters.status = target.value;
-      drawScoped();
+      applyFilters('detail');
     } else if (target.matches('[data-lq-awards-show-void]')) {
       filters.showVoid = target.checked;
-      drawScoped();
+      applyFilters('detail');
     }
   };
 
@@ -3732,8 +3841,12 @@ let adminLightningQuizAwards = null;
 export async function renderAdminLightningQuizAwards({ weekStart = null } = {}) {
   const host = document.getElementById('admin-lightning-quiz-awards-body');
   if (!host) return;
+  const tabs = [['week', '每週公布'], ['vouchers', '兌換券'], ['analysis', '得獎分析']];
+  if (!isResultsReadOnly()) tabs.push(['merchants', '店家帳號']);
+  let activeTab = 'week';
   host.innerHTML = `
-    <div class="admin-lq-awards__week">
+    ${adminLightningQuizSegments('awards', '得獎與兌換', tabs)}
+    <div class="admin-lq-awards__week" data-lq-awards-panel="week" role="tabpanel" aria-label="每週公布">
       <div class="admin-lightning-quiz-trend__toolbar admin-lightning-quiz-week__toolbar">
         <button type="button" class="secondary-btn" data-lq-awards-week-prev>‹ 上一週</button>
         <strong data-lq-awards-week-label></strong>
@@ -3752,9 +3865,8 @@ export async function renderAdminLightningQuizAwards({ weekStart = null } = {}) 
         <div data-lq-week-vouchers></div>
       </section>
     </div>
-    <h4 class="admin-lq-awards__overview-title">跨週總覽</h4>
-    <div data-lq-awards-overview class="admin-lq-awards"></div>
-    ${isResultsReadOnly() ? '' : '<div data-lq-voucher-merchants></div>'}
+    <div data-lq-awards-overview class="admin-lq-awards" hidden></div>
+    ${isResultsReadOnly() ? '' : '<div data-lq-awards-panel="merchants" role="tabpanel" aria-label="店家帳號" hidden><div data-lq-voucher-merchants></div></div>'}
   `;
   const thisWeek = weekStartOf(formatTaiwanDate());
   const clamp = week => (week && week < thisWeek ? weekStartOf(week) : thisWeek);
@@ -3794,14 +3906,27 @@ export async function renderAdminLightningQuizAwards({ weekStart = null } = {}) 
     downloadAdminLightningQuizCsv(list.length ? buildVoucherCsv(list) : '', `雲柱測驗_英雄榜兌換券_${current}.csv`);
   });
 
-  loadOverview = renderAdminLightningQuizAwardsPanel(host.querySelector('[data-lq-awards-overview]'), {
-    onPickWeek: week => {
-      void setWeek(week);
-      host.querySelector('.admin-lq-awards__week')?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
-    },
+  const overview = host.querySelector('[data-lq-awards-overview]');
+  const selectTab = key => {
+    activeTab = key;
+    selectAdminLightningQuizSegment(host, 'awards', key);
+    overview.hidden = key !== 'vouchers' && key !== 'analysis';
+  };
+  host.querySelectorAll('[data-lq-awards-tab]').forEach(button => {
+    button.addEventListener('click', () => selectTab(button.dataset.lqAwardsTab));
+  });
+
+  loadOverview = renderAdminLightningQuizAwardsPanel(overview, {
+    getTab: () => activeTab,
     onChanged: () => { if (refreshVouchers) void refreshVouchers(); }
   });
-  adminLightningQuizAwards = { setWeek, reloadOverview: () => loadOverview() };
+  adminLightningQuizAwards = {
+    openWeek: week => {
+      selectTab('week');
+      return setWeek(week);
+    },
+    reloadOverview: loadOverview
+  };
   // 店家帳號（#679）載入失敗只影響這一塊；唯讀名單（#743）整塊不給（加入、移除店家都是寫入）
   if (!isResultsReadOnly()) void createAdminVoucherMerchants({
     db,
@@ -3819,8 +3944,10 @@ async function openAdminLightningQuizAwardsTab(weekStart = null) {
     await renderAdminLightningQuizAwards({ weekStart });
     return;
   }
-  if (weekStart) void adminLightningQuizAwards.setWeek(weekStart);
-  await adminLightningQuizAwards.reloadOverview();
+  await Promise.all([
+    weekStart ? adminLightningQuizAwards.openWeek(weekStart) : null,
+    adminLightningQuizAwards.reloadOverview()
+  ]);
 }
 
 // 每週統計（#311）：一週（週一到週日）的參與、全部答完、答對率、大區／牧區、
@@ -3972,15 +4099,18 @@ export async function renderAdminLightningQuizStats({ weekStart = null } = {}) {
   const days = Array.isArray(result.data?.days) ? result.data.days : [];
   destroyAdminLightningQuizTrendCharts();
 
-  // 一題一列（一天最多一題已排程）。
   const rowKey = day => String(day.questionId);
-  const rows = days.map((day, index) => {
-    // 成長率：跟「上一次有題目的那天」比參與率，而不是硬性比前一個日曆日——
-    // 雲柱測驗一週只有一三五，相鄰兩筆資料本來就會隔好幾天。
-    const prev = days[index - 1];
-    const growth = prev && prev.participationRate > 0
-      ? ((day.participationRate - prev.participationRate) / prev.participationRate) * 100
+  // 成長率沿用伺服器升冪清單的上一筆，算完才倒序顯示（#819）。
+  // 雲柱測驗通常一週只有一三五，相鄰兩筆可能隔好幾天；同日多題也依清單順序比較。
+  const dailyRows = days.map((day, index) => {
+    const previous = days[index - 1];
+    const growth = previous && previous.participationRate > 0
+      ? ((day.participationRate - previous.participationRate) / previous.participationRate) * 100
       : null;
+    return { day, growth };
+  }).reverse();
+
+  const dailyRowHtml = ({ day, growth }) => {
     const growthLabel = growth == null ? '—' : `${growth > 0 ? '+' : ''}${growth.toFixed(0)}%`;
     return `<tr data-lightning-quiz-stats-row="${escapeHTML(rowKey(day))}">
       <td>${escapeHTML(formatAdminLightningQuizDate(day.riseDate))}</td>
@@ -3994,7 +4124,7 @@ export async function renderAdminLightningQuizStats({ weekStart = null } = {}) {
         </div>
       </td>
     </tr>`;
-  }).join('');
+  };
 
   host.innerHTML = `
     <div class="capsule-segmented-control segment-track admin-lightning-quiz-stats-tabs" role="tablist" aria-label="統計檢視">
@@ -4004,14 +4134,7 @@ export async function renderAdminLightningQuizStats({ weekStart = null } = {}) {
     </div>
     <div data-lq-stats-panel="week" class="admin-lightning-quiz-week"></div>
     <div data-lq-stats-panel="trend" class="admin-lightning-quiz-trend hidden"></div>
-    <div data-lq-stats-panel="daily" class="hidden">
-      ${days.length ? `<div class="admin-lightning-quiz-stats-table-wrap">
-        <table class="admin-lightning-quiz-stats-table">
-          <thead><tr><th>日期</th><th>完成／應答（參與率）</th><th>參與率成長</th><th>答對人數</th><th>平均耗時</th><th></th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>` : '<div class="admin-user-directory__empty">目前還沒有任何題目的作答紀錄。</div>'}
-    </div>
+    <div data-lq-stats-panel="daily" class="hidden"></div>
   `;
   if (typeof hydrateIcons === 'function') hydrateIcons(host);
 
@@ -4036,12 +4159,32 @@ export async function renderAdminLightningQuizStats({ weekStart = null } = {}) {
     });
   });
 
-  host.querySelectorAll('[data-lightning-quiz-detail]').forEach(button => {
-    button.addEventListener('click', () => {
-      const day = days.find(item => rowKey(item) === button.dataset.lightningQuizDetail);
-      if (day) openAdminLightningQuizResults(day);
-    });
-  });
+  const dailyPanel = host.querySelector('[data-lq-stats-panel="daily"]');
+  let dailyPage = 1;
+  const drawDaily = () => {
+    if (!dailyRows.length) {
+      dailyPanel.innerHTML = '<div class="admin-user-directory__empty">目前還沒有任何題目的作答紀錄。</div>';
+      return;
+    }
+    const page = paginateLightningQuizRows(dailyRows, dailyPage);
+    dailyPage = page.page;
+    dailyPanel.innerHTML = adminLightningQuizOrgTable(
+      ['日期', '完成／應答（參與率）', '參與率成長', '答對人數', '平均耗時', ''],
+      page.items.map(dailyRowHtml).join('')
+    ) + adminLightningQuizPaginationHtml('daily', '逐日明細', page);
+  };
+  drawDaily();
+
+  // 固定容器代理點擊，換頁後新增的「作答明細」按鈕也能開啟（#819）。
+  dailyPanel.onclick = event => {
+    if (handleAdminLightningQuizPageClick(dailyPanel, event, (_key, step) => {
+      dailyPage += step;
+      drawDaily();
+    })) return;
+    const button = event.target.closest('[data-lightning-quiz-detail]');
+    const day = button && days.find(item => rowKey(item) === button.dataset.lightningQuizDetail);
+    if (day) openAdminLightningQuizResults(day);
+  };
 }
 
 export function init() {
