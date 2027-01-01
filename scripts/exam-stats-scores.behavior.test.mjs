@@ -283,6 +283,78 @@ describe("匯出", () => {
     expect(rows.slice(1).map((line) => line.split(",")[0].replace(/"/g, ""))).toEqual(["甲一", "甲二", "甲三", "丙一", "丙二", "無區", "丁一"]);
   });
 
+  describe("牧區成績 CSV（#817）", () => {
+    let blob;
+    let filename;
+    beforeEach(() => {
+      vi.stubGlobal("URL", { createObjectURL: (b) => { blob = b; return "blob:x"; }, revokeObjectURL: () => {} });
+      dom.window.HTMLAnchorElement.prototype.click = function () { filename = this.download; };
+    });
+    const exportZones = async () => {
+      $("#exam-zone-csv").click();
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+      return new TextDecoder().decode(bytes).split("\r\n").map((line) => line.replace(/"/g, ""));
+    };
+    const shownRows = () => [...host.querySelectorAll('[data-exam-unit="zone"]')]
+      .map((tr) => [...tr.cells].map((cell) => cell.textContent).join(","));
+
+    it("一個牧區一列，內容和順序跟畫面一樣；按下後留在牧區分頁", async () => {
+      await openPanel();
+      tab("zone");
+      const rows = await exportZones();
+      expect(rows[0]).toBe("大區,牧區,作答,已批,平均總分");
+      expect(rows.slice(1)).toEqual(shownRows());
+      expect(rows).toContain("甲大區,（未分牧區）,1,1,80");
+      expect(filename).toBe("exam_聖經速讀測驗_創世紀_牧區成績.csv");
+      expect(visiblePanes()).toEqual(["zone"]);
+    });
+
+    it("看得到 PR 才有 PR 欄，沒有數值留空白", async () => {
+      db.getExamStats.mockImplementation(async (paperId, opts) => {
+        const res = stats(paperId, opts);
+        res.data.prVisible = true;
+        res.data.byZone = [
+          { region: "甲大區", name: "一牧區", count: 3, graded: 2, avgTotal: 71.5, pr: 60 },
+          { region: "甲大區", name: "二牧區", count: 1, graded: 0, avgTotal: null, pr: null }
+        ];
+        return res;
+      });
+      await openPanel();
+      expect(await exportZones()).toEqual(["大區,牧區,作答,已批,平均總分,PR", "甲大區,一牧區,3,2,71.5,60", "甲大區,二牧區,1,0,,"]);
+    });
+
+    it("牧區名稱有逗號、引號時照樣是一格", async () => {
+      papersRoster.p1 = [person("甲一", "甲大區", '東,"西"牧區', "組")];
+      await openPanel();
+      $("#exam-zone-csv").click();
+      expect((await blob.text()).split("\r\n")[1]).toBe('"甲大區","東,""西""牧區","1","1","80"');
+    });
+
+    it("只統計讀完的人：匯出篩選後的數字，檔名註明", async () => {
+      db.getExamStats.mockImplementation(async (paperId, opts) => {
+        const res = stats(paperId, opts);
+        res.data.byZone = opts.requireFirstRound
+          ? [{ region: "甲大區", name: "一牧區", count: 1, graded: 1, avgTotal: 90 }]
+          : [{ region: "甲大區", name: "一牧區", count: 2, graded: 2, avgTotal: 70 }, { region: "丙大區", name: "丙牧區", count: 1, graded: 1, avgTotal: 50 }];
+        return res;
+      });
+      await openPanel();
+      expect((await exportZones()).slice(1)).toEqual(["甲大區,一牧區,2,2,70", "丙大區,丙牧區,1,1,50"]);
+      tab("zone");
+      $("#exam-stats-readgate").click();
+      await vi.waitFor(() => expect($("#exam-stats-readgate")?.checked).toBe(true));
+      expect((await exportZones()).slice(1)).toEqual(["甲大區,一牧區,1,1,90"]);
+      expect(filename).toBe("exam_聖經速讀測驗_創世紀_牧區成績_只計讀完.csv");
+    });
+
+    it("沒有牧區資料時不顯示按鈕", async () => {
+      papersRoster.p1 = [];
+      await openPanel();
+      expect($("#exam-zone-csv")).toBeNull();
+    });
+  });
+
   describe("送出時間是台灣時間、時間在前（#814）", () => {
     const LATE = "2026-12-26T17:06:10.268511+00:00";   // 台灣時間已經是 12/27
     const LATE_TEXT = "01:06:10  2026/12/27";
@@ -339,7 +411,7 @@ describe("匯出", () => {
     const { setResultsReadOnly } = await import("../js/modules/admin-results-readonly.mjs");
     setResultsReadOnly(true);
     await openPanel();
-    for (const id of ["exam-stats-csv", "exam-answers-csv", "exam-short-txt", "exam-teamrank-csv"]) expect($(`#${id}`), id).toBeNull();
+    for (const id of ["exam-stats-csv", "exam-zone-csv", "exam-answers-csv", "exam-short-txt", "exam-teamrank-csv"]) expect($(`#${id}`), id).toBeNull();
     expect(host.textContent).not.toContain("匯出");
     tab("roster");
     expect(names()).toHaveLength(7);
