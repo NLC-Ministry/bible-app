@@ -283,6 +283,58 @@ describe("匯出", () => {
     expect(rows.slice(1).map((line) => line.split(",")[0].replace(/"/g, ""))).toEqual(["甲一", "甲二", "甲三", "丙一", "丙二", "無區", "丁一"]);
   });
 
+  describe("送出時間是台灣時間、時間在前（#814）", () => {
+    const LATE = "2026-12-26T17:06:10.268511+00:00";   // 台灣時間已經是 12/27
+    const LATE_TEXT = "01:06:10  2026/12/27";
+    const originalTz = process.env.TZ;
+    let blob;
+    beforeEach(async () => {
+      process.env.TZ = "America/New_York";   // 電腦不在台灣時區也要輸出台灣時間
+      vi.resetModules();                      // 格式器在模組載入時建立，切換時區後要重新載入
+      exam = await import("../js/modules/exam.js");
+      blob = null;
+      vi.stubGlobal("URL", { createObjectURL: (b) => { blob = b; return "blob:x"; }, revokeObjectURL: () => {} });
+      dom.window.HTMLAnchorElement.prototype.click = () => {};
+    });
+    afterEach(() => {
+      if (originalTz === undefined) delete process.env.TZ; else process.env.TZ = originalTz;
+    });
+    const exported = async (button) => {
+      $(button).click();
+      await vi.waitFor(() => expect(blob).not.toBeNull());
+      return (await blob.text()).split("\r\n");
+    };
+    const column = (lines, header) => {
+      const index = lines[0].replace(/^\uFEFF/, "").split(",").indexOf(header);
+      return lines.slice(1).map((line) => line.split(",")[index]);
+    };
+
+    it("分數 CSV：沒有送出時間的人留空白", async () => {
+      papersRoster.p1 = [person("甲一", "甲大區", "牧區", "組", { submittedAt: LATE }), person("甲二", "甲大區", "牧區", "組", { submittedAt: null })];
+      await openPanel();
+      expect(column(await exported("#exam-stats-csv"), "送出時間")).toEqual([`"\u200B${LATE_TEXT}"`, '""']);
+    });
+
+    it("完整作答 CSV 和簡答文字檔", async () => {
+      const answer = (name, submittedAt) => ({
+        name, greatRegion: "甲大區", pastoralZone: "牧區", smallGroup: "組", status: "graded", submittedAt,
+        section: "shortanswer", position: 1, points: 5, payload: { stem: "題目" }, response: "作答", awardedPoints: 5
+      });
+      db.exportExamAnswers.mockResolvedValue({ success: true, data: [answer("甲一", LATE), answer("甲二", null)] });
+      await openPanel();
+      const answers = await exported("#exam-answers-csv");
+      expect(answers[0].replace(/^\uFEFF/, "")).toBe("姓名,大區,牧區,小組,狀態,送出時間,大題,題號,配分,作答,正確答案,對錯,得分");
+      expect(column(answers, "送出時間")).toEqual([`"\u200B${LATE_TEXT}"`, '""']);
+
+      blob = null;
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-31T16:00:05Z"));
+      const text = await exported("#exam-short-txt");
+      now.mockRestore();
+      expect(text[1]).toMatch(/^匯出 00:00:05  2027\/01\/01　/);
+      expect(text.filter((line) => line.startsWith("狀態："))).toEqual([`狀態：已批改　送出 ${LATE_TEXT}`, "狀態：已批改　送出 "]);
+    });
+  });
+
   it("後台唯讀名單有名單、沒有匯出鈕和匯出說明", async () => {
     const { setResultsReadOnly } = await import("../js/modules/admin-results-readonly.mjs");
     setResultsReadOnly(true);
