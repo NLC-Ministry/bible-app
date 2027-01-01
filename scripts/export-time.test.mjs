@@ -4,6 +4,8 @@ import {
   formatTaiwanDate,
   formatTaiwanDateTime,
   formatTaiwanExportDateTime,
+  formatTaiwanExportTimeFirst,
+  formatTaiwanTimeFirst,
   prependTaiwanExportTime
 } from "../js/modules/export-time.mjs";
 import {
@@ -20,6 +22,17 @@ describe("Taiwan time in exported files", () => {
     expect(formatTaiwanExportDateTime(exportedAt)).toBe("\u200B2026-08-12 00:05");
     expect(formatTaiwanDate(exportedAt)).toBe("2026-08-12");
     expect(formatTaiwanDate("2026-08-12")).toBe("2026-08-12");
+  });
+
+  it("大測驗匯出用時間在前、四位數年份，空值和壞資料都是空白（#814）", () => {
+    expect(formatTaiwanTimeFirst("2026-12-27T13:06:06.300327+00:00")).toBe("21:06:06  2026/12/27");
+    expect(formatTaiwanTimeFirst("2026-12-26T17:06:10.268511+00:00")).toBe("01:06:10  2026/12/27");
+    expect(formatTaiwanTimeFirst("2026-12-31T16:00:00Z")).toBe("00:00:00  2027/01/01");
+    expect(formatTaiwanExportTimeFirst("2026-12-27T13:06:06Z")).toBe("\u200B21:06:06  2026/12/27");
+    for (const empty of [null, undefined, "", "not-a-date"]) {
+      expect(formatTaiwanTimeFirst(empty)).toBe("");
+      expect(formatTaiwanExportTimeFirst(empty)).toBe("");
+    }
   });
 
   it("prepends export time as the first CSV row", () => {
