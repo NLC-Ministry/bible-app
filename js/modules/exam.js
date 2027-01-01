@@ -14,6 +14,7 @@
 import { paintMatchReviewLines, drawMatchReviewLines } from "./quiz-review.mjs";
 import { EXAM_STAGES, examStage, examNextStepText, examScoringNoteText, formatExamTime } from "./exam-stage.mjs";
 import { csvCell } from "./csv-cell.mjs";
+import { formatTaiwanExportTimeFirst, formatTaiwanTimeFirst } from "./export-time.mjs";
 import { resolveSafeReturnPath } from "./safe-return-path.mjs";
 import { checkExamScheduleWindow, isExamWindowExpired } from "./exam-schedule-window.mjs";
 import { isManyToOneMatching } from "./quiz-question-types.mjs";
@@ -1026,11 +1027,11 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
     const csv = [head.join(",")].concat(rows.map((r) => (hasShort ? [
       r.name, r.greatRegion, r.pastoralZone, r.smallGroup,
       r.teamLabel || "個人",
-      r.status, r.autoScore, r.manualScore, r.totalScore, r.submittedAt, r.timeSeconds
+      r.status, r.autoScore, r.manualScore, r.totalScore, formatTaiwanExportTimeFirst(r.submittedAt), r.timeSeconds
     ] : [
       r.name, r.greatRegion, r.pastoralZone, r.smallGroup,
       r.teamLabel || "個人",
-      r.status, r.totalScore ?? r.autoScore, r.submittedAt, r.timeSeconds
+      r.status, r.totalScore ?? r.autoScore, formatTaiwanExportTimeFirst(r.submittedAt), r.timeSeconds
     ]).concat(readVal(r), prVals(r)).map(csvCell).join(","))).join("\r\n");
     const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
@@ -1089,7 +1090,7 @@ async function renderExamStats(host, paperId, hasShort = true, paperTitle = null
     };
     const head = ["姓名", "大區", "牧區", "小組", "狀態", "送出時間", "大題", "題號", "配分", "作答", "正確答案", "對錯", "得分"];
     const csv2 = [head.join(",")].concat((r.data).map((row) => [
-      row.name, row.greatRegion, row.pastoralZone, row.smallGroup, row.status, row.submittedAt,
+      row.name, row.greatRegion, row.pastoralZone, row.smallGroup, row.status, formatTaiwanExportTimeFirst(row.submittedAt),
       secShort[row.section] || row.section, row.position, row.points,
       respText(row),
       keyText(row),
@@ -1687,11 +1688,6 @@ async function exportExamShortAnswersTxt(paperId, paperTitle, btn) {
     if (!r.success || !Array.isArray(r.data)) { toast(r.message || "匯出失敗"); return; }
     const shorts = r.data.filter((row) => row.section === "shortanswer");
     if (!shorts.length) { toast("這份試卷沒有簡答題作答資料"); return; }
-    const fmtTime = (v) => {
-      if (!v) return "";
-      const dt = new Date(v);
-      return Number.isNaN(dt.getTime()) ? String(v) : dt.toLocaleString("zh-TW", { hour12: false });
-    };
     const people = new Map();
     shorts.forEach((row) => {
       const key = `${row.name || ""} ${row.pastoralZone || ""} ${row.smallGroup || ""} ${row.submittedAt || ""}`;
@@ -1724,7 +1720,7 @@ async function exportExamShortAnswersTxt(paperId, paperTitle, btn) {
     const title = paperTitle || "速讀測驗";
     const out = [
       `《${title}》簡答題作答`,
-      `匯出 ${fmtTime(Date.now())}　共 ${sorted.length} 位（已作答 ${answeredCount}、未作答 ${sorted.length - answeredCount}）`,
+      `匯出 ${formatTaiwanTimeFirst(Date.now())}　共 ${sorted.length} 位（已作答 ${answeredCount}、未作答 ${sorted.length - answeredCount}）`,
       ""
     ];
     let unansweredMarked = false;
@@ -1737,7 +1733,7 @@ async function exportExamShortAnswersTxt(paperId, paperTitle, btn) {
       out.push(bar);
       out.push(`姓名：${p.name}`);
       out.push(`${p.greatRegion ? "大區：" + p.greatRegion + "　" : ""}牧區：${p.pastoralZone || "—"}　小組：${p.smallGroup || "—"}`);
-      out.push(`狀態：${p.status === "graded" ? "已批改" : "待批改"}　送出 ${fmtTime(p.submittedAt)}`);
+      out.push(`狀態：${p.status === "graded" ? "已批改" : "待批改"}　送出 ${formatTaiwanTimeFirst(p.submittedAt)}`);
       p.rows.sort((a, b) => (a.position || 0) - (b.position || 0)).forEach((row) => {
         const stem = (row.payload && row.payload.stem) || "";
         const ans = typeof row.response === "string" ? row.response.trim() : "";

@@ -85,6 +85,8 @@ describe("0197: 後台統計顯示參與率大數字 + 名單新增作答時間�
   it("roster table and CSV export both gain an 作答時間 column", () => {
     expect(exam).toContain('{ h: "作答時間", f: (r) => fmtExamSeconds(r.timeSeconds) ?? "—" }');
     expect(exam).toContain('"作答時間（秒）"');
-    expect(exam).toContain("r.status, r.autoScore, r.manualScore, r.totalScore, r.submittedAt, r.timeSeconds");
+    expect(exam).toContain("r.status, r.autoScore, r.manualScore, r.totalScore, formatTaiwanExportTimeFirst(r.submittedAt), r.timeSeconds");
+    // 沒有簡答的試卷走另一種欄位排法，送出時間一樣要格式化（#814）
+    expect(exam).toContain("r.status, r.totalScore ?? r.autoScore, formatTaiwanExportTimeFirst(r.submittedAt), r.timeSeconds");
   });
 });
