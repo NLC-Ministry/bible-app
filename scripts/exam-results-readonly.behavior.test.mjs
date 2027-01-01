@@ -16,7 +16,7 @@ const stats = paperId => ({
     prVisible: true,
     paper: { title: papers.find(p => p.id === paperId).title, linkedPlanId: null },
     overall: { submitted: 3, graded: 3, inProgress: 0 },
-    byRegion: [], byZone: [], byGroup: [], byTeamSize: [], teamRanking: [], byQuestion: [],
+    byRegion: [], byZone: [{ region: "北區", name: "信義牧區", count: 3, graded: 3, avgTotal: 88, pr: null }], byGroup: [], byTeamSize: [], teamRanking: [], byQuestion: [],
     roster: [{ name: "王小明", greatRegion: "北區", pastoralZone: "信義牧區", smallGroup: "A 組", status: "graded", totalScore: 88 }]
   }
 });
@@ -64,7 +64,7 @@ describe("大測驗 後台唯讀名單（#743）", () => {
     const picker = root.querySelector("#exam-results-picker");
     expect([...picker.options].map(option => option.textContent)).toEqual(["大測驗 第二次", "大測驗 第一次"]);
     expect(root.textContent).toContain("王小明");
-    for (const selector of ["[data-exam-sub]", "#exam-create-paper", "#exam-stats-csv", "#exam-answers-csv", "#exam-short-txt", "#exam-teamrank-csv"]) {
+    for (const selector of ["[data-exam-sub]", "#exam-create-paper", "#exam-stats-csv", "#exam-zone-csv", "#exam-answers-csv", "#exam-short-txt", "#exam-teamrank-csv"]) {
       expect(root.querySelector(selector), selector).toBeNull();
     }
 
