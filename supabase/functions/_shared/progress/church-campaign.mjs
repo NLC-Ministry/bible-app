@@ -129,6 +129,47 @@ export const FIRST_ROUND_FINAL_BOOK_BADGE_IDS = [
   "church_r1final_book_num", "church_r1final_book_deut"
 ];
 
+// 每月一張計畫的階段（#822）：第二輪熱身賽（stageNo 3）照 segments 一個月拆一張，獎項由分組
+// （plan_groups 的 r2warmup_church）判斷「每個月都完成」。第一個月沿用原本的階段 id／presetKey
+// （拆之前已經有人報名），後面幾個月用 c126-YYYYMM。不帶 isMonthlyFinal：那是鐵獎四卷專用的。
+const MONTHLY_SPLIT_STAGE_NOS = new Set([3]);
+
+function buildMonthlySplitDefinitions(definition, stage, segments) {
+  const stageNo = Number(stage.stageNo);
+  const monthOf = segment => Number(segment.startDate.slice(5, 7));
+  const monthRange = monthOf(segments[0]) + "–" + monthOf(segments[segments.length - 1]) + " 月";
+  return segments.map((segment, index) => {
+    const books = Array.from(new Set(segment.readings.map(reading => reading.book)));
+    const isLast = index === segments.length - 1;
+    const examDate = isLast ? (stage.examDate || null) : null;
+    return {
+      id: index === 0 ? getChurchCampaignStageId(stageNo) : getMonthlyFinalPlanId(segment.startDate),
+      parentCampaignId: definition.id,
+      presetKey: getChurchCampaignStagePresetKey(stageNo)
+        + (index === 0 ? "" : "_" + segment.startDate.slice(0, 7).replace("-", "_")),
+      planKind: "church_campaign_stage",
+      name: stage.name + "｜" + segment.label + "・" + books.join("、"),
+      description: segment.label + "讀" + books.join("、") + "；連同 " + monthRange
+        + "每個月的計畫全部完成可獲得「" + stage.awardName + "」。",
+      startDate: segment.startDate,
+      endDate: segment.endDate,
+      isFixed: true,
+      isHidden: true,
+      version: definition.version,
+      stageNo,
+      roundNo: Number(stage.roundNo),
+      phase: stage.phase,
+      awardName: stage.awardName,
+      examDate,
+      discoverWhenLocked: true,
+      rules: cloneChurchCampaign(definition.rules),
+      stages: [{ ...cloneChurchCampaign(stage), startDate: segment.startDate, endDate: segment.endDate, examDate }],
+      segments: [cloneChurchCampaign(segment)],
+      books
+    };
+  });
+}
+
 function buildMonthlyFinalDefinition(definition, stage, mfDef, monthIndex = 0) {
   const segment = m(2, Number(stage.roundNo), mfDef.monthLabel, mfDef.startDate, mfDef.endDate,
     [r(mfDef.book, mfDef.from, mfDef.to)]);
@@ -171,6 +212,9 @@ export function createChurchCampaignStageDefinitions(definition = CHURCH_CAMPAIG
       return definition.monthlyFinals.map((mfDef, i) => buildMonthlyFinalDefinition(definition, stage, mfDef, i));
     }
     const segments = (definition.segments || []).filter(segment => Number(segment.stageNo) === Number(stage.stageNo));
+    if (MONTHLY_SPLIT_STAGE_NOS.has(Number(stage.stageNo)) && segments.length > 1) {
+      return buildMonthlySplitDefinitions(definition, stage, segments);
+    }
     const books = Array.from(new Set(segments.flatMap(segment => segment.readings.map(reading => reading.book))));
     return [{
       id: getChurchCampaignStageId(stage.stageNo),
@@ -189,7 +233,7 @@ export function createChurchCampaignStageDefinitions(definition = CHURCH_CAMPAIG
       phase: stage.phase,
       awardName: stage.awardName,
       examDate: stage.examDate,
-      // 第三階段（含）之後：鎖住時**不**出現在探索清單，完全隱藏，等管理員開放。
+      // 第四階段（含）之後：鎖住時**不**出現在探索清單，完全隱藏，等管理員開放。
       discoverWhenLocked: Number(stage.stageNo) <= 2,
       rules: cloneChurchCampaign(definition.rules),
       stages: [cloneChurchCampaign(stage)],
@@ -200,7 +244,7 @@ export function createChurchCampaignStageDefinitions(definition = CHURCH_CAMPAIG
 }
 
 export function getChurchCampaignStageDefinition(stageNo, definition = CHURCH_CAMPAIGN) {
-  // stageNo 2 現在對應 4 個月度計畫；回第一個（9 月出埃及記）當「階段錨點」
+  // stageNo 2 對應 4 個月度計畫、stageNo 3 對應 3 個；回第一個月當「階段錨點」
   // 用途只是取 awardName / roundNo / examDate（發鐵獎、期末測驗），排程各月自理。
   return createChurchCampaignStageDefinitions(definition)
     .find(stage => Number(stage.stageNo) === Number(stageNo)) || null;

@@ -1997,6 +1997,15 @@ function renderJoinedPlansList() {
           ? `${escapeHTML(campaignAwardName)}・可前往合成`
           : `${escapeHTML(campaignAwardName)}・已完成 ${frf.collected}/${frf.total} 卷`;
       }
+      // 銅獎（#822）：每個月一張計畫，全部完成才有。
+      const autoAward = isCampaignStage && typeof window.getPlanAutoAwardStatus === "function"
+        ? window.getPlanAutoAwardStatus(plan) : null;
+      if (autoAward) {
+        campaignAwardEarned = autoAward.earned;
+        campaignAwardValue = autoAward.earned
+          ? `已獲得 ${escapeHTML(campaignAwardName)}`
+          : `${escapeHTML(campaignAwardName)}・已完成 ${autoAward.collected}/${autoAward.total} 個月`;
+      }
       const isUpcomingFixed = isFixedPlanUpcoming(plan);
       const dateMeta = `
         <span class="nlc-icon nlc-icon--sm" data-icon="calendarThirty" aria-hidden="true"></span>
@@ -2254,6 +2263,14 @@ function openPlanDetailsDialog(plan, options = {}) {
       : frf.canSynthesize
       ? "四卷完成 · 前往徽章牆合成"
       : `四卷全部完成才頒發（已完成 ${frf.collected}/${frf.total} 卷）`;
+  }
+  const autoAward = showAward && window.isCampaignStagePlan(plan) && typeof window.getPlanAutoAwardStatus === "function"
+    ? window.getPlanAutoAwardStatus(plan) : null;
+  if (autoAward) {
+    awardEarned = autoAward.earned;
+    awardCaption = autoAward.earned
+      ? "已完成並獲得"
+      : `${autoAward.total} 個月全部完成才頒發（已完成 ${autoAward.collected}/${autoAward.total} 個月）`;
   }
   const segmentHtml = segments.map(segment => `
     <section style="padding:.9rem;border:1px solid var(--border-card);border-radius:12px;background:var(--bg-secondary);">
@@ -2636,6 +2653,8 @@ function renderPresetPlansList() {
       : (isFixed ? getDurationLabel(plan.startDate, plan.endDate) : `彈性開始・${getDurationLabel(plan.startDate, plan.endDate)}`);
     const description = plan.description || "";
     const awardName = plan.awardName || plan.campaignDefinition && plan.campaignDefinition.awardName || "";
+    const autoAward = isCampaignStage && typeof window.getPlanAutoAwardStatus === "function"
+      ? window.getPlanAutoAwardStatus(plan) : null;
     const isUpcomingFixed = isFixed && isFixedPlanUpcoming(plan);
     // 鎖住的階段已經標「尚未開放」，不能再同時說「已開放預覽與預先加入」（#372）。
     const upcomingNotice = isUpcomingFixed && !isLockedStage
@@ -2662,6 +2681,8 @@ function renderPresetPlansList() {
           label: "完成獎勵",
           value: (plan.isMonthlyFinal || (Number(plan.stageNo) === 2 && String(plan.presetKey || "").startsWith("church_r1final")))
             ? `${escapeHTML(awardName)}（四卷合計）`
+            : autoAward
+            ? `${escapeHTML(awardName)}（${autoAward.total} 個月都完成）`
             : escapeHTML(awardName)
         },
         isLockedStage && {

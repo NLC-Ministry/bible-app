@@ -184,7 +184,6 @@
       "submit_daily_quiz(uuid,jsonb,uuid)",
       "submit_lightning_quiz_attempt(uuid,jsonb,uuid)",
       "swap_daily_quiz_version(uuid,date,uuid)",
-      "sync_church_campaign_stage_plans()",
       "transfer_reading_team_captain(uuid,uuid,uuid)"
     ]
   },

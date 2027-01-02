@@ -1,4 +1,4 @@
-import { isAwardedThroughGroup, presetKeyForPlanId } from "../data/plan-groups.mjs";
+import { COPPER_AWARD_NAME, autoAwardRoundsCacheKey, findAwardGroupForPlan, isAwardedThroughGroup, presetKeyForPlanId } from "../data/plan-groups.mjs";
 
 // 鐵獎四卷各自的遍數快取（utils.js FIRST_ROUND_FINAL_STORAGE.bookRoundsPrefix）
 const IRON_BOOK_ROUNDS_PREFIX = "church_r1final_rounds_";
@@ -45,11 +45,23 @@ export function cleanPlanAssociatedBadges(plan, planGroups = (typeof window !== 
   //     重設其中一張不收回鐵獎、也不清其他卷（以前會依 stageNo 2 清掉整個鐵獎）。
   const awardedThroughGroup = isAwardedThroughGroup(plan, planGroups);
   if (awardedThroughGroup) {
-    const globalPlans = (typeof window !== "undefined" && window.state && window.state.globalPlans) || [];
+    const appState = (typeof window !== "undefined" && window.state) || {};
+    const globalPlans = appState.globalPlans || [];
+    const profileId = appState.currentProfileId || (appState.currentUser && appState.currentUser.id);
     const planId = plan.globalPlanId || plan.global_plan_id || plan.id;
     [plan.presetKey, presetKeyForPlanId(planId, globalPlans), planId]
       .filter(Boolean)
-      .forEach(key => storage.removeItem(IRON_BOOK_ROUNDS_PREFIX + key));
+      .forEach(key => {
+        storage.removeItem(IRON_BOOK_ROUNDS_PREFIX + key);
+        storage.removeItem(autoAwardRoundsCacheKey(profileId, key));
+      });
+  }
+
+  // 銅獎（#822）是每個月都完成才有，重設其中一個月就不成立，要收回；另一組還湊齊的話會自動再點亮。
+  const group = findAwardGroupForPlan(plan, planGroups);
+  if (group ? group.rules.autoAward === true : plan.awardName === COPPER_AWARD_NAME) {
+    const groupStageNo = Number((group && group.rules.stageNo) || plan.stageNo || 0);
+    if (groupStageNo > 0) targetBadgeIds.add(`church_stage_award_${groupStageNo}`);
   }
 
   // 1b. Church Campaign Stage Badges（分組裡的計畫不在這裡發獎，也就不清）
