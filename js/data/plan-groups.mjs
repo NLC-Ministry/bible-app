@@ -6,9 +6,12 @@
 // 任一組湊齊就能合成，畫面跟著最接近完成的那組。
 
 export const IRON_AWARD_NAME = "鐵獎";
+// 銅獎（#822）：三個月各一張計畫，每個月都完成才自動點亮，不用合成。
+export const COPPER_AWARD_NAME = "銅獎";
 
 // 分組表還讀不到時（nlc-data 還沒部署新白名單、本機模式、查詢失敗）用這份。
-// 內容跟 20261028034547_plan_groups_source_plan.sql 回填＋20261028043243_iron_award_group_dates.sql 補的日期一致。
+// 內容跟 20261028034547_plan_groups_source_plan.sql 回填＋20261028043243_iron_award_group_dates.sql 補的日期、
+// 20270102065702_second_round_warmup_monthly_split.sql 的銅獎分組一致。
 export const DEFAULT_PLAN_GROUPS = Object.freeze([
   {
     key: "r1final_church",
@@ -44,6 +47,24 @@ export const DEFAULT_PLAN_GROUPS = Object.freeze([
       { planId: "00000000-0000-0000-c326-000000202611", slot: "利未記", presetKey: "church_r1final_taoyuan_2026_11" },
       { planId: "00000000-0000-0000-c326-000000202612", slot: "民數記", presetKey: "church_r1final_taoyuan_2026_12" },
       { planId: "00000000-0000-0000-c326-000000202701", slot: "申命記", presetKey: "church_r1final_taoyuan_2027_01" }
+    ]
+  },
+  {
+    // 大區梯次（例如桃園）的分組由資料庫在建立梯次時自動新增，不寫在這裡。
+    key: "r2warmup_church",
+    kind: "award",
+    name: "銅獎（全教會）",
+    rules: {
+      awardName: COPPER_AWARD_NAME,
+      completion: "every_slot",
+      autoAward: true,
+      stageNo: 3,
+      slots: ["約書亞記、士師記、路得記", "撒母耳記上", "撒母耳記下"]
+    },
+    members: [
+      { planId: "00000000-0000-0000-c026-000000000003", slot: "約書亞記、士師記、路得記", presetKey: "church_stage_03" },
+      { planId: "00000000-0000-0000-c126-000000202702", slot: "撒母耳記上", presetKey: "church_stage_03_2027_02" },
+      { planId: "00000000-0000-0000-c126-000000202703", slot: "撒母耳記下", presetKey: "church_stage_03_2027_03" }
     ]
   }
 ]);
@@ -88,6 +109,45 @@ function effectiveGroups(planGroups) {
 export function getIronAwardGroups(planGroups) {
   return effectiveGroups(planGroups)
     .filter(group => group && group.kind === "award" && group.rules && group.rules.awardName === IRON_AWARD_NAME);
+}
+
+const isAutoAwardGroup = (group, stageNo) => Boolean(group && group.kind === "award" && group.rules
+  && group.rules.autoAward === true && Number(group.rules.stageNo) === Number(stageNo));
+
+/**
+ * 某階段「每個月都完成就自動點亮」的分組（#822）；這個階段不是這種發獎方式就回空陣列。
+ * 資料庫還沒有這組（migration 還沒套用、或分組是舊的）時用內建那份，不能退回「單張完成就發」。
+ */
+export function getAutoAwardGroups(planGroups, stageNo) {
+  const loaded = effectiveGroups(planGroups).filter(group => isAutoAwardGroup(group, stageNo));
+  return loaded.length ? loaded : DEFAULT_PLAN_GROUPS.filter(group => isAutoAwardGroup(group, stageNo));
+}
+
+/**
+ * 每組各自算：readRounds(member, slot, group) → 那張計畫完成幾遍。
+ * 一格取組內最多的那張；整組的遍數＝各格最少的（缺一格就是 0）。不跨組混算。
+ */
+export function computeAutoAwardStatuses(groups, readRounds) {
+  return groups.map(group => {
+    const rounds = (group.rules.slots || []).map(slot => Math.max(0, ...(group.members || [])
+      .filter(member => member.slot === slot)
+      .map(member => readRounds(member, slot, group))));
+    return {
+      groupKey: group.key,
+      total: rounds.length,
+      collected: rounds.filter(value => value >= 1).length,
+      completedRounds: rounds.length ? Math.min(...rounds) : 0
+    };
+  });
+}
+
+/** 一批打卡裡，這些章（[{ book, chapter }]）從第 1 遍起連續讀完了幾遍。 */
+export function countCompletedRounds(chapterKeys, chapters) {
+  const read = new Set(chapterKeys);
+  if (!chapters.length) return 0;
+  let round = 0;
+  while (chapters.every(item => read.has(`${round + 1}_${item.book}_${item.chapter}`))) round += 1;
+  return round;
 }
 
 /** 這張計畫（global plan id 或報名紀錄的 globalPlanId）屬於哪個獎項分組；不屬於任何組回 null。 */
@@ -170,11 +230,17 @@ export function pickGoverningIronGroup(statuses) {
 }
 
 /**
- * 這張計畫的獎是不是要透過分組合成（不是讀完這張就發）：屬於某個獎項分組，
- * 或者獎名就是鐵獎（例如從月度期末賽複製、還沒編進分組的梯次）——鐵獎只能在徽章牆合成。
+ * 這張計畫的獎是不是看整組（不是讀完這張就發）：屬於某個獎項分組，或者獎名就是鐵獎／銅獎
+ * （例如從月度計畫複製、還沒編進分組的梯次）。鐵獎在徽章牆合成，銅獎每個月都完成自動點亮。
  */
 export function isAwardedThroughGroup(plan, planGroups) {
   if (!plan) return false;
   const awardName = plan.awardName || (plan.campaignDefinition && plan.campaignDefinition.awardName) || "";
-  return Boolean(findAwardGroupForPlan(plan, planGroups)) || awardName === IRON_AWARD_NAME;
+  return Boolean(findAwardGroupForPlan(plan, planGroups)) 
+    || awardName === IRON_AWARD_NAME || awardName === COPPER_AWARD_NAME;
+}
+
+/** 自動點亮的獎（銅獎）每個月完成遍數的快取鍵。帶帳號：同一支手機換人登入，不會拿到前一個人的遍數。 */
+export function autoAwardRoundsCacheKey(profileId, planKey) {
+  return `church_auto_award_rounds_${profileId || "guest"}_${planKey}`;
 }

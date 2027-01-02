@@ -33,10 +33,10 @@ const books = context.window.BIBLE_BOOKS;
 describe("versioned church Bible campaign", () => {
   it("splits the campaign into stage plans — 第一輪期末賽 further split into 4 monthly finals", () => {
     const stages = context.window.createChurchCampaignStageDefinitions(campaign);
-    // 1 (熱身賽) + 4 (期末賽 9–12 月) + 8 (stage 3–10) = 13
-    expect(stages).toHaveLength(13);
-    expect(new Set(stages.map(stage => stage.id))).toHaveLength(13);
-    expect(new Set(stages.map(stage => stage.presetKey))).toHaveLength(13);
+    // 1 (熱身賽) + 4 (期末賽 9–12 月) + 3 (第二輪熱身賽 1–3 月，#822) + 7 (stage 4–10) = 15
+    expect(stages).toHaveLength(15);
+    expect(new Set(stages.map(stage => stage.id))).toHaveLength(15);
+    expect(new Set(stages.map(stage => stage.presetKey))).toHaveLength(15);
     expect(stages.every(stage => stage.planKind === "church_campaign_stage")).toBe(true);
     expect(stages.every(stage => stage.stages.length === 1 && stage.segments.length > 0)).toBe(true);
 
@@ -50,9 +50,9 @@ describe("versioned church Bible campaign", () => {
     expect(monthly.map(s => s.books[0])).toEqual(["出埃及記", "利未記", "民數記", "申命記"]);
     // 只有 12 月那張帶期末測驗
     expect(monthly.map(s => s.examDate)).toEqual([null, null, null, "2026-12-27"]);
-    // 4 張都要在鎖住時出現在探索清單；第三階段之後不要（等管理員開放）
+    // 4 張都要在鎖住時出現在探索清單；第四階段之後不要（等管理員開放）
     expect(monthly.every(s => s.discoverWhenLocked === true)).toBe(true);
-    expect(stages.filter(s => Number(s.stageNo) >= 3).every(s => s.discoverWhenLocked === false)).toBe(true);
+    expect(stages.filter(s => Number(s.stageNo) >= 4).every(s => s.discoverWhenLocked === false)).toBe(true);
     expect(stages.find(s => Number(s.stageNo) === 1).discoverWhenLocked).toBe(true);
 
     const scheduled = stages.flatMap(stage =>
@@ -60,6 +60,23 @@ describe("versioned church Bible campaign", () => {
     ).map(chapter => chapter.book + ":" + chapter.chapter);
     expect(scheduled).toHaveLength(1189);
     expect(new Set(scheduled)).toHaveLength(1189);
+  });
+
+  it("第三階段每月一張（#822）：1 月沿用原本的 id，每天讀的章節跟拆之前一樣", () => {
+    const stages = context.window.createChurchCampaignStageDefinitions(campaign).filter(stage => Number(stage.stageNo) === 3);
+    expect(stages.map(s => [s.id, s.presetKey, s.startDate, s.endDate, s.examDate])).toEqual([
+      ["00000000-0000-0000-c026-000000000003", "church_stage_03", "2027-01-01", "2027-01-31", null],
+      ["00000000-0000-0000-c126-000000202702", "church_stage_03_2027_02", "2027-02-01", "2027-02-28", null],
+      ["00000000-0000-0000-c126-000000202703", "church_stage_03_2027_03", "2027-03-01", "2027-03-31", "2027-03-28"]
+    ]);
+    expect(stages.map(s => s.books)).toEqual([["約書亞記", "士師記", "路得記"], ["撒母耳記上"], ["撒母耳記下"]]);
+    expect(stages.every(s => s.awardName === "銅獎" && s.discoverWhenLocked && !s.isMonthlyFinal)).toBe(true);
+
+    const perDay = definition => context.window.buildChurchCampaignDays(definition, books)
+      .filter(day => day.isoDate >= "2027-01-01" && day.isoDate <= "2027-03-31")
+      .map(day => [day.isoDate, day.chapters.map(ch => ch.book + ch.chapter)]);
+    expect(stages.flatMap(perDay)).toEqual(perDay(campaign));
+    expect(perDay(stages[0]).flatMap(([, chapters]) => chapters)).toHaveLength(49);
   });
 
   it("contains the complete 66-book, 1,189-chapter schedule", () => {

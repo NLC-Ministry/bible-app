@@ -5314,6 +5314,7 @@ const db = {
             state.activePlans.push(newPlanObj);
             state.activePlan = newPlanObj;
             localStorage.setItem("selected_plan_key", presetKey);
+            await this._loadCarriedSplitLogs(newPlanObj, preset);
           }
         }
       } catch (e) {
@@ -5380,6 +5381,34 @@ const db = {
       showToast(`成功預約加入 ${planName}！計畫將於 ${startDate} 開始。`);
     }
     return newPlanObj;
+  },
+
+  // 第三階段拆月（#822）：加入 2、3 月時，資料庫會把拆之前已讀的章節搬到這筆報名。
+  // 畫面上的打卡還掛在 1 月，重新抓這筆報名的打卡與遍數，進度才會馬上正確。抓不到就等下次開 App。
+  async _loadCarriedSplitLogs(plan, preset) {
+    if (Number(preset && preset.stageNo) !== 3 || !plan.id) return;
+    try {
+      const { data, error } = await state.supabase
+        .from("reading_logs")
+        .select("id, user_id, plan_id, book, chapter, round, read_at")
+        .eq("user_id", state.currentUser.id)
+        .eq("plan_id", plan.id);
+      if (error) throw error;
+      if (!Array.isArray(data) || data.length === 0) return;
+      // 遍數與起始時間資料庫已經算好；沒帶回來的話，之後補正遍數會把起始時間存成空的。
+      const { data: enrollment, error: enrollmentError } = await state.supabase
+        .from("reading_plans")
+        .select("id, current_round, current_round_started_at")
+        .eq("id", plan.id)
+        .single();
+      if (enrollmentError) throw enrollmentError;
+      plan.currentRound = enrollment.current_round || 1;
+      plan.currentRoundStartedAt = enrollment.current_round_started_at || null;
+      const movedIds = new Set(data.map(log => log.id));
+      state.readingLogs = (state.readingLogs || []).filter(log => !movedIds.has(log.id)).concat(data);
+    } catch (error) {
+      console.warn("Carried reading logs were not loaded:", error);
+    }
   },
 
   async joinPlan(name, startDate, endDate, books, key, scheduleSettings = null) {

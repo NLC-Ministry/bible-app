@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { createMigratedDb } from "./lib/pglite-supabase.mjs";
+import { MIGRATIONS_DIR, createMigratedDb } from "./lib/pglite-supabase.mjs";
+import { DEFAULT_PLAN_GROUPS } from "../js/data/plan-groups.mjs";
 import { PLAN_INVITE_BATCH_MAX_RECIPIENTS } from "../js/modules/admin-bulk-plan-invite.mjs";
 import { createRosterApp } from "./lib/plan-stats-roster-app.mjs";
 import { BIBLE_BOOK_CHAPTERS } from "../supabase/functions/_shared/progress/bible-chapters.mjs";
-import { buildChurchCampaignDays, getChurchCampaignStageDefinition } from "../supabase/functions/_shared/progress/church-campaign.mjs";
+import { CHURCH_CAMPAIGN, buildChurchCampaignDays, createChurchCampaignStageDefinitions, getChurchCampaignStageDefinition } from "../supabase/functions/_shared/progress/church-campaign.mjs";
 import { buildRound1ReadDateMap, countLateCompletedDays } from "../supabase/functions/_shared/progress/schedule-progress.mjs";
 import { computePlanScopedStreak } from "../supabase/functions/_shared/progress/team-progress.mjs";
 import {
@@ -267,6 +268,167 @@ describe("總表規則更新時的階段清理（cleanup_removed_church_campaign
     });
     expect(outcome).toEqual({ before: outcome.before, stages: outcome.before, monthly: 4 });
     expect(outcome.before).toBeGreaterThan(0);
+  });
+});
+
+describe("第三階段拆成每月一張計畫（#822）", () => {
+  const JAN = "00000000-0000-0000-c026-000000000003";
+  const FEB = "00000000-0000-0000-c126-000000202702";
+  const MAR = "00000000-0000-0000-c126-000000202703";
+  const MASTER = "00000000-0000-0000-c026-000000002029";
+  const MIGRATION_SQL = readFileSync(`${MIGRATIONS_DIR}20270102065702_second_round_warmup_monthly_split.sql`, "utf8")
+    .replace(/^(BEGIN|COMMIT);$/gm, "");
+  const rows = async (tx, sql, params) => (await tx.query(sql, params)).rows;
+  const planRows = tx => rows(tx, `SELECT id, name, description, start_date::text, end_date::text, target_books, is_hidden, rules
+    FROM public.global_plans WHERE id IN ($1, $2, $3) ORDER BY start_date`, [JAN, FEB, MAR]);
+
+  /** 以資料庫擁有者身分執行，結束後一律 rollback。 */
+  async function inRollback(fn) {
+    let result;
+    let failure;
+    try {
+      await db.transaction(async tx => {
+        try { result = await fn(tx); } catch (error) { failure = error; }
+        await tx.rollback();
+      });
+    } catch (error) {
+      if (!failure && !/rollback|aborted/i.test(String(error?.message))) throw error;
+    }
+    if (failure) throw failure;
+    return result;
+  }
+
+  /** 放一筆 1 月的報名＋打卡（略過開放日檢查），回傳報名 id。 */
+  async function seedJanuary(tx, logs, { round = 1 } = {}) {
+    await tx.exec(`SET LOCAL session_replication_role = replica`);
+    const [{ id }] = await rows(tx, `INSERT INTO public.reading_plans (user_id, global_plan_id, name, start_date, end_date, target_books, current_round)
+      VALUES ($1, $2, '第3階段｜第二輪熱身賽', '2027-01-01', '2027-03-31', ARRAY['約書亞記','士師記','路得記','撒母耳記上','撒母耳記下'], $3) RETURNING id`, [ids.member, JAN, round]);
+    for (const [book, chapter, logRound, readAt] of logs) {
+      await tx.query(`INSERT INTO public.reading_logs (user_id, plan_id, book, chapter, round, read_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [ids.member, id, book, chapter, logRound, readAt]);
+    }
+    await tx.exec(`SET LOCAL session_replication_role = DEFAULT`);
+    return id;
+  }
+  const join = async (tx, globalPlanId) => (await rows(tx, `INSERT INTO public.reading_plans (user_id, global_plan_id, name, start_date, end_date, target_books)
+    SELECT $1, id, name, start_date, end_date, target_books FROM public.global_plans WHERE id = $2 RETURNING id`, [ids.member, globalPlanId]))[0].id;
+
+  it("三張計畫和銅獎分組跟前端內建定義一致；2、3 月先鎖住", async () => {
+    const plans = await inRollback(planRows);
+    const definitions = createChurchCampaignStageDefinitions().filter(stage => stage.stageNo === 3);
+    expect(plans.map(({ is_hidden: _hidden, ...plan }) => plan)).toEqual(definitions.map(d => ({
+      id: d.id, name: d.name, description: d.description, start_date: d.startDate, end_date: d.endDate, target_books: d.books, rules: d
+    })));
+    expect(plans.slice(1).every(plan => plan.is_hidden)).toBe(true);
+
+    const expected = DEFAULT_PLAN_GROUPS.find(group => group.key === "r2warmup_church");
+    const [group] = await inRollback(tx => rows(tx, `SELECT id, name, rules FROM public.plan_groups WHERE key = 'r2warmup_church'`));
+    const members = await inRollback(tx => rows(tx, `SELECT plan_id, slot FROM public.plan_group_members WHERE group_id = $1 ORDER BY plan_id`, [group.id]));
+    expect(group).toMatchObject({ name: expected.name, rules: expected.rules });
+    expect(members).toEqual(expected.members.map(member => ({ plan_id: member.planId, slot: member.slot })));
+  });
+
+  it("套用在已經有人報名的環境：報名原地縮小、打卡一筆不少、開放狀態不變；重跑結果相同", async () => {
+    const outcome = await inRollback(async tx => {
+      await tx.query(`UPDATE public.global_plans SET is_hidden = FALSE, end_date = '2027-03-31', name = '舊' WHERE id = $1`, [JAN]);
+      const id = await seedJanuary(tx, [["約書亞記", 1, 1, "2027-01-01T01:00:00Z"], ["撒母耳記上", 1, 1, "2027-01-02T01:00:00Z"]]);
+      await tx.exec(MIGRATION_SQL);
+      await tx.exec(MIGRATION_SQL);
+      return {
+        plans: await planRows(tx),
+        enrollment: (await rows(tx, `SELECT name, end_date::text, target_books, current_round FROM public.reading_plans WHERE id = $1`, [id]))[0],
+        logs: (await rows(tx, `SELECT count(*)::int AS n FROM public.reading_logs WHERE plan_id = $1`, [id]))[0].n
+      };
+    });
+    expect(outcome.plans.map(plan => plan.is_hidden)).toEqual([false, true, true]);
+    expect(outcome.enrollment).toEqual({
+      name: outcome.plans[0].name, end_date: "2027-01-31", target_books: ["約書亞記", "士師記", "路得記"], current_round: 1
+    });
+    expect(outcome.logs).toBe(2);
+  });
+
+  it("總表規則更新：同步跳過第 3 階段，三張計畫不變、沒有被刪", async () => {
+    const outcome = await inRollback(async tx => {
+      const before = await planRows(tx);
+      // 只留第 2、3 階段：其他階段不是這裡要看的，兩個都該被跳過
+      const stages = CHURCH_CAMPAIGN.stages.filter(stage => [2, 3].includes(stage.stageNo));
+      await tx.query(`UPDATE public.global_plans SET rules = $1::jsonb WHERE id = $2`, [JSON.stringify({ ...CHURCH_CAMPAIGN, stages }), MASTER]);
+      return { before, after: await planRows(tx) };
+    });
+    expect(outcome.after).toHaveLength(3);
+    expect(outcome.after).toEqual(outcome.before);
+  });
+
+  it("加入 2 月時把 1 月報名上的撒母耳記上搬過去（1 月已截止、2 月還沒開始也可以），保留時間與遍次", async () => {
+    const outcome = await inRollback(async tx => {
+      const january = await seedJanuary(tx, [
+        ["約書亞記", 1, 3, "2027-01-02T03:00:00Z"],
+        ["撒母耳記上", 1, 1, "2027-01-01T01:00:00Z"],
+        ["撒母耳記上", 1, 2, "2027-01-01T05:00:00Z"],
+        ["撒母耳記上", 2, 2, "2027-01-01T06:00:00Z"],
+        ["撒母耳記下", 1, 1, "2027-01-01T02:00:00Z"]
+      ], { round: 3 });
+      await tx.query(`UPDATE public.global_plans SET start_date = CURRENT_DATE - 35, end_date = CURRENT_DATE - 5 WHERE id = $1`, [JAN]);
+      await tx.query(`UPDATE public.global_plans SET is_hidden = FALSE, start_date = CURRENT_DATE + 3, end_date = CURRENT_DATE + 30 WHERE id = $1`, [FEB]);
+      const february = await join(tx, FEB);
+      const logs = await rows(tx, `SELECT plan_id, book, chapter, round, read_at FROM public.reading_logs WHERE plan_id IN ($1, $2) ORDER BY read_at`, [january, february]);
+      const [plan] = await rows(tx, `SELECT current_round, current_round_started_at FROM public.reading_plans WHERE id = $1`, [february]);
+      // 放行只在搬移的當下：之後一般寫入照樣擋
+      let blocked = null;
+      try {
+        await tx.query(`INSERT INTO public.reading_logs (user_id, plan_id, book, chapter) VALUES ($1, $2, '撒母耳記上', 9)`, [ids.member, february]);
+      } catch (error) { blocked = String(error.message); }
+      return { logs: logs.map(log => [log.plan_id === february ? "2月" : "1月", log.book, log.chapter, log.round, log.read_at.toISOString()]), plan, blocked };
+    });
+    expect(outcome.logs).toEqual([
+      ["2月", "撒母耳記上", 1, 1, "2027-01-01T01:00:00.000Z"],
+      ["1月", "撒母耳記下", 1, 1, "2027-01-01T02:00:00.000Z"],
+      ["2月", "撒母耳記上", 1, 2, "2027-01-01T05:00:00.000Z"],
+      ["2月", "撒母耳記上", 2, 2, "2027-01-01T06:00:00.000Z"],
+      ["1月", "約書亞記", 1, 3, "2027-01-02T03:00:00.000Z"]
+    ]);
+    expect(outcome.plan.current_round).toBe(2);
+    expect(outcome.plan.current_round_started_at.toISOString()).toBe("2027-01-01T05:00:00.000Z");
+    expect(outcome.blocked).toMatch(/campaign_stage_progress_not_open/);
+  });
+
+  it("沒有讀過撒母耳記的人加入 2 月：從第一遍開始，1 月的打卡不動", async () => {
+    const outcome = await inRollback(async tx => {
+      const january = await seedJanuary(tx, [["約書亞記", 1, 2, "2027-01-02T03:00:00Z"]], { round: 2 });
+      await tx.query(`UPDATE public.global_plans SET is_hidden = FALSE WHERE id = $1`, [FEB]);
+      const february = await join(tx, FEB);
+      return {
+        round: (await rows(tx, `SELECT current_round FROM public.reading_plans WHERE id = $1`, [february]))[0].current_round,
+        january: (await rows(tx, `SELECT count(*)::int AS n FROM public.reading_logs WHERE plan_id = $1`, [january]))[0].n
+      };
+    });
+    expect(outcome).toEqual({ round: 1, january: 1 });
+  });
+
+  it("鎖住的 2 月不能加入；帶隊的上一張是 1 月", async () => {
+    await expect(inRollback(tx => join(tx, FEB))).rejects.toThrow(/campaign_stage_not_open/);
+    const [previous] = await inRollback(tx => rows(tx, `SELECT public.previous_campaign_stage_plan_id($1) AS feb, public.previous_campaign_stage_plan_id($2) AS mar`, [FEB, MAR]));
+    expect(previous).toEqual({ feb: JAN, mar: FEB });
+  });
+
+  it("從 1、2 月建立大區梯次：自動編進該大區同一組，全教會那組不變；鐵獎的梯次不自動編組", async () => {
+    const outcome = await asService(async tx => {
+      const create = async source => (await rows(tx, `SELECT public.create_region_stage_cohort('大區 A', $1::uuid, '2027-02-01', '2027-02-28', TRUE, $2) AS result`, [source, ids.admin]))[0].result.planId;
+      const jan = await create(JAN);
+      const feb = await create(FEB);
+      const deut = await create("00000000-0000-0000-c126-000000202612");
+      const members = await rows(tx, `SELECT g.key, g.name, g.rules, m.plan_id, m.slot FROM public.plan_group_members m
+        JOIN public.plan_groups g ON g.id = m.group_id WHERE g.key LIKE 'r2warmup_church%' OR m.plan_id = $1 ORDER BY g.key, m.slot DESC`, [deut]);
+      return { jan, feb, members };
+    });
+    const church = outcome.members.filter(row => row.key === "r2warmup_church");
+    const region = outcome.members.filter(row => row.key !== "r2warmup_church");
+    expect(church).toHaveLength(3);
+    expect(region.map(row => [row.key, row.name, row.plan_id, row.slot]).sort((a, b) => a[3].localeCompare(b[3], "en"))).toEqual([
+      ["r2warmup_church:大區 A", "銅獎（大區 A）", outcome.feb, "撒母耳記上"],
+      ["r2warmup_church:大區 A", "銅獎（大區 A）", outcome.jan, "約書亞記、士師記、路得記"]
+    ].sort((a, b) => a[3].localeCompare(b[3], "en")));
+    expect(region[0].rules).toEqual(church[0].rules);
   });
 });
 
@@ -1190,7 +1352,8 @@ describe("計畫關聯資料表（plan_groups／source_plan_id，#639）", () =>
     const slots = ["出埃及記", "利未記", "民數記", "申命記"];
     expect(outcome.groups).toEqual([
       { key: "r1final_church", kind: "award", slots },
-      { key: "r1final_taoyuan", kind: "award", slots }
+      { key: "r1final_taoyuan", kind: "award", slots },
+      { key: "r2warmup_church", kind: "award", slots: ["約書亞記、士師記、路得記", "撒母耳記上", "撒母耳記下"] } // #822
     ]);
   });
 
@@ -1204,6 +1367,8 @@ describe("計畫關聯資料表（plan_groups／source_plan_id，#639）", () =>
       { id: CHURCH("10"), source: null },
       { id: CHURCH("11"), source: null },
       { id: CHURCH("12"), source: null },
+      { id: "00000000-0000-0000-c126-000000202702", source: null }, // #822
+      { id: "00000000-0000-0000-c126-000000202703", source: null },
       { id: TAOYUAN.出埃及記, source: CHURCH("09") },
       { id: TAOYUAN.利未記, source: CHURCH("10") },
       { id: TAOYUAN.民數記, source: CHURCH("11") },
@@ -1239,7 +1404,7 @@ describe("計畫關聯資料表（plan_groups／source_plan_id，#639）", () =>
   it("登入者只能讀、不能寫；anon 完全不能讀", async () => {
     const read = await as("authenticated", { sub: ids.memberAuth }, async tx =>
       (await tx.query(`SELECT count(*)::int AS n FROM public.plan_group_members`)).rows[0].n);
-    expect(read).toBe(8);
+    expect(read).toBe(11);
     await expect(as("authenticated", { sub: ids.memberAuth }, tx =>
       tx.query(`INSERT INTO public.plan_groups (key, kind, name) VALUES ('x', 'award', 'x')`)))
       .rejects.toThrow(/permission denied/);

@@ -5,7 +5,7 @@ import { isCampaignStageKind, isCanonicalCampaignStageKind } from "./data/campai
 import { segmentScheduleDaysForRoundCount, toLocalDateKey } from "./data/current-round-progress.mjs";
 import { digestChapterKeys, digestRoundLogs, isPlanReadingLogsLoaded } from "./data/reading-log-scope.mjs";
 import { HUMAN_AUDIO_COPY, SPEECH_MODES, normalizeSpeechMode } from "./modules/reader-human-audio.mjs";
-import { computeIronGroupStatus, getIronAwardGroups, pickGoverningIronGroup, presetKeyForPlanId } from "./data/plan-groups.mjs";
+import { computeAutoAwardStatuses, computeIronGroupStatus, countCompletedRounds, findAwardGroupForPlan, autoAwardRoundsCacheKey, getAutoAwardGroups, getIronAwardGroups, pickGoverningIronGroup, presetKeyForPlanId } from "./data/plan-groups.mjs";
 // 書卷展開與平均分配和伺服器的「教會原始日程」共用（#564）
 import { distributeChaptersAcrossDays, expandPlanBooksToChapters } from "../supabase/functions/_shared/progress/plan-schedule.mjs";
 import { isPersonalPlan } from "./data/personal-plans.mjs";
@@ -593,13 +593,13 @@ function getFirstRoundFinalSpec() {
 // 鐵獎分組裡的一張計畫目前完成幾遍：有 live 計畫就用 live 並回寫快取，否則用上次記住的值
 // （計畫輪替出 activePlans 後，已拿到的小徽章不會熄掉）。快取以 presetKey 為鍵（舊資料都是），
 // 查不到 presetKey 才用計畫 id。
-function readFirstRoundFinalSource(member) {
+function readFirstRoundFinalSource(member, cacheKeyFor = key => FIRST_ROUND_FINAL_STORAGE.bookRoundsPrefix + key) {
   const planId = String(member && member.planId || "");
   const presetKey = (member && member.presetKey) || presetKeyForPlanId(planId, state.globalPlans);
   const key = presetKey || planId;
   const plan = (planId && findActivePlanByKey(planId)) || (presetKey && findActivePlanByKey(presetKey)) || null;
   const live = plan ? planCompletedRounds(plan) : null;
-  const cacheKey = FIRST_ROUND_FINAL_STORAGE.bookRoundsPrefix + key;
+  const cacheKey = cacheKeyFor(key);
   if (live !== null) {
     try { localStorage.setItem(cacheKey, String(live)); } catch (_e) {}
   }
@@ -627,7 +627,7 @@ function getFirstRoundFinalStatus() {
   const defaultSeasonEndDate = (spec.length && spec[spec.length - 1].endDate) || "2026-12-31";
   const options = {
     spec, now: new Date(), defaultSynthesisDate, defaultSeasonEndDate, ironTierFromSum,
-    readSource: readFirstRoundFinalSource
+    readSource: member => readFirstRoundFinalSource(member)
   };
   const groupStatuses = getIronAwardGroups(state.planGroups).map(group => computeIronGroupStatus(group, options));
   const governing = pickGoverningIronGroup(groupStatuses)
@@ -669,6 +669,47 @@ function getFirstRoundFinalBookRounds(badgeId) {
   return m ? m.completedRounds : 0;
 }
 
+// ── 每個月都完成才自動點亮的獎（銅獎，#822）─────────────────────────────
+// 一格書卷名 → 要讀的章。格子名稱是「約書亞記、士師記、路得記」這種經卷清單。
+function autoAwardSlotChapters(slot) {
+  return expandPlanBooksToChapters(String(slot || "").split("、"), window.BIBLE_BOOKS);
+}
+
+// 還沒加入某個月、但拆月之前已經在同組另一張計畫讀完那幾卷（打卡還留在原本的報名上）→ 照樣算完成。
+function autoAwardRoundsFromGroupLogs(group, slot) {
+  const keys = [];
+  (group.members || []).forEach(member => {
+    const plan = findActivePlanByKey(member.planId);
+    if (!plan || !plan.id) return;
+    (state.readingLogs || []).forEach(log => {
+      if (log && log.plan_id === plan.id) keys.push(`${log.round || 1}_${log.book}_${log.chapter}`);
+    });
+    digestChapterKeys(state.readingLogDigest, plan.id).forEach(key => keys.push(key));
+  });
+  return keys.length ? countCompletedRounds(keys, autoAwardSlotChapters(slot)) : 0;
+}
+
+// 某階段每一組的進度；這個階段不是用這種方式發獎就回 null。
+function getAutoAwardStatuses(stageNo) {
+  const groups = getAutoAwardGroups(state.planGroups, stageNo);
+  if (!groups.length) return null;
+  const profileId = state.currentProfileId || (state.currentUser && state.currentUser.id);
+  return computeAutoAwardStatuses(groups, (member, slot, group) => {
+    const source = readFirstRoundFinalSource(member, key => autoAwardRoundsCacheKey(profileId, key));
+    return source.joined ? source.completedRounds : Math.max(source.completedRounds, autoAwardRoundsFromGroupLogs(group, slot));
+  });
+}
+
+// 卡片／詳情用：這張計畫所屬那組完成幾個月。earned 看任一組（徽章只有一個）。
+function getPlanAutoAwardStatus(plan) {
+  const stageNo = Number(plan && (plan.stageNo || (plan.campaignDefinition && plan.campaignDefinition.stageNo)) || 0);
+  const statuses = stageNo ? getAutoAwardStatuses(stageNo) : null;
+  if (!statuses) return null;
+  const group = findAwardGroupForPlan(plan, state.planGroups);
+  const own = statuses.find(status => group && status.groupKey === group.key) || statuses[0];
+  return { ...own, earned: statuses.some(status => status.completedRounds >= 1) };
+}
+
 function getCampaignStageCompletedRounds(stageNo) {
   const target = Number(stageNo || 0);
   const storageKey = `church_stage_completed_rounds_${target}`;
@@ -681,6 +722,10 @@ function getCampaignStageCompletedRounds(stageNo) {
     const st = getFirstRoundFinalStatus();
     return st.ironTier;
   }
+
+  // 銅獎（#822）：三個月都完成才算，遍數＝最少的那個月。
+  const autoStatuses = getAutoAwardStatuses(target);
+  if (autoStatuses) return Math.max(...autoStatuses.map(status => status.completedRounds));
 
   let liveCompletedRounds = null;
   (state.activePlans || []).forEach(plan => {
@@ -713,6 +758,8 @@ function getCampaignStageCurrentRound(stageNo) {
   if (target === 2) {
     return getFirstRoundFinalStatus().ironTier;
   }
+  const autoStatuses = getAutoAwardStatuses(target);
+  if (autoStatuses) return Math.max(1, ...autoStatuses.map(status => status.completedRounds));
   return (state.activePlans || []).reduce((maxRound, plan) => {
     if (!plan) return maxRound;
     const planStageNo = Number(plan.stageNo || (plan.campaignDefinition && plan.campaignDefinition.stageNo) || 0);
@@ -1019,6 +1066,7 @@ window.navigateToBadgeWall = function () {
 window.getBadgeMilestoneConfig = getBadgeMilestoneConfig;
 window.getBadgeProgressValue = getBadgeProgressValue;
 window.getCampaignStageCompletedRounds = getCampaignStageCompletedRounds;
+window.getPlanAutoAwardStatus = getPlanAutoAwardStatus;
 window.getCampaignStageCurrentRound = getCampaignStageCurrentRound;
 window.getBadgeStarState = getBadgeStarState;
 window.renderBadgeStars = renderBadgeStars;
@@ -2399,7 +2447,7 @@ function isCampaignStageLocked(plan) {
 }
 
 // 被鎖住的教會階段：是否還要出現在「探索計畫」（available-locked）而非完全隱藏。
-// 月度期末賽 4 張 = true；第三階段之後 = false（等管理員開放才現身）。
+// 月度期末賽 4 張、第三階段 3 張（#822）= true；第四階段之後 = false（等管理員開放才現身）。
 function isCampaignStageDiscoverableWhileLocked(plan) {
   if (!plan) return false;
   const def = plan.campaignDefinition;
