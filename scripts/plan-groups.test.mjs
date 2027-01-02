@@ -42,8 +42,8 @@ describe("分組表 → 分組清單", () => {
   it("鐵獎只能合成：分組裡的計畫、或獎名是鐵獎但還沒編組的梯次，都不由單張計畫發獎", () => {
     expect(isAwardedThroughGroup({ id: CHURCH_LEV }, null)).toBe(true);
     expect(isAwardedThroughGroup({ id: "new-cohort", awardName: "鐵獎", stageNo: 2 }, null)).toBe(true);
-    expect(isAwardedThroughGroup({ id: "stage-1", awardName: "銅獎", stageNo: 1 }, null)).toBe(false);
-    expect(DEFAULT_PLAN_GROUPS.every(group => group.members.length === 4)).toBe(true);
+    expect(isAwardedThroughGroup({ id: "stage-1", awardName: "磐石獎", stageNo: 1 }, null)).toBe(false);
+    expect(DEFAULT_PLAN_GROUPS.map(group => [group.key, group.members.length])).toEqual([["r1final_church", 4], ["r1final_taoyuan", 4], ["r2warmup_church", 3]]);
   });
 });
 
@@ -69,6 +69,12 @@ describe("重設一張月度期末賽不會收回鐵獎（cleanPlanAssociatedBad
     expect(store.get("church_stage_completed_rounds_2")).toBe("1");
     expect(store.has("church_r1final_rounds_church_r1final_2026_10")).toBe(false);
     expect(store.get("church_r1final_rounds_church_r1final_2026_09")).toBe("1");
+  });
+
+  it("銅獎每個月都要完成：重設其中一個月就收回銅獎，其他獎不動（#822）", () => {
+    store.set("unlocked_badges", JSON.stringify(["church_stage_award_2", "church_stage_award_3"]));
+    cleanPlanAssociatedBadges({ id: "row", globalPlanId: "00000000-0000-0000-c126-000000202702", presetKey: "church_stage_03_2027_02", stageNo: 3, awardName: "銅獎", planKind: "church_campaign_stage" }, null);
+    expect(JSON.parse(store.get("unlocked_badges"))).toEqual(["church_stage_award_2"]);
   });
 
   it("一般階段照舊清掉自己的階段獎", () => {

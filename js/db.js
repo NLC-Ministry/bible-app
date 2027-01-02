@@ -78,7 +78,9 @@ import {
   launchMemberHubContinue
 } from './login-onboarding-gate.mjs';
 import { isEmbeddedBrowser, markAutoSsoRedirect, maybeAutoRedirectToSso } from './login-auto-redirect.mjs';
+import { holdLoginButton, releaseLoginButton } from './login-button-busy.mjs';
 import { renderLoginExamEntry } from './login-exam-entry.mjs';
+import { cancelLineHandoff } from './login-handoff.mjs';
 import { clearPageLoginError, LOGIN_FLOW_STARTED_AT_KEY, setPageLoginError } from './login-retry-hint.mjs';
 import { rememberLoginMethod } from './login-method-memory.mjs';
 import { renderStandaloneLoginHint } from './standalone-login-hint.mjs';
@@ -612,11 +614,17 @@ const db = {
             .then(() => this.applyLoginOnboardingGate());
           return;
         }
+        // #820：主畫面 App 改用其他方式登入時，不再等 Safari 那一次；已經在前往登入頁就不再開始一次
+        cancelLineHandoff();
+        if (!holdLoginButton(btnNlcGate)) return;
         if (typeof authLaunch !== "undefined" && typeof authLaunch.startInteractiveAuth === "function") {
-          authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/", trigger: "button" });
+          const result = authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/", trigger: "button" });
+          // false＝登入模組還沒好，沒有要離開這一頁；其他情況都正在前往登入頁或外部瀏覽器
+          if (result === false) releaseLoginButton();
         } else if (typeof auth !== "undefined") {
           auth.login();
         } else {
+          releaseLoginButton();
           alert("NLC SSO 模組尚未載入，請重新整理頁面。");
         }
       });
@@ -1763,6 +1771,7 @@ const db = {
     state.isSupabaseMode = true;
 
     const btnNlcGate = document.getElementById("btn-gate-nlc-login");
+    releaseLoginButton();
     if (btnNlcGate) {
       btnNlcGate.disabled = false;
       btnNlcGate.style.opacity = "1";
@@ -5305,6 +5314,7 @@ const db = {
             state.activePlans.push(newPlanObj);
             state.activePlan = newPlanObj;
             localStorage.setItem("selected_plan_key", presetKey);
+            await this._loadCarriedSplitLogs(newPlanObj, preset);
           }
         }
       } catch (e) {
@@ -5371,6 +5381,34 @@ const db = {
       showToast(`成功預約加入 ${planName}！計畫將於 ${startDate} 開始。`);
     }
     return newPlanObj;
+  },
+
+  // 第三階段拆月（#822）：加入 2、3 月時，資料庫會把拆之前已讀的章節搬到這筆報名。
+  // 畫面上的打卡還掛在 1 月，重新抓這筆報名的打卡與遍數，進度才會馬上正確。抓不到就等下次開 App。
+  async _loadCarriedSplitLogs(plan, preset) {
+    if (Number(preset && preset.stageNo) !== 3 || !plan.id) return;
+    try {
+      const { data, error } = await state.supabase
+        .from("reading_logs")
+        .select("id, user_id, plan_id, book, chapter, round, read_at")
+        .eq("user_id", state.currentUser.id)
+        .eq("plan_id", plan.id);
+      if (error) throw error;
+      if (!Array.isArray(data) || data.length === 0) return;
+      // 遍數與起始時間資料庫已經算好；沒帶回來的話，之後補正遍數會把起始時間存成空的。
+      const { data: enrollment, error: enrollmentError } = await state.supabase
+        .from("reading_plans")
+        .select("id, current_round, current_round_started_at")
+        .eq("id", plan.id)
+        .single();
+      if (enrollmentError) throw enrollmentError;
+      plan.currentRound = enrollment.current_round || 1;
+      plan.currentRoundStartedAt = enrollment.current_round_started_at || null;
+      const movedIds = new Set(data.map(log => log.id));
+      state.readingLogs = (state.readingLogs || []).filter(log => !movedIds.has(log.id)).concat(data);
+    } catch (error) {
+      console.warn("Carried reading logs were not loaded:", error);
+    }
   },
 
   async joinPlan(name, startDate, endDate, books, key, scheduleSettings = null) {

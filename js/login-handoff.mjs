@@ -4,6 +4,7 @@
 // 登入卡只有這裡會啟動、輪詢、停止：standalone-login-hint.mjs 每次畫登入卡都呼叫 renderLineHandoff，
 // 不是登入畫面時呼叫 stopLineHandoff。
 import { clearPendingLogout } from "./auth/app-ticket.mjs";
+import { isLoginButtonHeld } from "./login-button-busy.mjs";
 
 export const HANDOFF_URL = "/api/auth/handoff";
 // 按下之後記著進行中的這一組：App 被系統關掉重開時還能繼續。挑戰值不是憑證，密鑰在 HttpOnly cookie。
@@ -11,6 +12,10 @@ export const HANDOFF_PENDING_KEY = "nlc_login_handoff";
 export const POLL_INTERVAL_MS = 3000;
 export const MAX_POLLS = 40;
 export const NOT_OPENED_MS = 4000;
+// 連按只開一次 Safari（#820）
+export const REOPEN_GUARD_MS = 1500;
+// 換帳號時留給下一次登入的標記（同 auth.js 的 SIGN_IN_PROMPT_KEY）；在 Safari 登入本來就會顯示登入頁
+const SIGN_IN_PROMPT_KEY = "nlc_auth_sign_in_prompt";
 const REQUEST_TIMEOUT_MS = 8000;
 // 伺服器剩 30 分鐘以上會沿用同一組；登入卡開著很久就再要一次。
 const REFRESH_REMAINING_MS = 25 * 60 * 1000;
@@ -24,7 +29,7 @@ const DEFAULT_COPY = {
   preparing: "正在準備，請稍等一下。",
   ready: "準備好了，請再按一次「用 LINE 登入」。",
   code: "核對數字：",
-  waiting: "請在 Safari 登入。看到同樣的數字就按「是」，再回到這裡，會自動登入。",
+  waiting: "請在剛打開的瀏覽器登入。看到同樣的數字就按「是」，再回到這裡，會自動登入。",
   reopen: "重新打開 Safari",
   expired: "剛才的登入已經過期，請再按一次「用 LINE 登入」。",
   inactive: "這個帳號目前無法使用聖經速讀，請聯繫教會同工。",
@@ -37,6 +42,8 @@ let starting = null;
 let pollTimer = null;
 let openTimer = null;
 let claiming = false;
+let claimRequest = null; // 進行中的領取，改用其他方式登入時中斷
+let openedAt = 0;
 let polls = 0;
 let view = null;
 let listening = false;
@@ -61,8 +68,7 @@ function writePending(storage, value) {
   }
 }
 
-async function post(action) {
-  const controller = new AbortController();
+async function post(action, controller = new AbortController()) {
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const response = await fetch(HANDOFF_URL, {
@@ -116,6 +122,21 @@ export function stopLineHandoff(loginGate) {
   loginGate?.classList?.remove("login-gate--line-handoff");
 }
 
+/**
+ * 會友改按「用其他方式登入」（#820）：不再等 Safari 那一次。進行中的領取要中斷，
+ * 不然晚回來的結果會重新載入頁面，打斷正要前往的登入頁。
+ */
+export function cancelLineHandoff() {
+  if (!view?.pending) return;
+  stopTimers();
+  claimRequest?.abort();
+  run += 1;
+  openedAt = 0;
+  Object.assign(view, { pending: false, notice: "" });
+  writePending(view.storage, null);
+  paintIdle();
+}
+
 // 一開始只有「用 LINE 登入」一個按鈕，沒有說明；按了之後（waiting）才出現核對數字和下一步。
 // handoff 是 null＝登入連結還沒拿到，按鈕先給會友看，按了再處理（onOpen）。
 function paint(handoff, { waiting = false, status = "", fallback = false } = {}) {
@@ -139,11 +160,17 @@ function paint(handoff, { waiting = false, status = "", fallback = false } = {})
   box.classList.remove("hidden");
   fallbackEl?.classList.toggle("hidden", !fallback);
   loginGate.classList.add("login-gate--line-handoff");
-  if (button) button.textContent = copy.other;
+  // 正在前往登入頁時不要蓋掉「正在前往會員中心…」（#820）
+  if (button && !isLoginButtonHeld()) button.textContent = copy.other;
 }
 
 function onOpen(event) {
   if (!view) return;
+  // 已經按了「用其他方式登入」、正在前往登入頁：不要同時又開始 Safari 那一次（#820）
+  if (isLoginButtonHeld()) {
+    event.preventDefault();
+    return;
+  }
   const { handoff, storage } = view;
   if (!handoff) {
     // 連結還沒拿到：等拿到才開得了 Safari，而且要會友再按一次（自動開會被 iPhone 擋）
@@ -159,6 +186,11 @@ function onOpen(event) {
     void restart(getCopy().expired);
     return;
   }
+  if (Date.now() - openedAt < REOPEN_GUARD_MS) {
+    event.preventDefault();
+    return;
+  }
+  openedAt = Date.now();
   // 會友自己按登入：上次沒撤銷成功的登出不用再補（同 auth.startInteractiveLogin）
   clearPendingLogout(storage);
   writePending(storage, handoff);
@@ -176,6 +208,7 @@ async function restart(notice) {
   if (!view) return;
   writePending(view.storage, null);
   ready = null;
+  openedAt = 0;
   Object.assign(view, { pending: false, tapped: false, failed: false, notice });
   stopTimers();
   await showReady();
@@ -217,11 +250,19 @@ async function claim() {
   const { storage } = view;
   claiming = true;
   polls += 1;
-  const body = await post("claim");
+  claimRequest = new AbortController();
+  const { signal } = claimRequest;
+  const answer = await post("claim", claimRequest);
+  const body = signal.aborted ? null : answer;
+  claimRequest = null;
   claiming = false;
   // 登入 cookie 已經換好：登入卡還開著（中途重畫過也算）就重新載入進 App
   if (body?.state === "signed_in" || body?.state === "already_signed_in") {
     writePending(storage, null);
+    // 只有這次真的領到才清；already_signed_in 可能是還沒登出成功的舊帳號
+    if (body.state === "signed_in") {
+      try { storage.removeItem(SIGN_IN_PROMPT_KEY); } catch (_) { /* 下次登入多顯示一次登入頁而已 */ }
+    }
     stopTimers();
     if (view && !view.loginGate.classList.contains("hidden")) view.reload();
     return;

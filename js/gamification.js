@@ -3,7 +3,7 @@
 const _stageAwardBadges = (typeof window.createChurchCampaignStageDefinitions === "function"
   ? window.createChurchCampaignStageDefinitions()
   : [])
-  // stageNo 2 現在展開成 4 張月度計畫 → 會產生 4 個一樣的 church_stage_award_2；依 stageNo 去重。
+  // stageNo 2、3 展開成每月一張計畫 → 會產生好幾個一樣的 church_stage_award_N；依 stageNo 去重。
   .reduce((acc, stage) => {
     const no = Number(stage.stageNo);
     if (acc.seen.has(no)) return acc;
@@ -13,10 +13,12 @@ const _stageAwardBadges = (typeof window.createChurchCampaignStageDefinitions ==
       title: stage.awardName,
       description: no === 2
         ? "完成 出埃及記＋利未記＋民數記＋申命記（各一遍）→ 賽季結束後在徽章牆合成鐵獎"
+        : no === 3
+        ? "第二輪熱身賽每個月的計畫都完成一遍，自動點亮"
         : "完成「" + stage.name + "」讀經計畫",
       triggerText: no === 2
         ? "四卷遍數加總：每 2 遍 1 顆星（上限 5）→ 每 3 遍 1 顆鑽石（上限 3）→ 每 4 遍 1 個皇冠（上限 3）"
-        : "完成1~5遍點亮1~5顆星；完成6~8遍獲得1~3顆鑽石；完成9~10+遍獲得1~3個皇冠至尊榮譽",
+        : (no === 3 ? "以遍數最少的那個月計算：" : "") + "完成1~5遍點亮1~5顆星；完成6~8遍獲得1~3顆鑽石；完成9~10+遍獲得1~3個皇冠至尊榮譽",
       iconKey: "award",
       campaignStageNo: no
     });

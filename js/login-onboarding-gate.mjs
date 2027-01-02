@@ -2,6 +2,7 @@ import {
   detectAuthenticationEnvironment,
   shouldGateInteractiveAuth
 } from "./auth-environment.js";
+import { releaseLoginButton } from "./login-button-busy.mjs";
 import { renderLoginExamEntry } from "./login-exam-entry.mjs";
 import { renderLoginRetryHint } from "./login-retry-hint.mjs";
 import { renderStandaloneLoginHint } from "./standalone-login-hint.mjs";
@@ -110,6 +111,7 @@ export function applyLoginGateView({
   storage,
 } = {}) {
   const copy = getLoginGateCopy(block, { hasTokens, returnedFromHub });
+  releaseLoginButton();
   // #789：已經登入、只是會員資料沒過的人，有開放中的考試時可以直接考。
   void renderLoginExamEntry(loginGate, { visible: Boolean(copy.examEntry) });
   if (copy.enterApp) {

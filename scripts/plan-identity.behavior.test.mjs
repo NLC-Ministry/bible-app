@@ -166,6 +166,47 @@ describe("有同名個人計畫時加入教會計畫", () => {
   });
 });
 
+describe("第三階段拆月：加入 2 月時帶回資料庫搬過來的打卡（#822）", () => {
+  it("1 月名下的撒母耳記上改掛到 2 月，遍數、起始時間、進度馬上正確，不會回存成空的", async () => {
+    const january = stages.find(item => item.presetKey === "church_stage_03");
+    const february = stages.find(item => item.presetKey === "church_stage_03_2027_02");
+    const startedAt = "2027-01-01T05:00:00Z";
+    await load([stageRow(january), stageRow(february)], []);
+    const logs = [1, 2].flatMap(round => Array.from({ length: 31 }, (_, i) => (
+      { id: `log-${round}-${i}`, user_id: ME, plan_id: "jan-row", book: "撒母耳記上", chapter: i + 1, round, read_at: startedAt })));
+    state.readingLogs = [...logs, { id: "josh", user_id: ME, plan_id: "jan-row", book: "約書亞記", chapter: 1, round: 1, read_at: startedAt }];
+    const updates = [];
+    let inserted = null;
+    state.supabase = {
+      from: table => {
+        let isInsert = false;
+        const query = {
+          select: () => query,
+          eq: () => query,
+          or: async () => ok([]),
+          insert: payload => { inserted = payload; isInsert = true; return query; },
+          update: payload => { updates.push(payload); return query; },
+          single: async () => ok(isInsert ? { ...inserted, id: ENROLLED, current_round: 1 }
+            : { id: ENROLLED, current_round: 2, current_round_started_at: startedAt }),
+          then: resolve => resolve(ok(table === "reading_logs" ? logs.map(log => ({ ...log, plan_id: ENROLLED })) : null))
+        };
+        return query;
+      }
+    };
+    vi.spyOn(window.db, "getCurrentDbUser").mockResolvedValue({ id: ME });
+    vi.spyOn(window.db, "saveLocalUserStats").mockImplementation(() => {});
+    globalThis.loader = { show: () => {}, hide: () => {} };
+    globalThis.updateDashboardView = () => {};
+    globalThis.appRouter = { switchTab: async () => {} };
+
+    const joined = await window.db.joinPresetPlan(february.presetKey);
+    expect(joined).toMatchObject({ id: ENROLLED, currentRound: 2, currentRoundStartedAt: startedAt, progress: 100 });
+    expect(state.readingLogs.filter(log => log.plan_id === ENROLLED)).toHaveLength(62);
+    expect(state.readingLogs.filter(log => log.plan_id === "jan-row").map(log => log.id)).toEqual(["josh"]);
+    expect(updates.every(payload => payload.current_round_started_at === startedAt)).toBe(true);
+  });
+});
+
 describe.each([["Asia/Taipei", -480], ["America/New_York", 300]])("每週讀經安排的讀經日檢查：%s", (zone, offset) => {
   beforeAll(() => { process.env.TZ = zone; });
 

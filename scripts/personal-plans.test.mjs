@@ -128,6 +128,8 @@ const ONE_PERSON_SUPPORT_VIEW = [
   "_admin_api_section_items",
   // 合併重複帳號（#655）：把同一位會友兩個帳號的計畫（含個人計畫）整批搬到一起，不是排行或統計
   "admin_merge_profiles",
+  // 第三階段拆月（#822）：會友加入 2、3 月時，只搬他自己 1 月那張教會計畫的打卡，不是排行或統計
+  "carry_split_stage_logs",
   // 找回計畫（#664）：只看這個帳號有沒有任何計畫（含個人計畫），不是排行或統計
   "account_recovery_target_refusal"
 ];

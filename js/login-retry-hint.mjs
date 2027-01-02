@@ -4,6 +4,7 @@
 //
 // 開始時間由 auth._redirectToAuthorization 記（找回計畫的登入不記），和其他登入流程暫存一起
 // 由 _clearFlowState 清掉：登入成功、失敗、登出、再按一次登入都會清。
+import { releaseLoginButton } from "./login-button-busy.mjs";
 import { isIosHomeScreenApp, renderStandaloneLoginHint } from "./standalone-login-hint.mjs";
 
 export const LOGIN_FLOW_STARTED_AT_KEY = "nlc_auth_flow_started_at"; // 同 auth.js 的 keys.flowStartedAt
@@ -94,6 +95,7 @@ export function renderLoginRetryHint(loginGate, { visible = true, nav, ...option
  */
 export function refreshLoginRetryHint(loginGate, options = {}) {
   if (!loginGate || loginGate.classList.contains("hidden")) return;
+  releaseLoginButton();
   const button = loginGate.querySelector("#btn-gate-nlc-login");
   const mode = button && button.dataset ? button.dataset.loginGateMode : "";
   renderLoginRetryHint(loginGate, { ...options, visible: !mode || mode === "sso" });
