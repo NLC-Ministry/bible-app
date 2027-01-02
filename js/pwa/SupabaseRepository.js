@@ -22,6 +22,12 @@ export class SupabaseRepository extends EventTarget {
     this.cacheStore = cacheStore;
   }
 
+  // 同一張表、同一份快取，換成指定的 client 送（補送離線紀錄用，#826）
+  withClient(client) {
+    const { table, cacheClient, cacheStore } = this;
+    return new SupabaseRepository({ table, clientProvider: () => client, cacheClient, cacheStore });
+  }
+
   async fetch({ cacheKey, query, onData = null, pageSize = DEFAULT_PAGE_SIZE } = {}) {
     if (typeof query !== "function") throw new TypeError("fetch requires a query callback.");
     const cached = cacheKey ? await this.readCache(cacheKey) : null;

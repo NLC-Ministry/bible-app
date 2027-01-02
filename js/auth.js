@@ -11,6 +11,7 @@ import {
   serializeAuthContinuation
 } from "./auth-continuation.mjs";
 import { createSessionExpiredError } from "./copy/auth-messages.mjs";
+import { stashBadgeRecords } from "./data/badge-records.mjs";
 import {
   BOOT_FETCH_TIMEOUT_MS,
   TOKEN_HARD_TIMEOUT_MS,
@@ -1179,6 +1180,10 @@ const auth = {
     localStorage.removeItem("bible_highlights");
     localStorage.removeItem("bible_highlight_timestamps");
     localStorage.removeItem("bible_highlights_owner");
+    // 姓名、牧區、小組的開機快照，和獎章紀錄（#826）。獎章依帳號收起來，本人再登入時放回。
+    localStorage.removeItem("cached_user_profile");
+    localStorage.removeItem("user_profile");
+    try { stashBadgeRecords(localStorage); } catch (_) {}
     // 開機快照（#630）：下一個登入的人不能先看到這個人的首頁
     try { await window.db?.clearBootSnapshot?.(); } catch (_) {}
     try { sessionStorage.removeItem("plan_elig_hub_verified"); } catch (_) {}

@@ -10,6 +10,7 @@ import {
   buildBootSnapshot,
   isUsableBootSnapshot
 } from './data/boot-snapshot.mjs';
+import { claimBadgeRecords } from './data/badge-records.mjs';
 import { HIGHLIGHTS_MERGED_EVENT, highlightKey, mergeServerHighlights } from './data/highlight-merge.mjs';
 import { fetchAllRows, isUuid, quotePostgrestValue } from './data/db-query-helpers.mjs';
 import { serverOrgFromProfile } from './data/profile-org-display.mjs';
@@ -21,6 +22,7 @@ import {
   rosterSummaryProfile,
   rosterSummaryStats
 } from './data/plan-stats-roster-summary.mjs';
+import { bearerBelongsTo } from './pwa/offline-replay-owner.mjs';
 import { isPlanProgressLocked } from './data/plan-progress-availability.mjs';
 import { pastoralZoneRequiredMessage, retryAfterMemberHubSync } from './data/pastoral-zone-gate.mjs';
 import { PLAN_CHECKIN_CLOSED_CODE, isPlanCheckInClosed, isPlanCheckInClosedForEveryone, isPlanMakeupOpen, normalizeGraceDays } from './data/plan-checkin-window.mjs';
@@ -871,7 +873,8 @@ const db = {
     return supabase.createClient(cfg.url, cfg.anonKey, options);
   },
 
-  createNlcDataClient() {
+  // onlyAs：這個 client 只准用這個人的憑證送（補送離線紀錄用，#826），換票重送時也會再核對。
+  createNlcDataClient({ onlyAs = null } = {}) {
     const cfg = state.supabaseConfig || {};
     const callEdge = async (request) => {
       if (typeof auth === "undefined") throw new Error("NLC auth client is missing.");
@@ -879,6 +882,9 @@ const db = {
       const isReadRequest = !request.action || request.action === "select" || request.action === "batch";
       const send = async (forceRefresh = false) => {
         const accessToken = await auth.getValidAccessToken(forceRefresh);
+        if (onlyAs && !bearerBelongsTo(auth, accessToken, onlyAs)) {
+          throw new Error("Offline operation belongs to another member");
+        }
         const startedAt = performance.now();
         const url = cfg.url.replace(/\/+$/, "") + "/functions/v1/nlc-data";
         const init = {
@@ -1143,6 +1149,25 @@ const db = {
   // 而且目前用的就是這個 client 才沿用；換人、認不出身分、state.supabase 被換掉都建新的，
   // 共用結果不可能跨帳號。登出一定整頁重載，這裡不用處理。
   _heldNlcClient: null,
+  // 補送離線紀錄用的 client（#826）。本機開發的一般 Supabase 登入沒有換票問題，照用原本的。
+  createReplayClient(owner) {
+    return this._heldNlcClient?.client && this._heldNlcClient.client === state.supabase
+      ? this.createNlcDataClient({ onlyAs: owner })
+      : state.supabase;
+  },
+
+  // 晚到的回應還能不能用（#826）：這一頁、這台裝置現在都還是同一個人登入。
+  // 登入標記在 localStorage，別的分頁登出或換人也看得到。
+  // loadedAs：開始載入時的登入身分（_identitySubject），舊的 Logto 登入靠它比對。
+  _isStillSignedInAs(profileId, loadedAs = undefined) {
+    if (state.currentProfileId !== profileId) return false;
+    if (typeof auth === "undefined" || typeof auth.isLoggedIn !== "function") return true;
+    if (!auth.isLoggedIn()) return false;
+    const subject = String(this._identitySubject() || "");
+    if (subject.startsWith("profile:")) return subject === `profile:${profileId}`;
+    return loadedAs === undefined || subject === loadedAs; // 舊的 Logto 登入：跟開始載入時是同一個帳號
+  },
+
   useNlcDataClient(profileId) {
     const subject = this._identitySubject();
     const owner = subject && profileId ? `${subject}|${profileId}` : null;
@@ -1214,6 +1239,35 @@ const db = {
 
   applyNlcProfile(profile, lockedFields = null) {
     if (!profile) return;
+    const incomingName = typeof getDisplayName === "function" ? getDisplayName(profile) : String(profile.name || "").trim();
+    try {
+      claimBadgeRecords(localStorage, { id: profile.id, name: incomingName });
+    } catch (error) {
+      console.warn("[Badges] Saved records could not be restored.", error);
+    }
+    // 沒按登出就換人登入（登入過期後別人登入，#826）：畫面狀態可能還是上一個人的快照，
+    // 下面「新資料沒給就保留原值」會把他的牧區、小組留給新的人，所以先清掉。
+    // 更新前的快照沒記 id，改看還沒被覆寫的身分快照是誰。
+    let previousId = state.currentUser.id || state.currentUser.profile_id;
+    try { previousId ||= parseOfflineIdentity(localStorage.getItem(OFFLINE_IDENTITY_KEY))?.profile?.id; } catch (_) {}
+    if (previousId && previousId !== profile.id) {
+      ["name", "great_region", "pastoral_zone", "small_group", "managed_regions", "managed_zones", "managed_groups",
+        "email", "phone", "avatar_url"].forEach(key => { state.currentUser[key] = ""; });
+      state.currentUser.server_org = null;
+      state.currentUser.account_created_at = null;
+      // 計畫和打卡也是上一個人的：留著的話，獎章牆會把他的遍數記成新登入的人的
+      state.activePlans = [];
+      state.activePlan = null;
+      state.ownPlansLoaded = false;
+      state.readingLogs = [];
+      state.readingLogScope = null;
+      state.readingLogDigest = null;
+      // 裝置上的離線快照也是：不清的話，新的人載入完成前斷線重開，會讀到上一個人的計畫
+      try {
+        ["cached_user_profile", "active_reading_plans", "reading_logs", "reading_log_digest", "reading_log_scope", "selected_plan_key"]
+          .forEach(key => localStorage.removeItem(key));
+      } catch (_) {}
+    }
     state.currentProfileId = profile.id;
     state.currentUser.id = profile.id;
     state.currentUser.name = (typeof getDisplayName === "function"
@@ -1323,6 +1377,8 @@ const db = {
     // retry button did, so that coupling turned transient network hiccups
     // into full silent logouts. Let auth decide on its own whether the
     // token actually needs refreshing.
+    const signedInAs = () => (auth.isLoggedIn() ? auth.getIdentitySubject?.() || "" : null);
+    const requestedFor = signedInAs();
     const accessToken = await auth.getValidAccessToken(false);
     // #738：用新登入時不送舊的 id_token（舊 token 啟用時已清；萬一還在也可能是另一個帳號）
     const appSessionActive = typeof auth.isAppSessionActive === "function" && auth.isAppSessionActive();
@@ -1348,6 +1404,8 @@ const db = {
     }, BOOT_FETCH_TIMEOUT_MS);
 
     const payload = await response.json().catch(() => ({}));
+    // 等回應時登出或換人了（#826）：這份是上一個人的，不能再寫回裝置或套到畫面
+    if (signedInAs() !== requestedFor) return null;
     // #738：Edge Function 還不收短效票（沒設公鑰）：整個退回舊路徑，有舊 token 就用它重送一次。
     if (payload?.error === "app_ticket_not_configured" && !retriedWithLegacy) {
       if (auth.handleAppTicketUnsupported?.()) return this._requestNlcSession({ retriedWithLegacy: true });
@@ -1382,6 +1440,9 @@ const db = {
       syncErr.status = response.status;
       throw syncErr;
     }
+
+    // 手上的舊票還是上一個人的、裝置已經換人登入（別的分頁）：回來的是上一個人的資料
+    if (payload.profile?.id && requestedFor?.startsWith("profile:") && requestedFor !== `profile:${payload.profile.id}`) return null;
 
     // #738：第一次用短效票同步成功＝新登入整條路都通了，舊版的 Logto token 可以清掉
     if (payload.session_source === "app_ticket") auth.retireLegacyTokens?.();
@@ -2129,7 +2190,9 @@ const db = {
   // loadUserData 抓完資料之後的套用段。開機快照（#630）也走這裡，畫面用的計畫／進度
   // 組法只有一份。fromSnapshot：資料來自本機上次的快照，不寫回任何快取、不算獎章——
   // 那些等背景這次的網路資料回來、再跑一次這裡時才做。
-  async _applyLoadedUserData(user, { globalPlansResult, profileResult, plansResult, bootLogs }, { skipReadingLogs = false, fromSnapshot = false } = {}) {
+  async _applyLoadedUserData(user, { globalPlansResult, profileResult, plansResult, bootLogs }, { skipReadingLogs = false, fromSnapshot = false, loadedAs = undefined } = {}) {
+    // 載入途中登出或換人（#826）：這份是上一個人的，不能再套用，也不能寫回這台裝置
+    if (user.oidc && !this._isStillSignedInAs(user.id, loadedAs)) return false;
     // 網路資料一旦套用過，就不再讓開機快照蓋上去（快照讀得比網路慢的極端情況）
     if (!fromSnapshot) this._liveUserDataApplied = true;
     const logsResult = bootLogs ? bootLogs.logsResult : { data: [], error: null };
@@ -2186,7 +2249,9 @@ const db = {
     // 1. Load / sync profile
     if (!user.oidc) {
       // Standard Supabase auth: load profile from our profiles table
+      state.currentUser.id = user.id; // 離線紀錄用它記是誰做的（#826）
       const profile = profileResult.data;
+      try { claimBadgeRecords(localStorage, { id: user.id, name: profile?.name }); } catch (_) {}
       if (profile) {
         state.currentUser.name = profile.name;
         state.currentUser.great_region = profile.great_region;
@@ -2395,6 +2460,7 @@ const db = {
     try {
       if (state.currentUser && state.currentUser.name) {
         localStorage.setItem("cached_user_profile", JSON.stringify({
+          profile_id: user.id,
           name: state.currentUser.name,
           great_region: state.currentUser.great_region,
           pastoral_zone: state.currentUser.pastoral_zone,
@@ -2480,6 +2546,7 @@ const db = {
       }
 
       if (user) {
+        const loadedAs = String(this._identitySubject() || "");
         // 💡 效能優化：平行化載入 global_plans, profiles, reading_plans、highlights。
         // global_plans + profiles + reading_plans 併成 nlc-data 的一個 batch 請求
         // （一次 Logto 驗證、一次往返）。三張都不會超過 supabase-js 無 limit 時的
@@ -2530,7 +2597,7 @@ const db = {
         const [bootLogs] = await Promise.all([bootLogsRequest, planGroupsRequest]);
         const loaded = await this._applyLoadedUserData(user, {
           globalPlansResult: globalPlans, profileResult, plansResult, bootLogs
-        }, { skipReadingLogs });
+        }, { skipReadingLogs, loadedAs });
         // 排在套用之後：換人時要先清掉上一位的本機標註，才能併這一位的。
         if (highlightsRead) void this._mergeHighlightsWhenReady(user, highlightsRead);
         return loaded;
@@ -4227,12 +4294,12 @@ const db = {
     return key ? messages[key] : "目前無法載入小測驗資料，請稍後再試。";
   },
 
-  async _callQuizRpc(functionName, args = {}) {
+  async _callQuizRpc(functionName, args = {}, client = state.supabase) {
     if (!state.isSupabaseMode || !state.supabase) {
       return { success: false, message: "登入後才能使用小測驗。" };
     }
     try {
-      const { data, error } = await state.supabase.rpc(functionName, args);
+      const { data, error } = await client.rpc(functionName, args);
       if (error) {
         // Only message/code/status — never `details`/`hint`, which can echo
         // back constraint names or row-level context from Postgrest.
@@ -4274,20 +4341,20 @@ const db = {
   // 逐題送出（取代 submitDailyQuiz 整份一次送出）：每次呼叫只帶一題，
   // 同一題重送會覆蓋舊值，適合搭配離線佇列重試。回傳這一題對不對，
   // 不是整份成績——成績要等 finalizeDailyQuizAttempt 才會結算。
-  async submitDailyQuizAnswer(publicationId, questionId, response, timeSpentSeconds = null) {
+  async submitDailyQuizAnswer(publicationId, questionId, response, timeSpentSeconds = null, client = undefined) {
     return this._callQuizRpc("daily_quiz_submit_answer", {
       p_publication_id: publicationId,
       p_question_id: questionId,
       p_response: response,
       p_time_spent_seconds: Number.isFinite(timeSpentSeconds) ? Math.round(timeSpentSeconds) : null
-    });
+    }, client);
   },
 
   // 所有題目都送出後呼叫，結算分數並標記完成；本身不帶任何題目內容。
-  async finalizeDailyQuizAttempt(publicationId) {
+  async finalizeDailyQuizAttempt(publicationId, client = undefined) {
     return this._callQuizRpc("daily_quiz_finalize_attempt", {
       p_publication_id: publicationId
-    });
+    }, client);
   },
 
   // 會友端「我的測驗」小測驗分頁：只回傳呼叫者自己的分數與作答時間（不再有 PR）。

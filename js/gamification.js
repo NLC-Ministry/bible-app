@@ -1,4 +1,5 @@
 // Bible Speed Reading Gamification: Achievements, Fireworks, and Honor Badges
+import { ownBadgeStorage } from "./data/badge-records.mjs";
 
 const _stageAwardBadges = (typeof window.createChurchCampaignStageDefinitions === "function"
   ? window.createChurchCampaignStageDefinitions()
@@ -59,8 +60,8 @@ function recordBadgeUnlockDate(badgeId) {
   const level = BADGE_UNLOCK_LEVELS[badgeId];
   if (!level) return;
   const key = `date_unlocked_${badgeId}_lvl_${level}`;
-  if (!localStorage.getItem(key)) {
-    localStorage.setItem(key, formatBadgeUnlockDate());
+  if (!ownBadgeStorage().getItem(key)) {
+    ownBadgeStorage().setItem(key, formatBadgeUnlockDate());
   }
 }
 
@@ -72,7 +73,9 @@ function refreshBadgeSurfaces() {
 
 // Check achievements and trigger popup if newly unlocked
 async function checkAchievements(silent = false) {
-  const unlocked = JSON.parse(localStorage.getItem("unlocked_badges") || "[]");
+  const storage = ownBadgeStorage();
+  if (storage !== localStorage) return; // 裝置上是另一個人的紀錄，這一頁不判斷也不跳通知（#826）
+  const unlocked = JSON.parse(storage.getItem("unlocked_badges") || "[]");
   const newlyUnlocked = [];
 
   ACHIEVEMENTS.forEach(badge => {
@@ -81,7 +84,7 @@ async function checkAchievements(silent = false) {
       : { level: unlocked.includes(badge.id) ? 1 : 0 };
     for (let star = 1; star <= stateInfo.level; star++) {
       const dateKey = `date_unlocked_${badge.id}_lvl_${star}`;
-      if (!localStorage.getItem(dateKey)) localStorage.setItem(dateKey, formatBadgeUnlockDate());
+      if (!storage.getItem(dateKey)) storage.setItem(dateKey, formatBadgeUnlockDate());
     }
     if (stateInfo.level > 0 && !unlocked.includes(badge.id)) newlyUnlocked.push(badge.id);
   });
@@ -92,17 +95,17 @@ async function checkAchievements(silent = false) {
   }
 
   const updatedUnlocked = [...new Set([...unlocked, ...newlyUnlocked])];
-  localStorage.setItem("unlocked_badges", JSON.stringify(updatedUnlocked));
+  storage.setItem("unlocked_badges", JSON.stringify(updatedUnlocked));
   newlyUnlocked.forEach(function (badgeId, index) {
     if (silent) {
-      localStorage.setItem(`notified_${badgeId}`, "true");
-      localStorage.setItem(`${badgeId}_unlocked`, "true");
+      storage.setItem(`notified_${badgeId}`, "true");
+      storage.setItem(`${badgeId}_unlocked`, "true");
     } else {
       if (index === 0 && typeof window.triggerBadgeUnlockNotification === "function") {
         const badge = ACHIEVEMENTS.find(item => item.id === badgeId);
         if (badge) window.triggerBadgeUnlockNotification(badgeId, badge.title);
       } else {
-        localStorage.setItem(`notified_${badgeId}`, "true");
+        storage.setItem(`notified_${badgeId}`, "true");
       }
     }
   });
@@ -219,15 +222,15 @@ window.triggerBadgeUnlockNotification = function(badgeId) {
   if (!badge) {
     return { ok: false, status: 404, error: "badge_not_found" };
   }
-  const hasNotified = localStorage.getItem(`notified_${badgeId}`) === "true";
+  const hasNotified = ownBadgeStorage().getItem(`notified_${badgeId}`) === "true";
   if (hasNotified) return { ok: true, alreadyNotified: true, badge };
 
   const isDark = state.theme === "dark" || document.body.classList.contains("dark-theme");
 
-  const unlocked = JSON.parse(localStorage.getItem("unlocked_badges") || "[]");
+  const unlocked = JSON.parse(ownBadgeStorage().getItem("unlocked_badges") || "[]");
   if (!unlocked.includes(badgeId)) {
     unlocked.push(badgeId);
-    localStorage.setItem("unlocked_badges", JSON.stringify(unlocked));
+    ownBadgeStorage().setItem("unlocked_badges", JSON.stringify(unlocked));
   }
 
   recordBadgeUnlockDate(badgeId);
@@ -244,8 +247,8 @@ window.triggerBadgeUnlockNotification = function(badgeId) {
     launchFireworks();
   }
 
-  localStorage.setItem(`notified_${badgeId}`, "true");
-  localStorage.setItem(`${badgeId}_unlocked`, "true");
+  ownBadgeStorage().setItem(`notified_${badgeId}`, "true");
+  ownBadgeStorage().setItem(`${badgeId}_unlocked`, "true");
 
   refreshBadgeSurfaces();
   return { ok: true, badge };
@@ -267,20 +270,20 @@ window.synthesizeFirstRoundFinal = function synthesizeFirstRoundFinal() {
     typeof window.ironTierFromSum === "function" ? window.ironTierFromSum(status.starSum) : 1
   ) || 1);
   try {
-    localStorage.setItem(store.ironTier, String(tier));
-    localStorage.setItem(store.synthesized, "1");
+    ownBadgeStorage().setItem(store.ironTier, String(tier));
+    ownBadgeStorage().setItem(store.synthesized, "1");
   } catch (_e) { /* noop */ }
 
   // triggerBadgeUnlockNotification 自己會 push unlocked_badges / recordBadgeUnlockDate /
   // launchFireworks / openBadgeDetailPage；它會擋 notified_ 旗標，所以在它之前先清掉。
-  try { localStorage.removeItem("notified_church_stage_award_2"); } catch (_e) {}
+  try { ownBadgeStorage().removeItem("notified_church_stage_award_2"); } catch (_e) {}
   if (typeof window.triggerBadgeUnlockNotification === "function") {
     window.triggerBadgeUnlockNotification("church_stage_award_2");
   } else {
-    const unlocked = JSON.parse(localStorage.getItem("unlocked_badges") || "[]");
+    const unlocked = JSON.parse(ownBadgeStorage().getItem("unlocked_badges") || "[]");
     if (!unlocked.includes("church_stage_award_2")) {
       unlocked.push("church_stage_award_2");
-      localStorage.setItem("unlocked_badges", JSON.stringify(unlocked));
+      ownBadgeStorage().setItem("unlocked_badges", JSON.stringify(unlocked));
     }
     if (typeof launchFireworks === "function") launchFireworks();
   }

@@ -1,3 +1,4 @@
+import { ownBadgeStorage } from "../data/badge-records.mjs";
 import { COPPER_AWARD_NAME, autoAwardRoundsCacheKey, findAwardGroupForPlan, isAwardedThroughGroup, presetKeyForPlanId } from "../data/plan-groups.mjs";
 
 // 鐵獎四卷各自的遍數快取（utils.js FIRST_ROUND_FINAL_STORAGE.bookRoundsPrefix）
@@ -36,8 +37,8 @@ export function removePlanReadingLogs(logs, plan) {
 
 export function cleanPlanAssociatedBadges(plan, planGroups = (typeof window !== "undefined" && window.state && window.state.planGroups) || null) {
   if (!plan) return;
-  const storage = (typeof localStorage !== "undefined" && localStorage) || (typeof window !== "undefined" && window.localStorage) || null;
-  if (!storage) return;
+  if (typeof localStorage === "undefined") return;
+  const storage = ownBadgeStorage(); // 等重設回應時別的分頁換了人，不能刪到他的（#826）
 
   const targetBadgeIds = new Set();
 

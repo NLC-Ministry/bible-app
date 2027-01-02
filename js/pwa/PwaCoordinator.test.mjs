@@ -27,6 +27,7 @@ function makeCoordinator() {
   coordinator.queueRepository = new OfflineQueueRepository(coordinator.dbClient);
   coordinator.syncManager = new OfflineSyncManager({
     queueRepository: coordinator.queueRepository,
+    resolveOwner: async () => window.state.currentProfileId,
     handlers: {
       SUBMIT_DAILY_QUIZ_ANSWER: payload => coordinator.syncQuizAnswerOperation(payload),
       FINALIZE_DAILY_QUIZ_ATTEMPT: payload => coordinator.syncQuizFinalizeOperation(payload)
@@ -51,7 +52,7 @@ describe("PwaCoordinator: quiz answer offline queue", () => {
 
     expect(result).toEqual({ success: true, queued: true, offline: true });
     expect(submitDailyQuizAnswer).not.toHaveBeenCalled();
-    expect(await coordinator.queueRepository.countPending()).toBe(1);
+    expect(await coordinator.queueRepository.countPending("user-1")).toBe(1);
   });
 
   it("queues when the underlying call fails with a network-shaped error, even while nominally online", async () => {
@@ -65,7 +66,7 @@ describe("PwaCoordinator: quiz answer offline queue", () => {
     const result = await window.db.submitDailyQuizAnswer("pub-1", "q1", 2, 5);
 
     expect(result).toEqual({ success: true, queued: true, offline: true });
-    expect(await coordinator.queueRepository.countPending()).toBe(1);
+    expect(await coordinator.queueRepository.countPending("user-1")).toBe(1);
   });
 
   it("does NOT queue a genuine validation failure (not a network problem) and returns it as-is", async () => {
@@ -80,7 +81,7 @@ describe("PwaCoordinator: quiz answer offline queue", () => {
 
     expect(result.success).toBe(false);
     expect(result.message).toBe("這份小測驗已經送出過了。");
-    expect(await coordinator.queueRepository.countPending()).toBe(0);
+    expect(await coordinator.queueRepository.countPending("user-1")).toBe(0);
   });
 
   it("resubmitting the same question replaces the queued entry instead of duplicating it", async () => {
@@ -92,7 +93,7 @@ describe("PwaCoordinator: quiz answer offline queue", () => {
     await window.db.submitDailyQuizAnswer("pub-1", "q1", 0, 3);
     await window.db.submitDailyQuizAnswer("pub-1", "q1", 2, 7);
 
-    const pending = await coordinator.queueRepository.getPending();
+    const pending = await coordinator.queueRepository.getPending("user-1");
     expect(pending).toHaveLength(1);
     expect(pending[0].payload.response).toBe(2);
     expect(pending[0].payload.timeSpentSeconds).toBe(7);
@@ -110,8 +111,8 @@ describe("PwaCoordinator: quiz answer offline queue", () => {
     vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
     await coordinator.syncManager.syncPending();
 
-    expect(originalSubmit).toHaveBeenCalledWith("pub-1", "q1", 1, 4);
-    expect(await coordinator.queueRepository.countPending()).toBe(0);
+    expect(originalSubmit).toHaveBeenCalledWith("pub-1", "q1", 1, 4, window.state.supabase);
+    expect(await coordinator.queueRepository.countPending("user-1")).toBe(0);
   });
 });
 
@@ -129,7 +130,7 @@ describe("PwaCoordinator: quiz finalize offline queue", () => {
 
     vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
     await coordinator.syncManager.syncPending();
-    expect(originalFinalize).toHaveBeenCalledWith("pub-1");
-    expect(await coordinator.queueRepository.countPending()).toBe(0);
+    expect(originalFinalize).toHaveBeenCalledWith("pub-1", window.state.supabase);
+    expect(await coordinator.queueRepository.countPending("user-1")).toBe(0);
   });
 });

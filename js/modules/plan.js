@@ -1,5 +1,6 @@
 // Combined plan and stats module
 
+import { ownBadgeStorage } from "../data/badge-records.mjs";
 import {
   bindReadingTeamInviteForm,
   findReadingTeamByInvite,
@@ -1218,6 +1219,8 @@ function initPlanControls() {
       try {
         const plan = state.activePlan;
         const planId = plan.id;
+        const currentMember = () => state.currentProfileId || state.currentUser?.id;
+        const resetBy = currentMember();
 
         // 1. Clear the persisted logs before changing local state. A Supabase
         // enrollment always has a UUID, so never query a non-existent preset_key
@@ -1245,6 +1248,7 @@ function initPlanControls() {
         }
 
         // 2. Only update memory after the server reset succeeds.
+        if (currentMember() !== resetBy) return; // 等待期間換了人：畫面和獎章已是另一個人的（#826）
         state.readingLogs = removePlanReadingLogs(state.readingLogs, plan);
         state.readingLogDigest = removePlanFromDigest(state.readingLogDigest, planId);
         resetPlanProgressState(plan);
@@ -3913,20 +3917,20 @@ window.triggerPlanUpgradeFlow = async function() {
     const stageNo = Number(plan.stageNo || (plan.campaignDefinition && plan.campaignDefinition.stageNo) || 0);
     if (stageNo > 0) {
       const completedRoundsKey = `church_stage_completed_rounds_${stageNo}`;
-      const previousCompletedRounds = Number(localStorage.getItem(completedRoundsKey) || 0);
-      localStorage.setItem(completedRoundsKey, String(Math.max(previousCompletedRounds, currentRound)));
+      const previousCompletedRounds = Number(ownBadgeStorage().getItem(completedRoundsKey) || 0);
+      ownBadgeStorage().setItem(completedRoundsKey, String(Math.max(previousCompletedRounds, currentRound)));
 
       const badgeId = `church_stage_award_${stageNo}`;
-      const unlockedBadges = JSON.parse(localStorage.getItem("unlocked_badges") || "[]");
+      const unlockedBadges = JSON.parse(ownBadgeStorage().getItem("unlocked_badges") || "[]");
       if (!unlockedBadges.includes(badgeId)) {
         unlockedBadges.push(badgeId);
-        localStorage.setItem("unlocked_badges", JSON.stringify(unlockedBadges));
+        ownBadgeStorage().setItem("unlocked_badges", JSON.stringify(unlockedBadges));
       }
 
       const today = new Date();
       const roundUnlockDateKey = `date_unlocked_${badgeId}_lvl_${currentRound}`;
-      if (!localStorage.getItem(roundUnlockDateKey)) {
-        localStorage.setItem(roundUnlockDateKey, `${today.getFullYear()}年${today.getMonth() + 1}月${today.getDate()}日`);
+      if (!ownBadgeStorage().getItem(roundUnlockDateKey)) {
+        ownBadgeStorage().setItem(roundUnlockDateKey, `${today.getFullYear()}年${today.getMonth() + 1}月${today.getDate()}日`);
       }
     }
   }

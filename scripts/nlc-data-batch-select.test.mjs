@@ -63,7 +63,7 @@ describe("nlc-data: batch action (Edge Function)", () => {
 describe("db.batchSelect (js/db.js)", () => {
   // Two definitions: the shim's (inside createNlcDataClient's return object) and
   // the top-level db method. Split the file at applyNlcProfile which sits between.
-  const shimHalf = db.slice(db.indexOf("createNlcDataClient()"), db.indexOf("_batchSelectUnsupported: false"));
+  const shimHalf = db.slice(db.indexOf("createNlcDataClient({ onlyAs"), db.indexOf("_batchSelectUnsupported: false"));
   const dbMethodHalf = db.slice(db.indexOf("_batchSelectUnsupported: false"), db.indexOf("applyNlcProfile(profile, lockedFields"));
 
   it("the NLC shim collapses select builders into one action:'batch' POST", () => {
