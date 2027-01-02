@@ -4,6 +4,7 @@ import { OfflineSyncManager } from "./OfflineSyncManager.js";
 import { ServiceWorkerRegistrar } from "./ServiceWorkerRegistrar.js";
 import { cleanupRetiredOfflineOperations } from "../production-cleanup.mjs";
 import { isPlanCheckInClosedError } from "../data/plan-checkin-window.mjs";
+import { bearerBelongsTo } from "./offline-replay-owner.mjs";
 import { readingLogCacheKeys } from "../data/reading-log-scope.mjs";
 
 const READING_OPERATION = "SET_CHAPTER_READ_STATE";
@@ -45,10 +46,11 @@ export class PwaCoordinator {
     this.syncManager = new OfflineSyncManager({
       queueRepository: this.queueRepository,
       registration,
+      resolveOwner: () => this.resolveSyncOwner(),
       handlers: {
-        [READING_OPERATION]: payload => this.syncReadingOperation(payload).catch(error => this.rejectClosedPlanSync(error)),
-        [QUIZ_ANSWER_OPERATION]: payload => this.syncQuizAnswerOperation(payload),
-        [QUIZ_FINALIZE_OPERATION]: payload => this.syncQuizFinalizeOperation(payload)
+        [READING_OPERATION]: (payload, context) => this.syncReadingOperation(payload, context).catch(error => this.rejectClosedPlanSync(error)),
+        [QUIZ_ANSWER_OPERATION]: (payload, context) => this.syncQuizAnswerOperation(payload, context),
+        [QUIZ_FINALIZE_OPERATION]: (payload, context) => this.syncQuizFinalizeOperation(payload, context)
       }
     });
     this.syncManager.addEventListener("status", event => {
@@ -58,6 +60,10 @@ export class PwaCoordinator {
       if (event.detail?.type === "SYNC_REQUEST") this.syncManager.syncPending().catch(error => console.warn("[PWA] Sync failed.", error));
     });
     window.addEventListener("online", () => this.syncManager.syncPending().catch(error => console.warn("[PWA] Sync failed.", error)));
+    // 開機先用上次的身分畫畫面時還不送（見 resolveSyncOwner），背景確認完是誰再補送
+    window.addEventListener("auth:background-sync-settled", () => {
+      this.syncManager.syncPending().catch(error => console.warn("[PWA] Sync failed.", error));
+    });
 
     this.installReadingLogQueue();
     this.installQuizAnswerQueue();
@@ -71,16 +77,17 @@ export class PwaCoordinator {
     this.originalLogChapterRead = window.db.logChapterRead.bind(window.db);
     window.db.logChapterRead = async (book, chapter, isChecked, roundOverride = null, planOverride = null) => {
       const payload = this.createReadingPayload(book, chapter, isChecked, roundOverride, planOverride);
+      const owner = this.queueOwner(); // 等待期間可能登出或換人，先記下是誰做的
       if (!navigator.onLine && this.shouldQueue(payload)) {
         await this.applyLocalReadingChange(book, chapter, isChecked, roundOverride, planOverride);
-        await this.queueReadingOperation(payload);
+        await this.queueReadingOperation(payload, owner);
         return { queued: true, offline: true };
       }
       try {
         return await this.originalLogChapterRead(book, chapter, isChecked, roundOverride, planOverride);
       } catch (error) {
         if (!this.shouldQueue(payload) || !this.isNetworkFailure(error)) throw error;
-        await this.queueReadingOperation(payload);
+        await this.queueReadingOperation(payload, owner);
         return { queued: true, offline: true };
       }
     };
@@ -99,6 +106,36 @@ export class PwaCoordinator {
     };
   }
 
+  // 這筆離線紀錄是誰做的（#826）。
+  queueOwner() {
+    return window.state?.currentProfileId || window.state?.currentUser?.id || null;
+  }
+
+  // 補送時現在是誰登入的。不能確定就回 null（這次不送、紀錄留著）：離線、剛登入還沒跟伺服器
+  // 確認、開機先用上次的身分畫畫面的期間，state 裡都可能還是上一個人。
+  async resolveSyncOwner() {
+    if (!navigator.onLine || window.state?.optimisticBootPending || window.db?.signInUnconfirmed) return null;
+    try {
+      const user = await window.db.getCurrentDbUser();
+      if (!user?.id) return null;
+      // 伺服器認的是憑證。別的分頁換人登入後，這一頁手上的票可能還是另一個人的。
+      // getValidAccessToken 暫時拿不到時自己會退避重試。
+      const auth = window.auth;
+      // 別的分頁登出後，這一頁的 state 還是原本的人：沒有登入憑證就不能算數
+      if (user.oidc && (!auth?.isLoggedIn?.() || window.db._isStillSignedInAs?.(user.id) === false)) return null;
+      if (auth?.isLoggedIn?.() && !bearerBelongsTo(auth, await auth.getValidAccessToken(false), user.id)) return null;
+      return user.id;
+    } catch (error) {
+      console.warn("[PWA] Signed-in member could not be confirmed; offline operations stay queued.", error);
+      return null;
+    }
+  }
+
+  // 只准用 owner 本人憑證送出的 client；沒指定 owner 就用目前的。
+  replayClient(owner) {
+    return (owner && window.db.createReplayClient?.(owner)) || window.state?.supabase;
+  }
+
   shouldQueue() {
     return Boolean(window.state?.isSupabaseMode && window.state?.supabase);
   }
@@ -110,10 +147,9 @@ export class PwaCoordinator {
     finally { window.state.isSupabaseMode = previousMode; }
   }
 
-  async queueReadingOperation(payload) {
-    const identity = window.state?.currentProfileId || window.state?.currentUser?.id || window.state?.currentUser?.name || "current";
-    const key = ["reading", identity, payload.planId || payload.presetKey || "personal", payload.book, payload.chapter, payload.round].join(":");
-    await this.syncManager.queue({ type: READING_OPERATION, payload, idempotencyKey: key });
+  async queueReadingOperation(payload, owner = this.queueOwner()) {
+    const key = ["reading", owner || "current", payload.planId || payload.presetKey || "personal", payload.book, payload.chapter, payload.round].join(":");
+    await this.syncManager.queue({ type: READING_OPERATION, payload, owner, idempotencyKey: key });
   }
 
   // 小測驗逐題送出／最後結算：跟讀經記錄同一套離線佇列，但攔截點不一樣——
@@ -125,13 +161,14 @@ export class PwaCoordinator {
     this.originalSubmitDailyQuizAnswer = window.db.submitDailyQuizAnswer.bind(window.db);
     window.db.submitDailyQuizAnswer = async (publicationId, questionId, response, timeSpentSeconds = null) => {
       const payload = { publicationId, questionId, response, timeSpentSeconds };
+      const owner = this.queueOwner();
       if (!navigator.onLine && this.shouldQueue()) {
-        await this.queueQuizAnswerOperation(payload);
+        await this.queueQuizAnswerOperation(payload, owner);
         return { success: true, queued: true, offline: true };
       }
       const result = await this.originalSubmitDailyQuizAnswer(publicationId, questionId, response, timeSpentSeconds);
       if (!result.success && this.shouldQueue() && this.isNetworkFailure(result.error || new Error(result.message || ""))) {
-        await this.queueQuizAnswerOperation(payload);
+        await this.queueQuizAnswerOperation(payload, owner);
         return { success: true, queued: true, offline: true };
       }
       return result;
@@ -143,42 +180,41 @@ export class PwaCoordinator {
     this.originalFinalizeDailyQuizAttempt = window.db.finalizeDailyQuizAttempt.bind(window.db);
     window.db.finalizeDailyQuizAttempt = async publicationId => {
       const payload = { publicationId };
+      const owner = this.queueOwner();
       if (!navigator.onLine && this.shouldQueue()) {
-        await this.queueQuizFinalizeOperation(payload);
+        await this.queueQuizFinalizeOperation(payload, owner);
         return { success: true, queued: true, offline: true };
       }
       const result = await this.originalFinalizeDailyQuizAttempt(publicationId);
       if (!result.success && this.shouldQueue() && this.isNetworkFailure(result.error || new Error(result.message || ""))) {
-        await this.queueQuizFinalizeOperation(payload);
+        await this.queueQuizFinalizeOperation(payload, owner);
         return { success: true, queued: true, offline: true };
       }
       return result;
     };
   }
 
-  async queueQuizAnswerOperation(payload) {
-    const identity = window.state?.currentProfileId || window.state?.currentUser?.id || window.state?.currentUser?.name || "current";
+  async queueQuizAnswerOperation(payload, owner = this.queueOwner()) {
     // 同一題重新作答＝同一個 idempotencyKey，佇列裡的舊值會被新值取代
     // （OfflineQueueRepository.enqueue 本來就是 upsert by idempotencyKey），
     // 不會排隊出兩筆同一題的送出動作。
-    const key = ["quiz-answer", identity, payload.publicationId, payload.questionId].join(":");
-    await this.syncManager.queue({ type: QUIZ_ANSWER_OPERATION, payload, idempotencyKey: key });
+    const key = ["quiz-answer", owner || "current", payload.publicationId, payload.questionId].join(":");
+    await this.syncManager.queue({ type: QUIZ_ANSWER_OPERATION, payload, owner, idempotencyKey: key });
   }
 
-  async queueQuizFinalizeOperation(payload) {
-    const identity = window.state?.currentProfileId || window.state?.currentUser?.id || window.state?.currentUser?.name || "current";
-    const key = ["quiz-finalize", identity, payload.publicationId].join(":");
-    await this.syncManager.queue({ type: QUIZ_FINALIZE_OPERATION, payload, idempotencyKey: key });
+  async queueQuizFinalizeOperation(payload, owner = this.queueOwner()) {
+    const key = ["quiz-finalize", owner || "current", payload.publicationId].join(":");
+    await this.syncManager.queue({ type: QUIZ_FINALIZE_OPERATION, payload, owner, idempotencyKey: key });
   }
 
   // 佇列裡的動作要嘛全部先送完逐題答案、要嘛全部先送完再結算——background sync
   // 是逐筆依建立時間處理（getPending 依 createdAt 排序），送出時已經先
   // Promise.all 把每題現在的答案都排進佇列了，所以 finalize 這筆一定排在
   // 它們後面，恢復連線後會自然照順序送達，不用額外做依賴排序。
-  async syncQuizAnswerOperation(payload) {
+  async syncQuizAnswerOperation(payload, { owner = null } = {}) {
     if (!navigator.onLine) throw new TypeError("Network unavailable");
     const result = await this.originalSubmitDailyQuizAnswer(
-      payload.publicationId, payload.questionId, payload.response, payload.timeSpentSeconds
+      payload.publicationId, payload.questionId, payload.response, payload.timeSpentSeconds, this.replayClient(owner)
     );
     if (!result.success) {
       const error = new Error(result.message || result.error?.message || "quiz_answer_sync_failed");
@@ -188,9 +224,9 @@ export class PwaCoordinator {
     }
   }
 
-  async syncQuizFinalizeOperation(payload) {
+  async syncQuizFinalizeOperation(payload, { owner = null } = {}) {
     if (!navigator.onLine) throw new TypeError("Network unavailable");
-    const result = await this.originalFinalizeDailyQuizAttempt(payload.publicationId);
+    const result = await this.originalFinalizeDailyQuizAttempt(payload.publicationId, this.replayClient(owner));
     if (!result.success) {
       const error = new Error(result.message || result.error?.message || "quiz_finalize_sync_failed");
       error.status = Number(result.error?.status || 0);
@@ -232,17 +268,18 @@ export class PwaCoordinator {
       return throwResultError(result);
     }
   }
-  async syncReadingOperation(payload) {
+  async syncReadingOperation(payload, { owner = null } = {}) {
     if (!navigator.onLine) throw new TypeError("Network unavailable");
-    const dataClient = window.state?.supabase;
+    const dataClient = this.replayClient(owner);
     const user = await window.db.getCurrentDbUser();
     if (!dataClient || !user?.id) {
       const error = new Error("Authentication session unavailable");
       error.status = 401;
       throw error;
     }
+    if (owner && user.id !== owner) throw new Error("Signed-in member changed");
 
-    const repository = window.readingLogRepository || null;
+    const repository = window.readingLogRepository?.withClient(dataClient) || null;
     const cacheKeys = readingLogCacheKeys(user.id, payload.planId);
     const row = {
       user_id: user.id,
@@ -270,6 +307,7 @@ export class PwaCoordinator {
       error.status = Number(result.status || result.error.status || 0);
       throw error;
     }
+    window.state.supabase.invalidateReads?.(); // 用另一個 client 寫的，平常那個的共用讀取要重抓
     // 佇列裡是 reading_plans.id，對不到排行用的計畫 id：進行中的全部清掉（#667）
     window.db.invalidateLeaderboards?.();
     window.dispatchEvent(new CustomEvent("app:dataRefresh", { detail: { scope: "plan", source: "offline-sync" } }));

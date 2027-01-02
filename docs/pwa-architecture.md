@@ -49,6 +49,11 @@ The app uses a deliberately limited offline model:
 4. `online`, Background Sync, or a SW `SYNC_REQUEST` triggers a flush in an open client.
 5. The client uses its current authenticated data client; the Service Worker never stores tokens.
 6. Permanent 4xx failures stop retrying. Network errors and retryable status codes use bounded exponential backoff.
+7. Every queued operation records its `owner` (profile id, #826). A flush sends only the signed-in member's own operations and re-checks who is signed in before each one; nothing is sent while that is uncertain (`PwaCoordinator.resolveSyncOwner`). Another member's operations stay pending on the device, count towards nothing, and are deleted after 30 days. Records from before `owner` existed are matched by the id in the second part of `idempotencyKey`; if that is not an id, they are never sent.
+
+## Shared devices (#826)
+
+Logout (`auth.clearAccountLocalData`) removes the previous member's snapshots from `localStorage`; device preferences (font size, translation, speech) stay. Badge records (unlock dates, iron award, round caches) exist only on the device, so `js/data/badge-records.mjs` moves them to `badge_records:<profile id>` on logout and back when the same member signs in (`db.applyNlcProfile`). New badge-related `localStorage` keys must match `isBadgeRecordKey` there, or the next member will see them. Read and write them through `ownBadgeStorage()`, which blocks a tab still showing the previous member.
 
 ## Cache routing
 

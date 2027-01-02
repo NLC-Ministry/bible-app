@@ -131,9 +131,9 @@ describe("CacheManager", () => {
 describe("Offline queue", () => {
   it("keeps only the latest desired state for the same idempotency key", async () => {
     const repository = new OfflineQueueRepository(new MemoryDb());
-    await repository.enqueue({ type: "SET", payload: { checked: true }, idempotencyKey: "chapter-1" });
-    await repository.enqueue({ type: "SET", payload: { checked: false }, idempotencyKey: "chapter-1" });
-    const pending = await repository.getPending();
+    await repository.enqueue({ type: "SET", payload: { checked: true }, idempotencyKey: "chapter-1", owner: "u1" });
+    await repository.enqueue({ type: "SET", payload: { checked: false }, idempotencyKey: "chapter-1", owner: "u1" });
+    const pending = await repository.getPending("u1");
     expect(pending).toHaveLength(1);
     expect(pending[0].payload.checked).toBe(false);
   });
@@ -141,19 +141,19 @@ describe("Offline queue", () => {
   it("removes successfully synchronized operations", async () => {
     const repository = new OfflineQueueRepository(new MemoryDb());
     const handler = vi.fn(async () => {});
-    const manager = new OfflineSyncManager({ queueRepository: repository, handlers: { SET: handler } });
-    await repository.enqueue({ type: "SET", payload: { checked: true }, idempotencyKey: "chapter-1" });
+    const manager = new OfflineSyncManager({ queueRepository: repository, handlers: { SET: handler }, resolveOwner: async () => "u1" });
+    await repository.enqueue({ type: "SET", payload: { checked: true }, idempotencyKey: "chapter-1", owner: "u1" });
     await manager.syncPending();
     expect(handler).toHaveBeenCalledOnce();
-    expect(await repository.countPending()).toBe(0);
+    expect(await repository.countPending("u1")).toBe(0);
   });
 
   it("does not retry permanent authorization failures", async () => {
     const database = new MemoryDb();
     const repository = new OfflineQueueRepository(database);
     const error = Object.assign(new Error("forbidden"), { status: 403 });
-    const manager = new OfflineSyncManager({ queueRepository: repository, handlers: { SET: async () => { throw error; } } });
-    await repository.enqueue({ type: "SET", payload: {}, idempotencyKey: "chapter-1" });
+    const manager = new OfflineSyncManager({ queueRepository: repository, handlers: { SET: async () => { throw error; } }, resolveOwner: async () => "u1" });
+    await repository.enqueue({ type: "SET", payload: {}, idempotencyKey: "chapter-1", owner: "u1" });
     await manager.syncPending();
     const records = await database.getAll();
     expect(records[0].status).toBe("failed");

@@ -67,7 +67,9 @@ try {
   const profileRaw = localStorage.getItem("cached_user_profile");
   if (profileRaw) {
     const parsedProfile = JSON.parse(profileRaw);
-    if (parsedProfile && parsedProfile.name) {
+    // 更新前的快照沒記是誰的（#826）就不用，免得上一個人的牧區、小組留給下一個登入的人；
+    // 下一次載入完會存成有 profile_id 的
+    if (parsedProfile && parsedProfile.name && parsedProfile.profile_id) {
       Object.assign(initialCachedUser, parsedProfile);
     }
   }

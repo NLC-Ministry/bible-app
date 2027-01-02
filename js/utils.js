@@ -9,6 +9,7 @@ import { computeAutoAwardStatuses, computeIronGroupStatus, countCompletedRounds,
 // 書卷展開與平均分配和伺服器的「教會原始日程」共用（#564）
 import { distributeChaptersAcrossDays, expandPlanBooksToChapters } from "../supabase/functions/_shared/progress/plan-schedule.mjs";
 import { isPersonalPlan } from "./data/personal-plans.mjs";
+import { ownBadgeStorage } from "./data/badge-records.mjs";
 
 // ============================================================
 // utils.js — Shared utilities used across all view controllers
@@ -601,11 +602,11 @@ function readFirstRoundFinalSource(member, cacheKeyFor = key => FIRST_ROUND_FINA
   const live = plan ? planCompletedRounds(plan) : null;
   const cacheKey = cacheKeyFor(key);
   if (live !== null) {
-    try { localStorage.setItem(cacheKey, String(live)); } catch (_e) {}
+    try { ownBadgeStorage().setItem(cacheKey, String(live)); } catch (_e) {}
   }
   let completedRounds = live;
   if (completedRounds === null) {
-    try { completedRounds = Number(localStorage.getItem(cacheKey) || 0) || 0; } catch (_e) { completedRounds = 0; }
+    try { completedRounds = Number(ownBadgeStorage().getItem(cacheKey) || 0) || 0; } catch (_e) { completedRounds = 0; }
   }
   return { key, planId, plan, joined: Boolean(plan), completedRounds };
 }
@@ -633,14 +634,14 @@ function getFirstRoundFinalStatus() {
   const governing = pickGoverningIronGroup(groupStatuses)
     || computeIronGroupStatus({ key: null, members: [], rules: {} }, options);
 
-  const synthesized = (() => { try { return localStorage.getItem(FIRST_ROUND_FINAL_STORAGE.synthesized) === "1"; } catch (_e) { return false; } })();
-  const frozenTier = (() => { try { return Number(localStorage.getItem(FIRST_ROUND_FINAL_STORAGE.ironTier)) || 0; } catch (_e) { return 0; } })();
+  const synthesized = (() => { try { return ownBadgeStorage().getItem(FIRST_ROUND_FINAL_STORAGE.synthesized) === "1"; } catch (_e) { return false; } })();
+  const frozenTier = (() => { try { return Number(ownBadgeStorage().getItem(FIRST_ROUND_FINAL_STORAGE.ironTier)) || 0; } catch (_e) { return 0; } })();
   const bestPreviewTier = Math.max(0, ...groupStatuses.map(status => status.previewTier));
   // 合成後取「合成時記下的等級」和「目前算出的等級」較高者（#327）：合成之後在同一組多讀的遍數
   // 也要算進去。只升不降：計畫輪替出 activePlans 後也不會掉；升上去就寫回。
   const ironTier = synthesized ? Math.max(frozenTier, bestPreviewTier) : 0;
   if (synthesized && ironTier > frozenTier) {
-    try { localStorage.setItem(FIRST_ROUND_FINAL_STORAGE.ironTier, String(ironTier)); } catch (_e) {}
+    try { ownBadgeStorage().setItem(FIRST_ROUND_FINAL_STORAGE.ironTier, String(ironTier)); } catch (_e) {}
   }
 
   const { months, collected, starSum, minRounds, thresholdMet, synthesisDate, seasonEndDate, seasonEnded } = governing;
@@ -742,14 +743,14 @@ function getCampaignStageCompletedRounds(stageNo) {
   // from before a self/admin progress reset) keep a badge lit past what the
   // live plan actually shows. Self-heal the cache to match while we're here.
   if (liveCompletedRounds !== null) {
-    localStorage.setItem(storageKey, String(liveCompletedRounds));
+    ownBadgeStorage().setItem(storageKey, String(liveCompletedRounds));
     return liveCompletedRounds;
   }
 
   // No active plan for this stage right now (e.g. it has rotated out of
   // state.activePlans) — fall back to the last known value so a genuinely
   // earned badge doesn't un-light just because the plan isn't loaded.
-  return Number(localStorage.getItem(storageKey) || 0);
+  return Number(ownBadgeStorage().getItem(storageKey) || 0);
 }
 
 function getCampaignStageCurrentRound(stageNo) {
@@ -1290,11 +1291,11 @@ window.openBadgeDetailPage = function(badge, isUnlocked, isDark) {
     contentBox.style.cssText = "flex: 1; display: flex; flex-direction: column; justify-content: center;";
     
     if (isLvlUnlocked) {
-      let dateStr = localStorage.getItem(`date_unlocked_${badge.id}_lvl_${lvl}`);
+      let dateStr = ownBadgeStorage().getItem(`date_unlocked_${badge.id}_lvl_${lvl}`);
       if (!dateStr) {
         const today = new Date();
         dateStr = `${today.getFullYear()}年${today.getMonth() + 1}月${today.getDate()}日`;
-        localStorage.setItem(`date_unlocked_${badge.id}_lvl_${lvl}`, dateStr);
+        ownBadgeStorage().setItem(`date_unlocked_${badge.id}_lvl_${lvl}`, dateStr);
       }
       contentBox.innerHTML = `
         <div style="font-size: 0.875rem; font-weight: 600; color: var(--text-primary); margin-bottom: 2px;">${milestoneTitle}</div>

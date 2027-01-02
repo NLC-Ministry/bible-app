@@ -62,6 +62,7 @@ describe("badge unlock state stays synced with the live reading plan", () => {
       "getAutoAwardGroups",
       "digestChapterKeys",
       "expandPlanBooksToChapters",
+      "ownBadgeStorage",
       `${getCampaignStageCompletedRoundsSrc}\nreturn { getCampaignStageCompletedRounds, getPlanAutoAwardStatus };`
     )(state, localStorage, isCampaignStageKind, {
       CHURCH_PLAN_PRESETS: {
@@ -72,7 +73,7 @@ describe("badge unlock state stays synced with the live reading plan", () => {
     }, planGroups.computeIronGroupStatus, planGroups.getIronAwardGroups,
     planGroups.pickGoverningIronGroup, planGroups.presetKeyForPlanId, planGroups.computeAutoAwardStatuses, planGroups.autoAwardRoundsCacheKey,
     planGroups.countCompletedRounds, planGroups.findAwardGroupForPlan, planGroups.getAutoAwardGroups,
-    digestChapterKeys, expandPlanBooksToChapters));
+    digestChapterKeys, expandPlanBooksToChapters, () => localStorage));
   });
 
   it("ignores a stale localStorage value when the plan is genuinely still on round 1", () => {

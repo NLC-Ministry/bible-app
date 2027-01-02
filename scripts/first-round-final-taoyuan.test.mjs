@@ -53,10 +53,10 @@ describe("鐵獎依分組計算（#639）", () => {
     await import("../js/data/church_campaign.js");
     window = globalThis.window;
     // eslint-disable-next-line no-new-func
-    api = new Function("state", "localStorage", "window",
+    api = new Function("state", "ownBadgeStorage", "window",
       "computeIronGroupStatus", "getIronAwardGroups", "pickGoverningIronGroup", "presetKeyForPlanId",
       `${statusSrc}\nreturn { getFirstRoundFinalStatus, findActivePlanByKey };`
-    )(state, localStorage, window,
+    )(state, () => localStorage, window,
       planGroups.computeIronGroupStatus, planGroups.getIronAwardGroups,
       planGroups.pickGoverningIronGroup, planGroups.presetKeyForPlanId);
     vi.useFakeTimers();
