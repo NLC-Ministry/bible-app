@@ -16479,6 +16479,11 @@ body.profile-subpage-open .main-content {
   pointer-events: none;
 }
 
+/* 右上角箭頭是疊上去的：標題讓出位置，名稱較長時才不會被壓到（#822） */
+.plan-card:has(.plan-card__chevron) .plan-card__title-row {
+  padding-right: 1.25rem;
+}
+
 .plan-card__actions,
 .plan-card-team-controls {
   display: flex;
