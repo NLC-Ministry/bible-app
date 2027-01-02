@@ -105,6 +105,69 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+describe("按下「登入」馬上有反應（#820）", () => {
+  it("連按只去登入一次；按鈕換字並停用，沒有離開就恢復", async () => {
+    await boot("/");
+    expect(button().textContent).toBe("登入");
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 5; i += 1) button().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(navigations).toHaveLength(1);
+      expect(button().disabled).toBe(true);
+      expect(button().textContent).toBe("正在前往會員中心…");
+      vi.advanceTimersByTime(8000);
+      expect(button().disabled).toBe(false);
+      expect(button().textContent).toBe("登入");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("按返回回到登入卡（bfcache）或換成別張卡：按鈕馬上能按", async () => {
+    await boot("/");
+    const { refreshLoginRetryHint } = await import("../js/login-retry-hint.mjs");
+    button().click();
+    refreshLoginRetryHint(gate());
+    expect([button().disabled, button().textContent]).toEqual([false, "登入"]);
+    button().click();
+    window.db._showBootBlockCard({ reason: "member_not_registered" });
+    expect([button().disabled, button().textContent]).toEqual([false, "去註冊"]);
+  });
+
+  it("主畫面 App 按「用其他方式登入」：不再等 Safari，在 App 內去登入；晚到的連結不會蓋掉按鈕文字", async () => {
+    Object.defineProperty(window.navigator, "standalone", { configurable: true, value: true });
+    try {
+      const answer = globalThis.fetch;
+      vi.stubGlobal("fetch", vi.fn(async (url, init) => String(url) === "/api/auth/handoff"
+        ? jsonResponse(JSON.parse(init.body).action === "start" ? { challenge: "c1", code: "41", expires_in: 3600 } : { state: "waiting" })
+        : answer(url, init)));
+      await boot("/");
+      const open = gate().querySelector("[data-login-line-open]");
+      await vi.waitFor(() => expect(open.getAttribute("href")).toContain("handoff=c1"));
+      expect([open.textContent, button().textContent]).toEqual(["用 LINE 登入", "用其他方式登入"]);
+      open.addEventListener("click", (event) => event.preventDefault()); // jsdom 不能真的開 Safari
+      open.click();
+      expect(localStorage.getItem("nlc_login_handoff")).not.toBeNull();
+      button().click();
+      expect(navigations).toHaveLength(1);
+      expect(loginUrl(navigations[0]).pathname).toBe("/api/auth/login");
+      expect(localStorage.getItem("nlc_login_handoff")).toBeNull();
+      open.click(); // 正在前往登入頁：不會又開始 Safari 那一次
+      expect(localStorage.getItem("nlc_login_handoff")).toBeNull();
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect([button().disabled, button().textContent]).toEqual([true, "正在前往會員中心…"]);
+      const { releaseLoginButton } = await import("../js/login-button-busy.mjs");
+      releaseLoginButton();
+      expect([button().disabled, button().textContent]).toEqual([false, "用其他方式登入"]);
+    } finally {
+      delete window.navigator.standalone;
+      const { stopLineHandoff } = await import("../js/login-handoff.mjs");
+      stopLineHandoff(gate());
+    }
+  });
+});
+
 describe("從 LINE 轉到瀏覽器（網址帶接續登入的參數）", () => {
   it("這個瀏覽器已經登入：不再登入一次，參數從網址拿掉，留在原本的頁面", async () => {
     flagDevice();
