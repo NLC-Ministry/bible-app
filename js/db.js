@@ -78,7 +78,9 @@ import {
   launchMemberHubContinue
 } from './login-onboarding-gate.mjs';
 import { isEmbeddedBrowser, markAutoSsoRedirect, maybeAutoRedirectToSso } from './login-auto-redirect.mjs';
+import { holdLoginButton, releaseLoginButton } from './login-button-busy.mjs';
 import { renderLoginExamEntry } from './login-exam-entry.mjs';
+import { cancelLineHandoff } from './login-handoff.mjs';
 import { clearPageLoginError, LOGIN_FLOW_STARTED_AT_KEY, setPageLoginError } from './login-retry-hint.mjs';
 import { rememberLoginMethod } from './login-method-memory.mjs';
 import { renderStandaloneLoginHint } from './standalone-login-hint.mjs';
@@ -612,11 +614,17 @@ const db = {
             .then(() => this.applyLoginOnboardingGate());
           return;
         }
+        // #820：主畫面 App 改用其他方式登入時，不再等 Safari 那一次；已經在前往登入頁就不再開始一次
+        cancelLineHandoff();
+        if (!holdLoginButton(btnNlcGate)) return;
         if (typeof authLaunch !== "undefined" && typeof authLaunch.startInteractiveAuth === "function") {
-          authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/", trigger: "button" });
+          const result = authLaunch.startInteractiveAuth({ intent: "login", returnTo: "/", trigger: "button" });
+          // false＝登入模組還沒好，沒有要離開這一頁；其他情況都正在前往登入頁或外部瀏覽器
+          if (result === false) releaseLoginButton();
         } else if (typeof auth !== "undefined") {
           auth.login();
         } else {
+          releaseLoginButton();
           alert("NLC SSO 模組尚未載入，請重新整理頁面。");
         }
       });
@@ -1763,6 +1771,7 @@ const db = {
     state.isSupabaseMode = true;
 
     const btnNlcGate = document.getElementById("btn-gate-nlc-login");
+    releaseLoginButton();
     if (btnNlcGate) {
       btnNlcGate.disabled = false;
       btnNlcGate.style.opacity = "1";

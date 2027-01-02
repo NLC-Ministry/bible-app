@@ -51,6 +51,7 @@ window.APP_COPY = {
   },
   auth: {
     loginSwitchAccount: "找不到以前的進度？換回上次的登入方式",
+    loginBusy: "正在前往會員中心…",
   },
   // #738：開機狀態（GET /api/auth/session）各一張卡。註冊、無法使用沿用現有文字；
   // 這兩種人其實已經登入，按鈕不能是「登入」。離線不叫人登入。見 js/auth/boot-copy.mjs。
@@ -162,7 +163,7 @@ window.APP_COPY = {
     preparing: "正在準備，請稍等一下。",
     ready: "準備好了，請再按一次「用 LINE 登入」。",
     code: "核對數字：",
-    waiting: "請在 Safari 登入。看到同樣的數字就按「是」，再回到這裡，會自動登入。",
+    waiting: "請在剛打開的瀏覽器登入。看到同樣的數字就按「是」，再回到這裡，會自動登入。",
     reopen: "重新打開 Safari",
     expired: "剛才的登入已經過期，請再按一次「用 LINE 登入」。",
     inactive: "這個帳號目前無法使用聖經速讀，請聯繫教會同工。",

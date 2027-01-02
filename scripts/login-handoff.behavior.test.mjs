@@ -270,6 +270,44 @@ describe("主畫面 App 的登入卡", () => {
     expect(q("data-login-line-status").textContent).toContain("Safari 沒有打開");
   });
 
+  it("連按只開一次 Safari；隔一下還可以重新打開（#820）", async () => {
+    expect(tapLine().defaultPrevented).toBe(false);
+    expect(tapLine().defaultPrevented).toBe(true);
+    await vi.advanceTimersByTimeAsync(handoff.REOPEN_GUARD_MS);
+    expect(tapLine().defaultPrevented).toBe(false);
+  });
+
+  it("改用其他方式登入：不再等 Safari，進行中的領取晚回來也不會重新載入（#820）", async () => {
+    tapLine();
+    let signal;
+    let release;
+    fetch.mockImplementationOnce((_url, init) => new Promise((resolve) => { signal = init.signal; release = resolve; }));
+    setVisibility("visible");
+    expect(signal.aborted).toBe(false);
+    calls = [];
+    handoff.cancelLineHandoff();
+    expect(signal.aborted).toBe(true);
+    release(new Response(JSON.stringify({ state: "signed_in" })));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(actions()).toEqual([]);
+    expect(reload).not.toHaveBeenCalled();
+    expect(pending()).toBeNull();
+    // 在登入頁按返回：回到一開始的兩個按鈕，馬上可以再按
+    expect(hidden(q("data-login-line-code"))).toBe(true);
+    expect(tapLine().defaultPrevented).toBe(false);
+  });
+
+  it.each([["signed_in", null], ["already_signed_in", "login"]])(
+    "換帳號留下的標記：這次領到才清，原本就登入著的不清（#820）：%s", async (state, left) => {
+    localStorage.setItem("nlc_auth_sign_in_prompt", "login");
+    tapLine();
+    api.claim = () => ({ state });
+    setVisibility("visible");
+    await flush();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem("nlc_auth_sign_in_prompt")).toBe(left);
+  });
+
   it("一直沒按「是」：輪詢有上限；連不上不會把流程丟掉", async () => {
     tapLine();
     api.claim = () => null;
